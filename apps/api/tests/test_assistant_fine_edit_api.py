@@ -608,6 +608,40 @@ def test_timeline_assistant_turn_keeps_linked_deletion_pending_without_confirmat
     assert state.client.post(state.url + '/assistant/turn', json=payload).json() == value
     assert state.repo.task_records.get_creation_task(*scope).current_timeline_version_id == state.base.id
     assert state.repo.edit_records.list_edit_operations(*scope) == []
+    run = state.repo.agent_run_records.find_agent_run_by_idempotency_key(f"assistant-turn:{value['turn_id']}")
+    assert run.state == 'needs_confirmation' and run.finished_at is None
+    assert run.current_timeline_version_id == state.base.id
+
+
+def test_completed_render_job_cannot_finish_run_without_a_verified_output(timeline_assistant_turn):
+    from app.agent_runs.runtime import AgentRunRuntimeBridge
+    from app.creation.contracts import JobRun
+
+    state, conversations, _ = timeline_assistant_turn
+    workspace, task_id, member = state.task.workspace_id, state.task.id, state.member.member_id
+    chat = conversations.create(workspace, member, 'task', task_id)
+    message = '请生成成片'
+    conversations.save_draft(chat['id'], workspace, member, message, 0)
+    turn, _ = conversations.create_turn_idempotent(chat['id'], workspace, member, message, str(uuid4()), 1,
+        request_context={'kind':'task', 'task_id':task_id, 'target_snapshot':{'timeline_version_id':state.base.id}})
+    bridge = AgentRunRuntimeBridge(state.repo.agent_run_records, workspace_id=workspace, turn_id=turn['id'],
+        message=message, kind='creation', conversation_id=chat['id'], creation_task_id=task_id, caller_user_id=member,
+        initial_timeline_version_id=state.base.id)
+    bridge.ensure_started()
+    jobs = state.repo.job_records
+    job = jobs.create_job_run(JobRun('job-output-check', workspace, task_id, 'creation_task_execution',
+                                    'job-output-check', 'output-check-input'))
+    jobs.claim_job_run(workspace, job.id)
+    jobs.finish_job_run(workspace, job.id, status='succeeded')
+    conversations.append_event(turn['id'], {'type':'business_result','task_id':task_id,'phase':'execution',
+        'status':'succeeded','job_id':job.id,'result_version_id':state.base.id,'video_ready':True})
+    conversations.finish_turn(turn['id'], 'completed', result={'kind':'task_turn',
+        'goal_business_actions':[{'kind':'execution_status','id':job.id}],
+        'response':{'execution_status':{'job':{'id':job.id},'video_ready':True}}})
+    finalized = main._finalize_agent_run_for_turn(turn['id'])
+    assert finalized.state == 'running' and finalized.sub_reason == 'verifying_output'
+    assert finalized.output_refs == [] and finalized.finished_at is None
+    assert not any(event.event_type == 'run.succeeded' for event in state.repo.agent_run_records.list_events(workspace, finalized.id))
 
 
 def test_timeline_assistant_turn_refuses_unadopted_segment_tail(timeline_assistant_turn):

@@ -22,13 +22,11 @@ _SAFE_PATH = re.compile(r"^(?:/|[A-Za-z]:[\\/])")
 _EVENT_VISIBILITIES = {"user", "workspace"}
 _USAGE_STATUSES = {"known", "estimated", "unknown"}
 _TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled"}
-_ACTIVE_RUN_STATES = {"created", "planning", "running", "interrupted", "waiting_resource"}
+_ACTIVE_RUN_STATES = {"running"}
 _HOME_GROUPS = (
     "needs_user_decision",
-    "pending",
     "running",
     "recent_completed",
-    "automation_results",
     "failed_unknown",
 )
 
@@ -49,11 +47,12 @@ class TrajectoryRunSummary(BaseModel):
     source: str
     title: str
     goal_summary: str
-    state: str
+    state: str | None
     stage: str
     progress: int = Field(ge=0, le=100)
     needs_user_action: bool
     waiting_reason: str | None = None
+    sub_reason: str | None = None
     conversation_id: str | None = None
     automation_id: str | None = None
     automation_run_id: str | None = None
@@ -314,12 +313,13 @@ class HomeRunCard(BaseModel):
     source: str
     title: str
     goal_summary: str
-    state: str
+    state: str | None
     display_state: str
     stage: str
     progress: int = Field(ge=0, le=100)
     needs_user_action: bool
     waiting_reason: str | None = None
+    sub_reason: str | None = None
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -483,36 +483,56 @@ def _duration_ms(started_at: datetime | None, finished_at: datetime | None) -> i
     return max(0, int((finished_at - started_at).total_seconds() * 1000))
 
 
-def _reason_from_object(value: object) -> str | None:
+def _reason_from_object(value: object, *, diagnostic: bool = False) -> str | None:
     """Return a user-safe reason without exposing provider codes or payloads."""
     if not isinstance(value, dict):
         return None
+    if diagnostic and isinstance(value.get("reason"), str):
+        return _safe_text(value["reason"])
     if value.get("cause") == "model_budget_blocked":
         if value.get("budget_block_reason") == "limit_exceeded":
             return "本次创作剩余额度不足，已暂停付费步骤。请核对费用上限和已用额度。"
         if value.get("budget_block_reason") == "rate_unavailable":
             return "暂时无法核对当前模型的价格，已暂停付费步骤。请核对费用设置。"
         return "已暂停付费步骤，请核对本次创作的费用设置和用量。"
-    for key in ("reason", "cause", "message", "failure_reason"):
-        candidate = value.get(key)
-        if isinstance(candidate, str) and candidate.strip():
-            return _safe_text(candidate)
-    return None
+    return {
+        "server_error": "这一步因服务异常中止。请先查看作品中已保存的内容。",
+        "runtime_exception": "这一步因服务异常中止。请先查看作品中已保存的内容。",
+        "tool_failed": "这一步未完成。请查看作品中已保存的内容，再决定是否继续。",
+        "model_billing_required": "文字服务拒绝了这次请求。请在服务商平台核对余额和付费状态。",
+        "timeout": "这次等待时间过长。请先查看已保存的内容，再决定是否继续。",
+        "rate_limited": "文字服务暂时无法接收更多请求。请稍后继续。",
+        "step_limit": "这次创作已到处理上限。请查看已保存的内容，再分步继续。",
+    }.get(value.get("cause"), "这一步未完成，请打开作品查看已保存的内容。")
 
 
 def _display_state(state: str) -> str:
     return {
-        "created": "等待开始",
-        "planning": "正在准备",
-        "running": "进行中",
-        "waiting_user": "等待你的决定",
-        "waiting_resource": "等待处理",
-        "interrupted": "等待恢复",
-        "unknown": "结果未知",
+        "running": "正在处理",
+        "needs_confirmation": "待你确认",
         "succeeded": "已完成",
         "failed": "未完成",
         "cancelled": "已停止",
     }.get(state, "正在核对")
+
+
+def _run_wait_message(run: AgentRun) -> str | None:
+    reason = run.sub_reason
+    if not reason:
+        return None
+    if run.state == "needs_confirmation":
+        return "请查看待确认的内容，再选择是否继续。"
+    return {
+        "job_pending": "已安排制作，完成后可在作品中查看。",
+        "verifying_output": "成片还在核对，核对完成后可在作品中查看。",
+        "verifying_saved_version": "正在核对这次修改是否已保存。",
+        "verifying_original_request": "正在核对之前操作的结果，请先查看已保存的内容。",
+        "legacy_result_unverified": "这次的历史结果需要核对，请打开原作品查看。",
+    }.get(reason, "请打开作品查看当前进度。")
+
+
+def _verified_run_state(run: AgentRun) -> str | None:
+    return None if run.sub_reason == "legacy_result_unverified" else run.state
 
 
 def _cursor_encode(value: tuple[datetime, str]) -> str:
@@ -583,6 +603,7 @@ class AgentRunProjection:
         all_events: list,
         jobs: dict[str, TrajectoryJobProjection],
         timelines: dict[str, TrajectoryTimelineProjection],
+        *, local_diagnostic: bool = False,
     ) -> TrajectoryDiagnostics:
         attempt_steps = {
             attempt.id: [step for step in all_steps.values() if step.attempt_id == attempt.id]
@@ -619,7 +640,7 @@ class AgentRunProjection:
             *(item.failure_reason for item in attempt_diagnostics),
             *(job.failure_reason for job in jobs.values()),
             *(
-                _reason_from_object(payload)
+                _reason_from_object(payload, diagnostic=local_diagnostic and event.visibility == "diagnostic")
                 for event in all_events
                 if event.event_type == "run.failed"
                 for payload in (
@@ -631,7 +652,7 @@ class AgentRunProjection:
             if candidate and candidate not in failure_reasons:
                 failure_reasons.append(candidate)
         status = "partial"
-        if run.state == "unknown":
+        if run.unknown_result or run.sub_reason == "legacy_result_unverified":
             status = "unknown"
         elif run.state in _TERMINAL_RUN_STATES and run.finished_at is not None:
             status = "complete"
@@ -1089,16 +1110,17 @@ class AgentRunProjection:
             visible_all_events,
             jobs_by_id,
             timelines_by_id,
+            local_diagnostic=local_diagnostic,
         )
         last_sequence = visible_all_events[-1].sequence if visible_all_events else 0
-        if run.state == "unknown":
+        if run.unknown_result or run.sub_reason == "legacy_result_unverified":
             consistency = TrajectoryConsistency(
                 status="unknown", label="结果未知", reason="运行结果还没有足够事实可以确认。",
                 last_event_sequence=last_sequence, run_revision=run.revision,
             )
-        elif run.state in {"waiting_user", "waiting_resource"}:
+        elif run.state == "needs_confirmation" or run.waiting_reason:
             consistency = TrajectoryConsistency(
-                status="waiting", label="等待处理", reason=run.waiting_reason,
+                status="waiting", label="等待处理", reason=_run_wait_message(run),
                 last_event_sequence=last_sequence, run_revision=run.revision,
             )
         elif run.state in _TERMINAL_RUN_STATES and not any(
@@ -1122,11 +1144,12 @@ class AgentRunProjection:
             source=run.source,
             title=_safe_text(run.title, limit=160),
             goal_summary=_safe_text(run.goal_summary, limit=500),
-            state=run.state,
+            state=_verified_run_state(run),
             stage=run.stage,
             progress=run.progress,
             needs_user_action=run.needs_user_action,
-            waiting_reason=_safe_text(run.waiting_reason) if run.waiting_reason else None,
+            waiting_reason=_run_wait_message(run),
+            sub_reason=_safe_ref(run.sub_reason),
             conversation_id=_safe_ref(run.conversation_id),
             automation_id=_safe_ref(run.automation_id),
             automation_run_id=_safe_ref(run.automation_run_id),
@@ -1185,12 +1208,13 @@ class AgentRunProjection:
             source=run.source,
             title=_safe_text(run.title, limit=160),
             goal_summary=_safe_text(run.goal_summary, limit=500),
-            state=run.state,
-            display_state=_display_state(run.state),
+            state=_verified_run_state(run),
+            display_state="历史结果待核对" if run.sub_reason == "legacy_result_unverified" else _display_state(run.state),
             stage=run.stage,
             progress=run.progress,
             needs_user_action=run.needs_user_action,
-            waiting_reason=_safe_text(run.waiting_reason) if run.waiting_reason else None,
+            waiting_reason=_run_wait_message(run),
+            sub_reason=_safe_ref(run.sub_reason),
             created_at=run.created_at,
             started_at=run.started_at,
             finished_at=run.finished_at,
@@ -1208,7 +1232,7 @@ class AgentRunProjection:
             attempt_count=len(attempts),
             recovery_count=max(0, len(attempts) - 1),
             output_count=len(outputs),
-            failure_summary=_safe_summary(run.failure) if run.failure else _safe_summary(run.unknown_result) if run.unknown_result else None,
+            failure_summary={"reason": reason} if (reason := _reason_from_object(run.failure)) else None,
             references=_references(
                 ("run", run.id, "运行"),
                 ("conversation", run.conversation_id, "对话"),
@@ -1222,14 +1246,10 @@ class AgentRunProjection:
 
     @staticmethod
     def _home_group(run: AgentRun) -> str:
-        if run.state == "waiting_user" or run.needs_user_action:
+        if run.state == "needs_confirmation":
             return "needs_user_decision"
-        if run.state in {"failed", "unknown", "cancelled"}:
+        if run.state in {"failed", "cancelled"} or run.sub_reason == "legacy_result_unverified":
             return "failed_unknown"
-        if run.kind == "automation" and run.state in _TERMINAL_RUN_STATES:
-            return "automation_results"
-        if run.state in {"created", "planning", "waiting_resource", "interrupted"}:
-            return "pending"
         if run.state == "running":
             return "running"
         return "recent_completed"
@@ -1255,7 +1275,7 @@ class AgentRunProjection:
             run
             for run in self.records.list_agent_runs(workspace_id)
             if self.can_view(run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic)
-            and (state is None or run.state == state)
+            and (state is None or _verified_run_state(run) == state)
             and (kind is None or run.kind == kind)
             and (updated_after is None or run.updated_at > updated_after)
             and (

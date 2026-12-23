@@ -59,6 +59,10 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
           expected_timeline_version_id:selectedTaskVersion.timeline_version_id,
           expected_timeline_sequence:selectedTaskVersion.timeline_sequence})});
       } catch(error) {
+        if (error instanceof BusinessRequestError && error.businessFailure?.error === "server_error") {
+          return {isError:true, content:[{type:"text",text:error.message}],
+            details:{kind:"edit_request_status",phase:"apply",status:"server_error",failure:error.businessFailure}};
+        }
         const details={kind:"edit_request_status",phase:"apply",task_id:taskId,request_id:requestId,query_url:query,
           assistant_turn_id:source.turnId,tool_call_id:callId,
           status:error instanceof RequestNotSubmitted ? "not_submitted"
@@ -102,6 +106,7 @@ export function registerDirectEdit(pi: ToolRegistrar, {request, taskId, selected
           }
         }
       } catch (error) {
+        if (error instanceof BusinessRequestError && error.businessFailure?.error === "server_error") throw error;
         continuationBlocker=boundedText(error instanceof Error ? error.message : String(error),500).text;
       }
       // The host re-reads the original journal and validates operation/target/version.

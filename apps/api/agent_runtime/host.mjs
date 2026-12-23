@@ -33,6 +33,13 @@ let abortRequested = false;
 let abortRun;
 let continuationAttempted = false;
 let outputReviewBoundary;
+let failure;
+let modelCalls = 0;
+let toolCalls = 0;
+const maxTurns = 6;
+const maxTools = 12;
+const businessFailureMessage = "这一步因服务异常中止。请先查看作品中已保存的内容，再决定是否继续。";
+const stepLimitMessage = "这次创作已到处理上限。请查看已保存的内容，再分步继续。";
 function closeModelDecisions() {
   for (const decide of modelDecisions.values()) decide(false);
   cancelledReservations.clear();
@@ -40,6 +47,12 @@ function closeModelDecisions() {
 
 async function reserveModel(reservation, signal) {
   if (abortRequested || inputClosed || invalidModelDecisions || signal?.aborted) return false;
+  if (modelCalls >= maxTurns) {
+    stopWithFailure("step_limit", stepLimitMessage);
+    return false;
+  }
+  modelCalls += 1;
+  if (!modelBudgetEnabled) return true;
   const id = reservation.attempt.id;
   const allowed = await new Promise(resolve => {
     const abort = () => {
@@ -69,6 +82,29 @@ function abortSession() {
     abortRun = session.abort().then(() => emit({ type: "diary_abort_ack" }));
   }
   return abortRun;
+}
+function stopWithFailure(cause, message) {
+  if (abortRequested) return;
+  failure = {cause, message};
+  emit({type: "diary_run_failure", ...failure});
+  void abortSession();
+}
+function stopOnBusinessFailure() {
+  stopWithFailure("server_error", businessFailureMessage);
+}
+process.on("yaohe:business-server-error", stopOnBusinessFailure);
+function limitTools(agent) {
+  agent.on("tool_call", () => {
+    if (abortRequested) return {block:true, reason:failure?.message ?? "本轮已取消。"};
+    if (toolCalls >= maxTools) {
+      stopWithFailure("step_limit", stepLimitMessage);
+      return {block:true, reason:stepLimitMessage};
+    }
+    toolCalls += 1;
+  });
+  agent.on("tool_result", event => {
+    if (event.isError && event.details?.failure?.error === "server_error") stopOnBusinessFailure();
+  });
 }
 void (async () => {
   for await (const line of iterator) {
@@ -128,7 +164,16 @@ function callBusiness(operation, arguments_, {callId, toolCallId, signal}) {
     };
     businessResponses.set(callId, {
       abort,
-      complete: result => { cleanup(); boundary?.record(operation, result, toolCallId); resolve(result); },
+      complete: result => {
+        cleanup();
+        const status = result.failure?.status_code;
+        if (result.ok === false && Number.isInteger(status) && status >= 500 && status < 600) {
+          stopOnBusinessFailure();
+        } else {
+          boundary?.record(operation, result, toolCallId);
+        }
+        resolve(result);
+      },
       fail: error => { cleanup(); reject(error); },
     });
     signal.addEventListener('abort', abort, {once: true});
@@ -173,7 +218,7 @@ if (input.factMode) {
 const result = createSessionResult(input.sessionId, input.modelProvider, input.modelId,
   (attempt, usageSource) => emit({type:"diary_model_attempt",
     attempt: modelBudgetEnabled && usageSource ? {...attempt, usage_source: usageSource} : attempt}),
-  input.modelConnectionOrigin, modelBudgetEnabled ? reserveModel : undefined);
+  input.modelConnectionOrigin, reserveModel);
 let rebindTools;
 const inputExtension = creationInputExtension({
   ask, getSession: () => session, rebind: async environment => {
@@ -182,7 +227,8 @@ const inputExtension = creationInputExtension({
   },
 });
 ({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
-  nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime, extensionFactories:input.inputEnabled ? [inputExtension] : [] }));
+  nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime,
+  extensionFactories:[limitTools, ...(input.inputEnabled ? [inputExtension] : [])] }));
 let reviewSettled = false;
 if (input.continuationPolicy?.kind === "final_output_review" && input.continuationPolicy.finishOnSample === true) {
   const afterToolCall = session.agent.afterToolCall;
@@ -200,6 +246,7 @@ if (input.continuationPolicy?.kind === "final_output_review" && input.continuati
 let authorizationRefusal = false;
 function finalResult() {
   const collected = result.value();
+  if (failure) return {...collected, status:"failed", answer:"", failure:failure.message, failure_cause:failure.cause};
   if (authorizationRefusal) return {...collected, status:"settled",
     answer:"服务端核实素材路径超出本次授权范围，未保存这次修改。请选择已授权素材，或完成授权并重新扫描后再继续。"};
   if (reviewSettled && outputReviewBoundary && collected.status === "settled" && !abortRequested) {
@@ -218,6 +265,9 @@ session.subscribe(event => {
       ? {...observed,contextUsage:session.getContextUsage()} : observed);
   }
   const failure = observed.result?.details?.failure;
+  if (observed.type === "tool_execution_end" && observed.isError && failure?.error === "server_error") {
+    stopOnBusinessFailure();
+  }
   if (!abortRequested && observed.type === "tool_execution_end" && observed.toolName === "apply_typed_edit"
       && observed.isError && failure?.error === "edit_media_authorization_rejected"
       && failure.submission_effect === "rejected"
@@ -245,7 +295,7 @@ try {
     const outputReview = outputReviewContinuationMessage({
       ...continuationState, settled: settled.status === "settled", answer: settled.answer,
     });
-    if (home.run || outputReview) {
+    if (!abortRequested && (home.run || outputReview)) {
       continuationAttempted = true;
       const customType = home.run ? "home_evidence_continuation" : "final_output_review_continuation";
       if (outputReview) outputReviewBoundary = createOutputReviewBoundary(input.continuationPolicy.output);
@@ -258,12 +308,13 @@ try {
       if (inputExtension.getFailure()) throw inputExtension.getFailure();
     }
   } catch (error) {
-    if (!authorizationRefusal) {
+    if (!authorizationRefusal && !failure) {
       emit({...result.value(), status: "failed", input_id: inputExtension.getLastConsumedInputId() ?? originalInputId});
       throw error;
     }
   }
   emit({...finalResult(),input_id:inputExtension.getLastConsumedInputId() ?? originalInputId});
+  if (failure) process.exitCode = 1;
 } finally {
   if (abortRun) await abortRun;
   session.dispose();

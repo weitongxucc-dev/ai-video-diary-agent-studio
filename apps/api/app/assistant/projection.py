@@ -255,6 +255,10 @@ _PUBLIC_ACTIVITY_MESSAGES = {
     "unknown": "本轮结果仍待核实，请先回查原请求。",
     "error": "本次助手调用未能正常返回。",
 }
+HOST_FAILURE_MESSAGES = {
+    "server_error": "这一步因服务异常中止。请先查看作品中已保存的内容，再决定是否继续。",
+    "step_limit": "这次创作已到处理上限。请查看已保存的内容，再分步继续。",
+}
 
 
 _PUBLIC_TOOL_TARGETS = {
@@ -381,6 +385,12 @@ def public_activity_event(event: dict, safe_text) -> dict | None:
         text = safe_text(public_assistant_text(event["text"]))
         return {**projected, "text": text} if text else None
     if kind in {"unknown", "error"}:
+        if kind == "error":
+            cause = event.get("host_failure")
+            if isinstance(cause, str) and cause in HOST_FAILURE_MESSAGES:
+                return {**projected, "message": HOST_FAILURE_MESSAGES[cause]}
+            if event.get("message") in HOST_FAILURE_MESSAGES.values():
+                return {**projected, "message": event["message"]}
         return {**projected, "message": _PUBLIC_ACTIVITY_MESSAGES[kind]}
     return public_tool_event(event, safe_text)
 
@@ -541,6 +551,10 @@ class _PiStreamProjector:
             return {"type": "agent_start", **timestamp}
         if event_type == "agent_end":
             return {"type": "agent_end", **timestamp} if event.get("willRetry") is not True else None
+        if event_type == "diary_run_failure":
+            cause = event.get("cause")
+            if isinstance(cause, str) and cause in HOST_FAILURE_MESSAGES:
+                return {"type": "error", "message": HOST_FAILURE_MESSAGES[cause], "host_failure": cause, **timestamp}
         if event_type in {"error", "unknown"}:
             return {"type": event_type, "message": _PUBLIC_ACTIVITY_MESSAGES[event_type], **timestamp}
         if event_type in {'compaction_start','compaction_end'}:
@@ -637,6 +651,9 @@ class _PiStreamProjector:
                 self._awaiting_source_receipt = True
             summary_result = event.get("result")
             failure = details.get("failure") if isinstance(details.get("failure"), dict) else None
+            if failure is not None and failure.get("error") == "server_error":
+                return {"type": "tool_end", "tool_id": tool_id, "label": label, **timestamp,
+                        "ok": False, "summary": "这一步因服务异常中止，请先查看已保存的内容。"}
             unknown = failure is not None and failure.get("submission_effect") == "unknown"
             if name == "read" and unknown:
                 # Native file reads cannot submit a business write.

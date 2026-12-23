@@ -4,7 +4,7 @@ import sqlite3
 from app.materials.discovery_store import DISCOVERY_SCHEMA
 
 
-PRODUCTION_SCHEMA_VERSION = 36
+PRODUCTION_SCHEMA_VERSION = 37
 
 
 # The local_members schema is also self-provisioned by app.local_members so a
@@ -1375,7 +1375,32 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (36, """
         ALTER TABLE agent_runs ADD COLUMN current_device_request_id TEXT;
     """),
+    (37, ""),
 )
+
+
+def _migrate_task_run_states(conn: sqlite3.Connection) -> None:
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM production_schema_migrations WHERE version=37").fetchone():
+            return
+        schema = conn.execute("SELECT sql FROM sqlite_master WHERE name='agent_runs' AND type='table'").fetchone()[0]
+        indexes = conn.execute("SELECT sql FROM sqlite_master WHERE tbl_name='agent_runs' AND type='index' AND sql IS NOT NULL").fetchall()
+        old_states = "'created','planning','running','waiting_user','waiting_resource','interrupted','unknown','succeeded','failed','cancelled'"
+        new_states = "'running','needs_confirmation','succeeded','failed','cancelled'"
+        old_check = f"CHECK (state IN ({old_states}))"
+        if old_check not in schema:
+            raise RuntimeError("Unexpected run state constraint")
+        columns = ", ".join('"' + row[1].replace('"', '""') + '"' for row in conn.execute("PRAGMA table_info(agent_runs)"))
+        schema = schema.replace(old_check, f"CHECK (state IN ({new_states}) OR (task_run_schema=1 AND state IN ({old_states})))")
+        first_column = schema.index("(") + 1
+        conn.execute("CREATE TABLE agent_runs_v37 (task_run_schema INTEGER NOT NULL DEFAULT 2 CHECK (task_run_schema IN (1,2))," + schema[first_column:])
+        conn.execute(f"INSERT INTO agent_runs_v37 (task_run_schema, {columns}) SELECT 1, {columns} FROM agent_runs")
+        conn.execute("DROP TABLE agent_runs")
+        conn.execute("ALTER TABLE agent_runs_v37 RENAME TO agent_runs")
+        for (index_sql,) in indexes:
+            conn.execute(index_sql)
+        conn.execute("INSERT INTO production_schema_migrations(version) VALUES (37)")
 
 
 def _migrate_timeline_candidates(conn: sqlite3.Connection) -> None:
@@ -1736,6 +1761,9 @@ def apply_production_migrations(conn: sqlite3.Connection) -> None:
             continue
         if version == 31:
             _migrate_timeline_candidates(conn)
+            continue
+        if version == 37:
+            _migrate_task_run_states(conn)
             continue
         # Older assembled databases can have migration markers for 1..14 but
         # lack the narration table originally created by migration 4. Restore

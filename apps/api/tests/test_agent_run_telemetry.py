@@ -168,8 +168,10 @@ def test_telemetry_records_model_wait_and_job_queue_metrics(tmp_path: Path) -> N
     )
     base = datetime.now(timezone.utc)
     bridge.ensure_started()
-    bridge.observe({"type": "model_start", "at": base.isoformat(), "model": "4B", "provider": "local"})
-    bridge.observe({"type": "model_end", "at": (base + timedelta(milliseconds=25)).isoformat()})
+    bridge.record_runtime_result(("生成中", {"model_attempts": [
+        {"id": "model-request-1", "provider": "local", "model": "4B", "status": "succeeded",
+         "started_at_ms": int(base.timestamp() * 1000), "latency_ms": 25}
+    ]}))
     bridge.wait_for_resource(reason="等待后台作业", job_id="job-1")
     bridge.resume()
     bridge.bind_business_facts(
@@ -199,27 +201,12 @@ def test_model_requests_keep_kind_sequence_and_parent_correlation(tmp_path: Path
         telemetry=telemetry,
     )
     bridge.ensure_started()
-    bridge.observe(
-        {
-            "type": "model_start",
-            "request_id": "model-request-1",
-            "request_kind": "initial",
-            "provider": "local",
-            "model": "4B",
-        }
-    )
-    bridge.observe({"type": "model_end", "request_id": "model-request-1"})
-    bridge.observe(
-        {
-            "type": "model_start",
-            "request_id": "model-request-2",
-            "request_kind": "tool_followup",
-            "parent_request_id": "model-request-1",
-            "provider": "local",
-            "model": "4B",
-        }
-    )
-    bridge.observe({"type": "model_end", "request_id": "model-request-2"})
+    bridge.record_runtime_result(("已返回", {"model_attempts": [
+        {"id": "model-request-1", "provider": "local", "model": "4B", "status": "failed",
+         "started_at_ms": 1000, "latency_ms": 20},
+        {"id": "model-request-2", "provider": "local", "model": "4B", "status": "succeeded",
+         "started_at_ms": 2000, "latency_ms": 35, "retry_of": "model-request-1"},
+    ]}))
     bridge.finish("succeeded")
 
     snapshot = telemetry.snapshot(bridge.run_id)
@@ -230,11 +217,11 @@ def test_model_requests_keep_kind_sequence_and_parent_correlation(tmp_path: Path
         "model-request-2",
     ]
     assert [span.attributes["gen_ai.request.kind"] for span in model_spans] == [
-        "initial",
-        "tool_followup",
+        "unspecified",
+        "retry",
     ]
     assert [span.attributes["gen_ai.request.sequence"] for span in model_spans] == [1, 2]
-    assert model_spans[1].refs["model_parent_request_id"] == "model-request-1"
+    assert model_spans[1].refs["model_retry_of"] == "model-request-1"
     assert [event.name for event in model_spans[1].events] == [
         "agent.model.requested",
         "agent.model.completed",
@@ -261,7 +248,7 @@ def test_structured_log_keeps_code_and_drops_free_text() -> None:
 
 @pytest.mark.parametrize(
     ("status", "telemetry_status"),
-    [("failed", "error"), ("cancelled", "cancelled"), ("unknown", "unknown")],
+    [("failed", "error"), ("cancelled", "cancelled"), ("running", "waiting")],
 )
 def test_terminal_outcomes_are_visible_in_trace(
     tmp_path: Path,
@@ -278,11 +265,13 @@ def test_terminal_outcomes_are_visible_in_trace(
         telemetry=telemetry,
     )
     bridge.ensure_started()
-    bridge.finish(
-        status,
-        failure={"cause": "/Users/member/private.mov"} if status == "failed" else None,
-        unknown_result={"reason": "executor_restarted"} if status == "unknown" else None,
-    )
+    if status == "running":
+        run = bridge.wait_for_resource(reason="verifying_original_request")
+        assert run.state == "running"
+        assert run.sub_reason == "verifying_original_request"
+        assert run.finished_at is None
+        return
+    bridge.finish(status, failure={"cause": "/Users/member/private.mov"} if status == "failed" else None)
 
     snapshot = telemetry.snapshot(bridge.run_id)
     assert snapshot.spans[0].status == telemetry_status

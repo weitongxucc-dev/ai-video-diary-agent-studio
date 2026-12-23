@@ -79,11 +79,27 @@ def test_charged_usage_is_not_paid_amount_or_a_second_reservation(tmp_path):
     assert repo.usage_turns("w", "other", "2000", "2100") == []
     detail, = report_usage(turns, lambda *_: True, "provider", None, 0, 10)["details"]
     assert detail["budget"] == dict(currency="CNY", limit_micros=130, reserved_micros=120,
-                                    accounted_micros=10, inconsistent=False)
+                                    accounted_micros=10, inconsistent=False, limit_tokens=256000, reserved_tokens=110,
+                                    accounted_tokens=8, soft_warning=True)
     assert detail["estimated_usd"] is None
     assert not repo.reserve_model_attempt(*scope, ModelAdmission.from_settings(settings(129)), request(admission))
     assert repo.reserve_model_attempt(*scope, admission, request(admission))
     assert not repo.reserve_model_attempt(*scope, admission, request(admission))
+
+
+def test_token_cap_holds_across_restart_and_releases_only_measured_unused_tokens(tmp_path):
+    path = tmp_path / "token-budget.db"
+    repo = ConversationRepository(path)
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings(1000, limit_tokens=130))
+    first = request(admission)
+    assert repo.reserve_model_attempt(*scope, admission, first)
+    reopened = ConversationRepository(path)
+    assert not reopened.reserve_model_attempt(*scope, admission, request(admission))
+    reopened.record_model_attempt(*scope, dict(first["attempt"], status="succeeded", http_status=200,
+        response_model="example", usage_source="provider", provider_usage={"input":6,"output":2,"totalTokens":8}))
+    assert reopened.reserve_model_attempt(*scope, admission, request(admission))
+    assert not reopened.reserve_model_attempt(*scope, admission, request(admission))
 
 
 @pytest.mark.parametrize("changes", [
@@ -152,7 +168,8 @@ def test_late_partial_receipt_keeps_known_charge_but_conflicting_totals_restore_
     assert hold()['accounted_micros'] == 4 and not hold()['inconsistent']
     repo.record_model_attempt(*scope, {**complete_receipt, 'provider_usage':dict(input=3, output=1, totalTokens=4)})
     assert hold() == dict(currency='CNY', limit_micros=240, reserved_micros=120, accounted_micros=None,
-                          inconsistent=True)
+                          inconsistent=True, limit_tokens=256000, reserved_tokens=110,
+                          accounted_tokens=None, soft_warning=False)
     repo.record_model_attempt(*scope, complete_receipt)
     trace, row = receipt()
     assert (trace['status'], row['status'], row['usage_status'], row['provider_usage']) == (
