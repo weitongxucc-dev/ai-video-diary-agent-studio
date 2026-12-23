@@ -1,4 +1,4 @@
-# 曜核 14–21 天架构重构冲刺
+> # 曜核 14–21 天架构重构冲刺
 
 起始基线为 `main@c728e0e8`，Wave 0 已在 `main@fb8f580a`（标签 `wave-0-accepted`）验收合并，Wave 1 已完成 Gate 3 验收合并（标签 `wave-1-accepted`）。本合同是 2026-12-22 启动的唯一活动合同，当前进入 **Wave 2（Day 5–9）施工授权**（首包 **2A：中间对话栏 Agent 体验彻底重构 + Mac 桌面端打包替换**）。目标是在 Apple Silicon 完整走通桌面核心创作，再交付 [Windows 独显盒子](../docs/product-requirements.md#13-交付设备平台与待定选项)。战略、领域、设计、架构与验收分别按[权威地图](../docs/README.md#权威地图)读取。
 
@@ -18,7 +18,7 @@
 
 | 子包 | Worktree | 负责人 | 独占写入范围 |
 | --- | --- | --- | --- |
-| 2A · 中间对话栏 Agent 体验彻底重构 | `wave-2a-chat-pane` | Claude Code | `apps/web/src/components/AssistantConversationPanel.tsx`、`apps/web/src/components/AssistantTurnExecutionRecord.tsx`、`apps/web/src/components/AssistantConversation.css`、`apps/web/src/components/AssistantAgentRunStatusSlot.tsx`、`apps/web/src/components/AssistantAgentRunStatusSlot.module.css`、`apps/web/src/components/ui/conversation-message.tsx`、`apps/api/app/assistant/projection.py`（仅面向用户工具名与状态文案去工程化，不改业务逻辑与状态机）及直接对应的既有前端测试 |
+| 2A · 中间对话栏 Agent 体验彻底重构 | `wave-2a-chat-pane` | Claude Code | `apps/web/src/components/AssistantConversationPanel.tsx`、`apps/web/src/components/AssistantTurnExecutionRecord.tsx`、`apps/web/src/components/AssistantConversation.css`、`apps/web/src/components/AssistantAgentRunStatusSlot.tsx`、`apps/web/src/components/AssistantAgentRunStatusSlot.module.css`、`apps/web/src/components/ui/conversation-message.tsx`、`apps/api/app/assistant/catalogue.py`（仅面向用户工具显示名去工程化）、`apps/api/app/assistant/projection.py`（仅面向用户工具名与状态文案去工程化，不改业务逻辑与状态机）及直接对应的既有前后端测试 |
 | 总控集成与监理 | 协调主控工作树 | Chief Architect | `.project-control/active-contract.md`、Gate 1/2 审验、集成合并、Mac 桌面端打包与替换 `/Users/Zhuanz/Desktop/曜核试用版/Yaohe Studio.app` |
 
 ## 冻结与变更
