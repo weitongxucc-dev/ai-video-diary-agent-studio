@@ -74,7 +74,7 @@ describe("assistant empty conversation entry context", () => {
     render(<HomeCommandComposer task={{ id: "task-fixture", stage, name: "fixture" } as CreationTask} sendAccess={availableConversation} />);
     const empty = emptyConversation();
     expect(within(empty).getByRole("button", { name: "查看当前作品进度" })).toBeEnabled();
-    expect(screen.getByLabelText("当前会话范围：当前作品会话")).toBeVisible();
+    expect(screen.getByRole("button", {name: /^历史对话：/})).toBeVisible();
     expect(mocks.useConversation).toHaveBeenLastCalledWith({ scope_kind: "task", scope_id: "task-fixture" });
     const input = screen.getByRole("textbox", { name: "任务对话要求" });
     expect(input).toHaveValue("");

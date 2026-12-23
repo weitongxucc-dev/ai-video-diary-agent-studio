@@ -1,7 +1,6 @@
 "use client";
 import { NEW_VIDEO_HREF } from "@/lib/preflight-draft-url";
 import Link from "next/link";
-import Image from "next/image";
 import { createPortal } from "react-dom";
 import { useActiveEditorDock } from "./workbench/EditorDock";
 import { WorkspaceLayoutMenu } from "./workbench/WorkspaceLayoutMenu";
@@ -281,6 +280,7 @@ export function AppShellFrame({
   const localAuthMode = process.env.NEXT_PUBLIC_AUTH_MODE === "local";
   const pathname = usePathname() ?? "";
   const hasActiveWork = Boolean(activeCreationTaskId);
+  const workPage = editorLayout || pathname.startsWith("/tasks/");
   const standalone = ["/settings", "/health", "/onboarding", "/privacy", "/terms", "/members", "/profile", "/learning", "/sources"].some(route => pathname === route || pathname.startsWith(`${route}/`));
   const router = useRouter();
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -308,6 +308,7 @@ export function AppShellFrame({
   const navigationTrigger = useRef<HTMLButtonElement>(null);
   const conversationId = useId();
   const conversationTrigger = useRef<HTMLButtonElement>(null);
+  const conversationRestore = useRef<HTMLButtonElement>(null);
   const navigationDrawerOpen = active && panels.narrow && sidebarOpen;
   const navigationCollapsed = panels.collapsed && !navigationDrawerOpen;
   useEffect(() => { setSidebarOpen(false); }, [active, pathname, panels.narrow]);
@@ -641,8 +642,11 @@ export function AppShellFrame({
         </aside> : null}
         <div ref={contentGrid} data-inspector-open={inlineInspector || undefined} className={`${editorShell.contentGrid}${inlineInspector ? ` ${editorShell.withInspector}` : ""}${!chatVisible ? ` ${editorShell.chatCollapsed}` : ""}${workspaceHidden ? ` ${editorShell.workspaceCollapsed}` : ""}${inspectorLayout === "reading" ? ` ${editorShell.readingInspector}` : ""}`} data-editor-toolbar-parent={editorLayout ? "" : undefined}>
           <section id={conversationId} ref={conversationNode} data-conversation-pane data-assistant-material-scope={assistantTarget?.materialContext ? "true" : undefined} onPlayCapture={event => { if (!chatVisible && event.target instanceof HTMLMediaElement) event.target.pause(); }} aria-label="曜核哈力斯" hidden={!chatVisible} className={editorShell.conversation}>
-            <header className={editorShell.conversationHeader}><span><Image alt="" aria-hidden src="/yaohe-icon.png" width={22} height={22} unoptimized/><span data-assistant-header-title className="assistant-header-title" aria-live="polite" title="新对话"/></span><div className={editorShell.conversationActions}><div data-assistant-header-actions className="assistant-header-actions"/><IconButton label="收起曜核哈力斯" onClick={() => { chat.toggle(); conversationTrigger.current?.focus(); }}><PanelRight size={16}/></IconButton></div></header>
-            <div className={editorShell.conversationContext}>{conversationActions ?? (assistantTarget?.task ? <ConversationTarget name={assistantTarget.task.name} onReturn={() => router.push(creationTaskHref(assistantTarget.task!))} onClear={clearTarget} /> : <span>新视频构思</span>)}</div>
+            <header className={editorShell.conversationHeader}>
+              <div data-assistant-header-actions className="assistant-header-actions"/>
+              <IconButton label="收起对话栏" onClick={() => { chat.toggle(); requestAnimationFrame(() => (conversationRestore.current ?? conversationTrigger.current)?.focus()); }}><PanelRight size={16}/></IconButton>
+            </header>
+            {!workPage ? <div className={editorShell.conversationContext}>{conversationActions ?? (assistantTarget?.task ? <ConversationTarget name={assistantTarget.task.name} onReturn={() => router.push(creationTaskHref(assistantTarget.task!))} onClear={clearTarget} /> : <span>新视频构思</span>)}</div> : null}
             <div className={editorShell.conversationBody}><MediaVisibility visible={chatVisible}>
               {workspaceReady ? conversation || <HomeCommandComposer autoFocus={autoFocus} pageContext={assistantTarget?.task ? undefined : { pathname }} task={recentTasks.find(task => pathname === creationTaskHref(task)) ?? null} onTaskUpdated={() => router.refresh()} {...assistantTarget} /> : null}
             </MediaVisibility></div>
@@ -653,6 +657,12 @@ export function AppShellFrame({
             if (opener) { detailsOpener.current = opener; setQuickOpen(false); setDetailsOpen(true); }
           }}>
             {!workspaceReady ? <div className={editorShell.bootNotice}><p role="status">{workspaceBoot.message}</p>{workspaceBoot.href ? <Link href={workspaceBoot.href}>{workspaceBoot.href === '/onboarding' ? '完成首次设置' : '登录账号'}</Link> : null}{workspaceBoot.retry ? <Button variant="outline" onClick={workspaceBoot.retry}>重新核验</Button> : null}</div> : null}
+            {workPage && !chatVisible && mainVisible ? <div className={editorShell.conversationRestore}>
+              <IconButton ref={conversationRestore} label="展开对话栏" aria-controls={conversationId} onClick={() => {
+                toggleConversation();
+                requestAnimationFrame(() => conversationNode.current?.querySelector<HTMLButtonElement>(".assistant-title-trigger")?.focus());
+              }}><PanelRight size={16}/></IconButton>
+            </div> : null}
             <MediaVisibility visible={mainVisible}>{children}</MediaVisibility>
           </main>
           {providedInspector && !standalone ? (editorAuxiliaryHost ? createPortal(<WorkspaceInspector open={dockInspector} title={inspectorTitle} opener={detailsOpener} onClose={() => setDetailsOpen(false)}>{providedInspector}{dockInspector ? inspectorConfirmation : null}</WorkspaceInspector>, editorAuxiliaryHost) : !hasLeftResourcePanel ? <WorkspaceInspector open={dockInspector} title={inspectorTitle} opener={detailsOpener} onClose={() => setDetailsOpen(false)}>{providedInspector}{dockInspector ? inspectorConfirmation : null}</WorkspaceInspector> : null) : null}

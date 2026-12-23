@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, AudioLines, ChevronRight, Clapperboard, FileText, Images, Layers2, LoaderCircle } from "lucide-react";
 import { getAssistantTurnTrace } from "@/lib/api";
 import { getTaskJobTiming, type TaskJobTiming } from "@/lib/api/creation-tasks";
 import type { AssistantConversationTurn, AssistantToolFailure } from "@/lib/types";
 import type { AssistantInputReceipt, AssistantTraceEvent, AssistantTurnTrace } from "@/lib/types/assistant";
 import type { OriginalProductionJob } from "./creation-task/assistant-result-location";
+import { publicAgentRunStatus } from "./AssistantAgentRunStatusSlot";
+import type { AgentRunTrajectory } from "@/lib/types/agent-runs";
 import { Button } from "./ui/button";
 
 type TurnTool = {
@@ -189,25 +191,35 @@ function ElapsedTime({ at }: { at?: string }) {
   return <span className="assistant-activity-time" aria-hidden="true">{minutes ? `${minutes} 分 ` : ""}{seconds % 60} 秒</span>;
 }
 
-export function TurnActivity({ turn, continuation }: { turn: AssistantConversationTurn; continuation?: boolean }) {
-  if (turn.status !== "running") return null;
-  let recent: AssistantConversationTurn["events"][number] | undefined;
+function eventTime(event: AssistantConversationTurn["events"][number] | undefined) {
+  return event && "at" in event && typeof event.at === "string" ? event.at : undefined;
+}
+
+export function TurnActivity({ turn, tools, trajectory }: { turn: AssistantConversationTurn; tools: TurnTool[]; trajectory?: AgentRunTrajectory | null }) {
+  const running = turn.status === "running";
+  const openWait = [...tools].reverse().find(tool => tool.state === "waiting");
+  if (!running && !(turn.status === "completed" && !turn.result && openWait)) return null;
   const preflight = hostPreflightTools(turn.events);
-  for (let index = turn.events.length - 1; index >= 0; index--) {
-    const event = turn.events[index];
-    if ("tool_id" in event && preflight.has(event.tool_id)) continue;
-    if (event.type === "tool_end" || event.type === "text_delta" && event.delta.trim()
-      || event.type === "assistant_text" || event.type === "confirmation_wait"
-      || event.type === "unknown" || event.type === "error" || event.type === "agent_end") {
-      recent = event;
-      break;
-    }
-  }
-  if (recent && recent.type !== "tool_end" || !recent && turn.assistant_text.trim()) return null;
-  const activity = continuation && !recent ? "继续完成原要求" : "正在处理";
-  return <p className="assistant-stream-status">
-    <LoaderCircle aria-hidden size={14} className="is-spinning"/>
-    <span role="status">{activity}</span><ElapsedTime at={recent?.type === "tool_end" ? recent.at : turn.created_at}/>
+  const recent = [...turn.events].reverse().find(event => {
+    if ("tool_id" in event && preflight.has(event.tool_id)) return false;
+    return event.type === "confirmation_wait" || event.type === "unknown" || event.type === "error" || event.type === "agent_end"
+      || event.type === "tool_end" || event.type === "tool_start" || event.type === "text_delta" || event.type === "assistant_text";
+  });
+  const active = tools.filter(tool => tool.state === "running");
+  const current = active.at(-1);
+  const waiting = !current && openWait;
+  if (!current && !waiting && recent && ["unknown", "error", "agent_end"].includes(recent.type)) return null;
+  const status = trajectory ? publicAgentRunStatus(trajectory) : null;
+  const progress = current?.progress === undefined ? status?.progress : Math.round(current.progress * 100);
+  const note = receiptText(current ? current.summary : openWait?.summary);
+  const started = eventTime(turn.events.find(event => event.type === "agent_start"));
+  return <p className="assistant-stream-status" role="status">
+    {!waiting ? <LoaderCircle aria-hidden size={14} className="is-spinning"/> : null}
+    <span>{current ? <ToolName tool={current} running/> : waiting ? "等待确认" : status?.label ?? "正在处理…"}
+      {active.length > 1 ? <span> · 另 {active.length - 1} 项</span> : null}</span>
+    {note ? <span>{note}</span> : null}
+    {!waiting && progress != null ? <span role="progressbar" aria-label={current ? toolLabel(current) : "处理进度"} aria-valuenow={progress}>{progress}%</span> : null}
+    {!waiting ? <ElapsedTime at={started ?? current?.startedAt ?? (recent?.type === "tool_end" ? recent.at : undefined)}/> : null}
   </p>;
 }
 
@@ -351,55 +363,33 @@ function stepNote(tool: TurnTool, reply: string) {
   return note && !reply.includes(note) ? note : null;
 }
 
-export function TurnToolActivity({ tools, turnId, reading, surfacedElsewhere = "" }: {
-  tools: TurnTool[]; turnId: string; reading?: TurnReadingState; surfacedElsewhere?: string;
+export function TurnToolActivity({ tools, turn, reading, surfacedElsewhere = "" }: {
+  tools: TurnTool[]; turn: AssistantConversationTurn; reading?: TurnReadingState; surfacedElsewhere?: string;
 }) {
-  const readingKey = `${turnId}:tool:${tools[0].id}`;
+  const running = turn.status === "running";
+  const visible = running ? tools.filter(tool => tool.state !== "running") : tools;
+  const readingKey = `${turn.id}:process`;
   const [manualOpen, setManualOpen] = useState<boolean>();
   const open = manualOpen ?? reading?.get(readingKey, false) ?? false;
-  const running = tools.filter(tool => tool.state === "running");
-  const current = running.at(-1);
-  const waiting = tools.find(tool => tool.state === "waiting");
-  const activeTool = current ?? waiting;
-  if (tools.length === 1 && activeTool) {
-    const tool = activeTool;
-    const note = stepNote(tool, surfacedElsewhere);
-    return <div className="assistant-inline-activity">
-      <div className="assistant-activity-row">
-        <ToolIcon tools={tools}/><span role="status"><ToolName tool={tool} running={Boolean(current)} showTarget/></span>
-        {current ? <ElapsedTime at={tool.startedAt}/> : <span className="assistant-activity-state">等待确认</span>}
-      </div>
-      {note ? <p>{note}</p> : null}
-      {current?.progress !== undefined ? <progress aria-label={toolLabel(current)} value={current.progress} max={1}/> : null}
-    </div>;
-  }
-  if (tools.length === 1 && tools[0].state === "succeeded" && !stepNote(tools[0], surfacedElsewhere)) {
-    return <div className="assistant-inline-activity assistant-activity-row" role="group" aria-label="本轮操作">
-      <ToolIcon tools={tools}/><ToolName tool={tools[0]} showTarget/>
-    </div>;
-  }
+  if (!visible.length) return null;
+  const start = Date.parse(eventTime(turn.events.find(event => event.type === "agent_start")) ?? "");
+  const end = Date.parse(eventTime([...turn.events].reverse().find(event => event.type === "agent_end")) ?? "");
+  const completed = visible.filter(tool => tool.state === "succeeded").length;
+  const label = running ? completed === visible.length ? `已完成 ${completed} 项步骤` : "查看已处理步骤"
+    : end >= start ? `用时 ${Math.floor((end - start) / 1000)} 秒` : "查看过程";
   return <details className="assistant-inline-activity assistant-inline-completed" aria-label="本轮操作"
     data-reading-key={readingKey} open={open} onToggle={event => {
       if (event.target !== event.currentTarget || event.currentTarget.open === open) return;
       setManualOpen(event.currentTarget.open);
       reading?.save(readingKey, event.currentTarget.open);
     }}>
-    <summary>
-      <ToolIcon tools={current ? [current] : tools}/>
-      {current ? <span className="assistant-activity-status" role="status"><ToolName tool={current} running/>
-        {running.length > 1 ? <span className="assistant-activity-state"> · 另 {running.length - 1} 项</span> : null}</span>
-        : <span className="assistant-activity-name">{waiting ? "等待确认" : `已执行 ${tools.length} 项步骤`}</span>}
-      {current ? <ElapsedTime at={current.startedAt}/> : null}
-      <ChevronRight className="assistant-activity-chevron" aria-hidden size={14}/>
-    </summary>
-    <ol className="assistant-inline-receipts" aria-label="操作回执">{tools.map(tool => {
-      const active = tool.state === "running";
+    <summary><span>{label}</span><ChevronRight className="assistant-activity-chevron" aria-hidden size={14}/></summary>
+    <ol className="assistant-inline-receipts" aria-label="操作回执">{visible.map(tool => {
       const note = stepNote(tool, surfacedElsewhere);
       return <li key={tool.id}>
         <div className="assistant-activity-row"><ToolIcon tools={[tool]}/><ToolName tool={tool} showTarget/>
-          {active ? <ElapsedTime at={tool.startedAt}/> : null}</div>
+          {tool.state === "waiting" ? <span className="assistant-activity-state">等待确认</span> : null}</div>
         {note ? <p>{note}</p> : null}
-        {open && active && tool.progress !== undefined ? <progress aria-label={toolLabel(tool)} value={tool.progress} max={1}/> : null}
       </li>;
     })}</ol>
   </details>;

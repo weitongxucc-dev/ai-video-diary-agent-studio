@@ -333,11 +333,9 @@ describe("HomeCommandComposer", () => {
     fireEvent.change(await readyInput("制作要求"), { target: { value: "帮我整理成方案" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    fireEvent.click(await screen.findByRole("button", { name: "回复操作" }));
-    const action = screen.getByRole("menuitem", { name: "带入新任务文案" });
+    const action = await screen.findByRole("button", { name: "带入新任务文案" });
     fireEvent.click(action);
-    fireEvent.click(screen.getByRole("button", { name: "回复操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "带入新任务文案" }));
+    fireEvent.click(screen.getByRole("button", { name: "带入新任务文案" }));
 
     expect(assignLocation).toHaveBeenCalledTimes(2);
     const first = new URL(assignLocation.mock.calls[0][0], window.location.origin);
@@ -419,7 +417,7 @@ describe("HomeCommandComposer", () => {
     });
     const task = {id:"task-llm", workspace_id:"local", stage:"montage", name:"原作品"} as CreationTask;
     const binding = {connection_id:"deepseek", revision:"saved-revision", model:"deepseek-v4-flash"};
-    listConnections.mockResolvedValueOnce({items:[{...binding, provider:"deepseek", base_url:"https://api.deepseek.com", configured:null}]});
+    listConnections.mockResolvedValueOnce({items:[{...binding, provider:"deepseek", base_url:"https://api.deepseek.com", configured:true}]});
     mocks.settings.mockResolvedValue({status:{llm:{configured:false}}});
     mocks.editAsk.mockResolvedValueOnce({reply:"已用本轮模型回复。", provider:"deepseek", model:binding.model});
     try {
@@ -427,8 +425,8 @@ describe("HomeCommandComposer", () => {
       fireEvent.change(await readyInput("任务对话要求"),{target:{value:"核对当前版本"}});
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
       expect(listConnections).not.toHaveBeenCalled();
-      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
-      fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*发送时核对/}));
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name: "DeepSeek"}));
       const send=screen.getByRole("button",{name:"发送"});
       expect(send).toBeEnabled();
       fireEvent.click(send);
@@ -437,7 +435,7 @@ describe("HomeCommandComposer", () => {
       expect(mocks.sendTaskTurn).toHaveBeenCalledWith(task.id,expect.objectContaining({
         client_request_id:expect.any(String),llm_connection:binding,message:"核对当前版本",
       }),expect.any(Function));
-      await screen.findByRole("button",{name:"本轮模型：默认模型"});
+      await screen.findByRole("button",{name:"本轮模型：默认连接"});
       fireEvent.change(screen.getByRole("textbox",{name:"任务对话要求"}),{target:{value:"检查下一轮"}});
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
     } finally {
@@ -455,7 +453,7 @@ describe("HomeCommandComposer", () => {
     const task = { id: "task-local-choice", workspace_id: "local", stage: "montage", name: "当前作品" } as CreationTask;
     const binding = { connection_id: "deepseek", revision: "saved-revision", model: "deepseek-flash" };
     listConnections.mockResolvedValueOnce({ items: [
-      { ...binding, provider: "deepseek", base_url: "https://api.deepseek.com", configured: null, thinking_levels: ["low"] },
+      { ...binding, provider: "deepseek", base_url: "https://api.deepseek.com", configured: true, thinking_levels: ["low"] },
     ] });
     mocks.settings.mockResolvedValue({ status: { llm: { configured: false } } });
     mocks.editAsk.mockResolvedValueOnce({ reply: "字幕字号已改成42。", provider: "local", model: "本地编辑", edit_preview: null });
@@ -464,8 +462,8 @@ describe("HomeCommandComposer", () => {
       const input = await readyInput("任务对话要求");
       const send = () => screen.getByRole("button", { name: "发送" });
       const chosen = () => screen.getByRole("button", { name: "本轮模型：DeepSeek，思考低" });
-      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认模型" }));
-      fireEvent.click(await screen.findByRole("button", { name: /DeepSeek.*发送时核对/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
+      fireEvent.click(await screen.findByRole("button", { name: "DeepSeek" }));
       fireEvent.change(screen.getByRole("combobox", { name: "本轮思考强度" }), { target: { value: "low" } });
       fireEvent.change(input, { target: { value: "字幕字号改成42" } });
       fireEvent.click(send());
@@ -514,15 +512,15 @@ describe("HomeCommandComposer", () => {
     });
     const task = {id:"task-reject", workspace_id:"local", stage:"montage", name:"原作品"} as CreationTask;
     const binding = {connection_id:"deepseek", revision:"obsolete", model:"deepseek-v4-flash"};
-    listConnections.mockResolvedValueOnce({items:[{...binding,provider:"deepseek",base_url:"https://api.deepseek.com",configured:null}]})
+    listConnections.mockResolvedValueOnce({items:[{...binding,provider:"deepseek",base_url:"https://api.deepseek.com",configured:true}]})
       .mockResolvedValueOnce({items:[]});
     mocks.sendTaskTurn.mockRejectedValueOnce(new CreationPlanApiError(status,code,"内部服务信息",null,null,null,effect));
     try {
       render(<HomeCommandComposer task={task}/>);
       const input=await readyInput("任务对话要求");
       fireEvent.change(input,{target:{value:"保留这个要求"}});
-      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
-      fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*发送时核对/}));
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name: "DeepSeek"}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
       if (effect === "unknown") {
         expect(await screen.findByRole("button",{name:"查询原发送结果"})).toBeVisible();
@@ -554,7 +552,7 @@ describe("HomeCommandComposer", () => {
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
       fireEvent.click(chosen);
-      fireEvent.click(await screen.findByRole("button",{name:"默认模型"}));
+      fireEvent.click(await screen.findByRole("button",{name:/^默认连接/}));
       expect(screen.getByRole("button",{name:"发送"})).toBeEnabled();
       expect(screen.queryByText(/本轮模型不可用/)).not.toBeInTheDocument();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
@@ -999,7 +997,7 @@ describe("HomeCommandComposer", () => {
     await screen.findByRole("dialog", { name: "修改预览" });
     fireEvent.click(screen.getByRole("button", {name:"先不改"}));
     expect(screen.getByRole("button", {name:"查看修改"})).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", {name:"新对话"}));
+    fireEvent.click(screen.getByRole("button", {name:"新建对话"}));
     await waitFor(() => expect(screen.queryByRole("button", {name:"查看修改"})).toBeNull());
     await readyInput("任务对话要求");
     expect(screen.queryByRole("button", {name:"查看修改"})).toBeNull();
@@ -1251,7 +1249,7 @@ describe("HomeCommandComposer", () => {
     const input = await readyInput("任务对话要求");
     fireEvent.change(input, { target: { value: "下一轮草稿保持" } });
     const reads = mocks.saved.size;
-    const undo = within(screen.getByRole("group", { name: "对话输入" })).getByRole("button", { name: "撤销修改" });
+    const undo = within(screen.getByLabelText("作品操作")).getByRole("button", { name: "撤销修改" });
     expect(undo).toBeEnabled();
     expect(undo).toHaveAttribute("title", "撤销“测试任务”上一次已保存的修改");
     view.rerender(<HomeCommandComposer task={{ ...task, current_timeline_version_id: "v2", timeline_sequence: 2, can_undo: false }} />);
@@ -1318,7 +1316,7 @@ describe("HomeCommandComposer", () => {
     const requestId=mocks.undoEdit.mock.calls[0][1].request_id;
     view.rerender(<HomeCommandComposer task={{...task}} onTaskUpdated={onTaskUpdated}/>);
     expect(screen.queryByRole('button',{name:'撤销修改'})).not.toBeInTheDocument();
-    const recovery = within(screen.getByRole('group',{name:'对话输入'})).getByRole('button',{name:'查询原撤销结果'});
+    const recovery = within(screen.getByLabelText('作品操作')).getByRole('button',{name:'查询原撤销结果'});
     expect(recovery).toHaveTextContent('查询原撤销结果');
     fireEvent.click(recovery);
     await waitFor(()=>expect(restoreApi.read).toHaveBeenLastCalledWith(task.id,requestId));

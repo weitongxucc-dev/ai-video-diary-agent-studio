@@ -1544,7 +1544,8 @@ describe("CreationTaskWorkspace", () => {
     expect(await screen.findByText(feedback)).toBeVisible();
     await waitFor(() => expect(input).toHaveValue(message));
     expect(screen.getByText(message, {selector: ".assistant-message-content"})).toBeVisible();
-    expect(screen.getByRole("button", {name: "查看原要求"})).toBeEnabled();
+    if (cause === "model_budget_blocked") expect(screen.getByRole("link", {name: "查看费用设置"})).toHaveAttribute("href", "/settings?section=runtime");
+    else expect(screen.getByRole("button", {name: "查看原要求"})).toBeEnabled();
     expect(screen.queryByText(/暂时无法确认|这轮回复未能完成|本轮未完成|QZX raw|edit_media_authorization_rejected|model_budget_blocked/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
     if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
@@ -1614,7 +1615,7 @@ describe("CreationTaskWorkspace", () => {
     const task = {...baseTask,stage:"script" as const,confirmed_script_id:null};
     const initial=workspace(task);
     const binding={connection_id:"minimax",model:"MiniMax-M3",revision:"script-choice"};
-    listConnections.mockResolvedValueOnce({items:[{...binding,provider:"minimax",base_url:"https://api.minimax.io",configured:null}]});
+    listConnections.mockResolvedValueOnce({items:[{...binding,provider:"minimax",base_url:"https://api.minimax.io",configured:true}]});
     mocks.getRuntimeSettings.mockResolvedValue({status:{llm:{configured:false}}});
     const sendTurn=vi.mocked(sendCreationTaskAssistantTurn);
     if (status) sendTurn.mockRejectedValueOnce(new TransportError(status,"llm_connection_unavailable",
@@ -1624,8 +1625,8 @@ describe("CreationTaskWorkspace", () => {
       renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
       const input=await readyInput("文案要求");
       fireEvent.change(input,{target:{value:"核对当前文案"}});
-      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
-      fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name: "MiniMax"}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
       await waitFor(() => expect(sendTurn).toHaveBeenCalledWith(task.id,expect.objectContaining({
         context_stage:"script", message:"核对当前文案", llm_connection:binding,
@@ -1657,7 +1658,7 @@ describe("CreationTaskWorkspace", () => {
     mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
     const binding = { connection_id: "minimax", model: "MiniMax-M3", revision: "saved-choice" };
     listConnections.mockResolvedValueOnce({ items: [
-      { ...binding, provider: "minimax", base_url: "https://api.minimax.io", configured: null },
+      { ...binding, provider: "minimax", base_url: "https://api.minimax.io", configured: true },
     ] });
     const request = vi.mocked(sendCreationTaskAssistantTurn);
     request.mockRejectedValueOnce(new TransportError(
@@ -1668,8 +1669,8 @@ describe("CreationTaskWorkspace", () => {
       renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
       const input = await readyInput("局部修改要求");
       const send = () => screen.getByRole("button", { name: "发送" });
-      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认模型" }));
-      fireEvent.click(await screen.findByRole("button", { name: /MiniMax.*发送时核对/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
+      fireEvent.click(await screen.findByRole("button", { name: "MiniMax" }));
       fireEvent.change(input, { target: { value: "字幕字号改成9999" } });
       fireEvent.click(send());
       expect(await screen.findByText("请检查字幕字号、描边宽度或透明度的取值，原要求已保留。")).toBeVisible();
@@ -1718,7 +1719,7 @@ describe("CreationTaskWorkspace", () => {
     expect(screen.getByText("草稿已保存，请检查。")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "确认文案" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "保存草稿" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "新对话" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "新建对话" })).toBeEnabled();
     expect(screen.queryByText(/^处理中 · 版本/)).not.toBeInTheDocument();
   });
 
@@ -1757,11 +1758,11 @@ describe("CreationTaskWorkspace", () => {
     }
     await act(async () => finishReadA({ ...initial, scripts: [draft] }));
     expect(screen.queryByText("旧A回读正文", { exact: false })).not.toBeInTheDocument();
-    if (action === "assistant") expect(screen.getByRole("button", { name: "新对话" })).toBeDisabled();
-    else expect(screen.getByRole("button", { name: "新对话" })).toBeEnabled();
+    if (action === "assistant") expect(screen.getByRole("button", { name: "新建对话" })).toBeDisabled();
+    else expect(screen.getByRole("button", { name: "新建对话" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /生成文案/ })).toBeDisabled();
     await act(async () => finishB());
-    await waitFor(() => expect(screen.getByRole("button", { name: "新对话" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "新建对话" })).toBeEnabled());
   });
 
   it("re-reads a cached failed topic entry and opens the actual current script for confirmation", async () => {
@@ -2137,7 +2138,7 @@ describe("CreationTaskWorkspace", () => {
       { role: "assistant", message: "已改好，请检查。", stage: "script", script_id: "draft-1", at: baseTask.updated_at },
     ] });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    const history = await screen.findByRole("button", { name: "历史对话" });
+    const history = await screen.findByRole("button", { name: /^历史对话：/ });
     await waitFor(() => expect(history).toBeEnabled());
     fireEvent.click(history);
     fireEvent.click(await screen.findByText("旧版只读历史"));
@@ -2157,7 +2158,7 @@ describe("CreationTaskWorkspace", () => {
     const trayTrigger = within(tray).getByRole("button", { expanded: false });
     expect(mocks.getAssistantHistory).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+    fireEvent.click(screen.getByRole("button", { name: /^历史对话：/ }));
     const dialog = await screen.findByRole("dialog", { name: "历史对话" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("旧对话存储暂不可读");
     expect(trayTrigger).toHaveAttribute("aria-expanded", "false");
@@ -2175,7 +2176,7 @@ describe("CreationTaskWorkspace", () => {
       { role: "user", message: "把开头缩短", stage: "script", script_id: null, at: baseTask.created_at },
     ] });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    fireEvent.click(await screen.findByRole("button", { name: "历史对话" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^历史对话：/ }));
     fireEvent.click(await screen.findByText("旧版只读历史"));
     expect(await screen.findByText("上次没有得到完整回复。")).toBeInTheDocument();
     expect(screen.getByText("把开头缩短")).toBeInTheDocument();
@@ -3009,7 +3010,7 @@ describe("CreationTaskWorkspace", () => {
           expect(await screen.findByText("自动回放已取消。成片就绪后可手动回放。")).toBeVisible();
           fireEvent.pause(source);
         } else if (scenario === "workbench new conversation") {
-          fireEvent.click(screen.getByRole("button", { name: "新对话" }));
+          fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
           expect(await screen.findByText("自动回放已取消。成片就绪后可手动回放。")).toBeVisible();
         } else if (scenario === "workbench reopened") {
           closeWorkbench?.();
@@ -8819,7 +8820,7 @@ it('submits the real generation button with only its UUID, polls that original r
   const request=vi.mocked(generateCreationTaskScript).mock.calls[0][1];
   expect(Object.keys(request)).toEqual(['request_id']);
   expect(request.request_id).toMatch(/^[0-9a-f-]{36}$/);
-  expect(screen.getByRole('button',{name:'新对话'})).toBeEnabled();
+  expect(screen.getByRole('button',{name:'新建对话'})).toBeEnabled();
   await screen.findByText('真实生成稿正文',{}, {timeout:4000});
   expect(getCreationTaskScriptGenerationRequest).toHaveBeenCalledWith(initial.task.id,request.request_id);
   expect(input).toHaveValue('未发送的新要求保留');
@@ -9065,7 +9066,7 @@ it.each(['POST','workspace'] as const)('does not let an older generation %s comp
   await waitFor(()=>expect(screen.getByRole('button',{name:'查询原生成结果'})).toBeEnabled());
   expect(mocks.getWorkspace).toHaveBeenCalledTimes(reads);
   expect(screen.queryByText('真实生成稿正文')).not.toBeInTheDocument();
-  expect(screen.getByRole('button',{name:'新对话'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'新建对话'})).toBeDisabled();
   mocks.getWorkspace.mockResolvedValue({...initial,scripts:[newScript]});
   await act(async()=>{finishChat({reply:'新聊天已完成',provider:'test',model:'test',edit_preview:null,script_draft:newScript});});
   expect(await screen.findByText('较新聊天的真实正文')).toBeInTheDocument();
