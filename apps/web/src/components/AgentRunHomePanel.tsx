@@ -60,6 +60,7 @@ function runDisplayState(state: string) {
     created: "等待开始",
     planning: "正在准备",
     running: "进行中",
+    needs_confirmation: "等待你的决定",
     waiting_user: "等待你的决定",
     waiting_resource: "等待处理",
     interrupted: "等待恢复",

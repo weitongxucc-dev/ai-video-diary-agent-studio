@@ -155,7 +155,7 @@ class LinkedTimelineEditUseCase:
         else:
             prepared = prepare_linked_overwrite_at_playhead(task, plan, tracks, effective_audio_timeline(plan), command, inserted,
                 verifier=verifier, output_refs=logical_montage_output_refs(plan))
-        return self.repository.edit_adoption.save_clip_preview_proposal(prepared.intent, prepared.proposal, expected_version_id=base.id, connection=connection)
+        return self.repository.edit_adoption.save_clip_preview_proposal(prepared.intent, prepared.proposal, expected_version_id=base.id, write_guard=self.montage_edits.write_guard, connection=connection)
 
     def _inserted_clip(self, command: EditCommand) -> MontageClip:
         values = command.values

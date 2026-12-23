@@ -46,7 +46,8 @@ function closeModelDecisions() {
 }
 
 async function reserveModel(reservation, signal) {
-  if (abortRequested || inputClosed || invalidModelDecisions || signal?.aborted) return false;
+  if (abortRequested || signal?.aborted) return false;
+  if (modelBudgetEnabled && (inputClosed || invalidModelDecisions)) return false;
   if (modelCalls >= maxTurns) {
     stopWithFailure("step_limit", stepLimitMessage);
     return false;

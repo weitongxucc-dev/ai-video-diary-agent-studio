@@ -2847,6 +2847,57 @@ def _assistant_conversation_for_request(request: Request, conversation_id: str) 
 
 
 
+def _read_task_progress(
+    request: Request,
+    workspace_id: str,
+    member_id: str,
+    conversation_id: str,
+    task_id: str,
+    target_turn_id: str | None,
+):
+    from app.assistant.inputs import TaskProgress
+
+    try:
+        task = production_repo.task_records.get_creation_task(workspace_id, task_id)
+    except KeyError:
+        return None
+    run = None
+    if target_turn_id:
+        candidate = production_repo.agent_run_records.find_agent_run_by_idempotency_key(f"assistant-turn:{target_turn_id}")
+        if (candidate is not None and candidate.workspace_id == workspace_id
+                and candidate.member_id == member_id and candidate.conversation_id == conversation_id
+                and candidate.creation_task_id == task_id):
+            run = candidate
+    if run is None:
+        run = next((item for item in production_repo.agent_run_records.list_agent_runs(workspace_id, limit=50)
+                    if item.member_id == member_id and item.conversation_id == conversation_id
+                    and item.creation_task_id == task_id), None)
+    if run is None:
+        return None
+    result_version_id = run.timeline_version_id
+    verified_result = None
+    if run.state == "succeeded" and result_version_id:
+        try:
+            version = production_repo.timeline_records.get_timeline_version(workspace_id, result_version_id)
+        except KeyError:
+            version = None
+        if version is not None and version.task_id == task_id:
+            if run.output_refs or run.current_job_id:
+                try:
+                    if _creation_render_is_valid(workspace_id, task_id, verify_media=True, timeline_version=version):
+                        verified_result = "video"
+                except HTTPException:
+                    verified_result = None
+            else:
+                verified_result = "draft"
+    return TaskProgress(
+        state=run.state,
+        current_version_id=task.current_timeline_version_id,
+        result_version_id=result_version_id,
+        verified_result=verified_result,
+    )
+
+
 def _conversation_http_adapter():
     from app.assistant.turn_video_probe import TurnVideoProbe
 
@@ -2865,6 +2916,10 @@ def _conversation_http_adapter():
         preflight=_creation_plan_preflight_http_adapter().preflight, render_plan=_creation_task_response_adapter().creation_plan_preview_response,
         turn_video_probe=TurnVideoProbe(conversation_repo, _verify_creation_identity),
         video_runtime_for=_creation_runtime,
+        read_task_progress=_read_task_progress,
+        dispatch_follow_up=lambda task_id, request, payload, binding: _task_turn_http_adapter().dispatch_follow_up(
+            task_id, request, payload, binding,
+        ),
     )
 
 
@@ -3832,10 +3887,19 @@ def _task_turn_http_adapter():
         read_segment=lambda ws, task_id, request_id, actor: _segment_production_use_case().read_request(ws, task_id, request_id, actor),
         read_restore=lambda ws, task_id, request_id, actor: _timeline_restore_use_case().read_request(ws, task_id, request_id, actor),
         generation_for=_script_generation_intent,
+        read_task_progress=_read_task_progress,
     )
 
 
 app.include_router(build_task_turn_router(_task_turn_http_adapter))
+from app.creation.skills.routes import build_semantic_trim_router
+app.include_router(build_semantic_trim_router(
+    repository_for=lambda: production_repo,
+    access_for=_exact_edit_access,
+    actor_for=lambda request, workspace_id, member_id: _request_permit_actor(request, workspace_id) if auth_context.enabled else CreationExecutionActor(workspace_id, member_id),
+    settings_for=_workspace_settings_for,
+    exact_case_for=_exact_preview_use_case,
+))
 
 
 def _task_turn_scope_use_case():
@@ -6887,7 +6951,8 @@ def _task_business(*, generation_case=None):
         generation_case=generation_case, creator_memory=_creator_memory_facts,
         execution_status=_creation_execution_summary, media_binding=_media_result_binding(),
         read_script_sections=lambda task, script_id, **values:
-            production_repo.script_records.read_creation_task_script_sections(task.workspace_id, task.id, script_id, **values))
+            production_repo.script_records.read_creation_task_script_sections(task.workspace_id, task.id, script_id, **values),
+        semantic_trim_settings=lambda goal: _task_turn_http_adapter()._goal_settings(goal))
 
 
 def _submit_goal_observation(task,actor,values,origin,guard):

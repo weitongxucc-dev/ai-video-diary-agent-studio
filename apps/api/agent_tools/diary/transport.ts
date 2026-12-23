@@ -279,6 +279,7 @@ function hostOperation(path: string, method: string, payload: any): {operation: 
       '/assistant/edit-capabilities': 'read_task_edit_capabilities',
       '/assistant/execution-capabilities': 'read_execution_capabilities',
       '/assistant/media-script-capabilities': 'read_media_script_capabilities',
+      '/skills/compact-speech-document': 'build_compact_speech_document',
       '/observations': 'read_task_observations',
       '/quality-check': 'read_task_quality_check',
     };
@@ -319,6 +320,7 @@ function hostOperation(path: string, method: string, payload: any): {operation: 
     return result('preview_edit_selection', {...args, proposal_id:decodeURIComponent(selection[1]), payload,
       draft_only:query.get('draft') === 'true'});
   if (search) return null;
+  if (suffix === '/skills/semantic-trim') return result('run_semantic_trim', {...args, payload});
   const discard = suffix.match(/^\/edits\/([^/]+)\/reject$/);
   if (discard) return result('discard_edit_proposal', {...args, proposal_id:decodeURIComponent(discard[1]), payload});
   if (suffix === '/timeline/undo' || suffix === '/timeline/redo') return result('restore_timeline',
