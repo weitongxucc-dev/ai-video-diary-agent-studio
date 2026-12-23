@@ -57,6 +57,17 @@ def _parse_preview_duration_ms(preview_side: object) -> int | None:
     return round(float(match.group(1)) * 1000)
 
 
+def _strict_json_equal(left: object, right: object) -> bool:
+    """Compare JSON-like values with exact Python types (prevents True == 1 / False == 0)."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_strict_json_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_strict_json_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _recover_trim_summary(repository, task, member_id: str, request: 'TrimRequest',
                           preview_event_id: str, preview_response: dict,
                           *, origin: dict | None = None) -> dict | None:
@@ -86,6 +97,7 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
     claim_payload = preview_claim.payload if isinstance(preview_claim.payload, dict) else {}
     if (preview_claim.event_type != 'edit_request_claimed'
             or preview_claim.task_id != task.id
+            or preview_result_event.event_type != 'edit_request_result'
             or preview_result_event.task_id != task.id
             or claim_payload.get('member_id') != member_id
             or claim_payload.get('request_id') != str(request.request_id)
@@ -93,11 +105,12 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
         return None
     claim_inputs = claim_payload.get('inputs')
     if (not isinstance(claim_inputs, dict)
+            or 'assistant_turn_id' not in claim_inputs
             or claim_inputs.get('operation_type') != 'RemoveTimelineRanges'
             or claim_inputs.get('expected_timeline_version_id') != request.expected_timeline_version_id
-            or claim_inputs.get('expected_timeline_sequence') != request.expected_timeline_sequence
+            or not _strict_json_equal(claim_inputs.get('expected_timeline_sequence'), request.expected_timeline_sequence)
             or claim_inputs.get('request_id') != str(request.request_id)
-            or claim_inputs.get('assistant_turn_id') != expected_turn_id):
+            or not _strict_json_equal(claim_inputs.get('assistant_turn_id'), expected_turn_id)):
         return None
 
     if (stored.task_id != task.id or stored.workspace_id != task.workspace_id
@@ -117,7 +130,7 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
     base_version_id = payload.get('base_version_id')
     if (base_version_id != request.expected_timeline_version_id
             or resp_payload.get('base_version_id') != request.expected_timeline_version_id
-            or resp_payload != payload):
+            or not _strict_json_equal(resp_payload, payload)):
         return None
 
     raw_source = (intent.constraints or {}).get('request_source')
@@ -125,8 +138,8 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
         return None
     if (raw_source.get('member_id') != member_id
             or raw_source.get('request_id') != str(request.request_id)
-            or raw_source.get('assistant_turn_id') != expected_turn_id
-            or raw_source.get('input_id') != expected_input_id):
+            or not _strict_json_equal(raw_source.get('assistant_turn_id'), expected_turn_id)
+            or not _strict_json_equal(raw_source.get('input_id'), expected_input_id)):
         return None
     if 'workspace_id' in raw_source and raw_source.get('workspace_id') != task.workspace_id:
         return None
@@ -136,7 +149,7 @@ def _recover_trim_summary(repository, task, member_id: str, request: 'TrimReques
             and raw_source.get('expected_timeline_version_id') != request.expected_timeline_version_id):
         return None
     if ('expected_timeline_sequence' in raw_source
-            and raw_source.get('expected_timeline_sequence') != request.expected_timeline_sequence):
+            and not _strict_json_equal(raw_source.get('expected_timeline_sequence'), request.expected_timeline_sequence)):
         return None
 
     range_edit = payload.get('range_edit') if isinstance(payload.get('range_edit'), dict) else {}
