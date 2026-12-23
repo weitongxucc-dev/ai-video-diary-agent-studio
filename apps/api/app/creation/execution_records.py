@@ -76,11 +76,15 @@ class ExecutionRecordStore:
         self._decode_reference_list = decode_reference_list
         self._decode_payload_object = decode_payload_object
 
-    def claim_edit_request(self, task, member_id, request_id, phase, inputs, *, write_guard=None, connection=None):
+    @staticmethod
+    def edit_request_event_id(workspace_id: str, member_id: str, request_id, phase: str) -> str:
         identity = hashlib.sha256(json.dumps(
-            [task.workspace_id, member_id, str(request_id), phase], sort_keys=True,
+            [workspace_id, member_id, str(request_id), phase], sort_keys=True,
             ensure_ascii=False, separators=(",", ":"), default=str).encode()).hexdigest()
-        event_id = f"event_edit_request_{identity}"
+        return f"event_edit_request_{identity}"
+
+    def claim_edit_request(self, task, member_id, request_id, phase, inputs, *, write_guard=None, connection=None):
+        event_id = self.edit_request_event_id(task.workspace_id, member_id, request_id, phase)
         digest = hashlib.sha256(json.dumps([task.id, inputs], sort_keys=True,
             ensure_ascii=False, separators=(",", ":"), default=str).encode()).hexdigest()
         with (self._connect() if connection is None else nullcontext(connection)) as conn:

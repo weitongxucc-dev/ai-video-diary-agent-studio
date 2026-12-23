@@ -740,6 +740,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         answer = "\n".join(lines)
     if semantic_trim_without_proposal and preview is None and media_job is None and settled:
         answer = '这次没有可提交的精剪方案。现有建议无法在保留原声句段和完整切口的前提下删减。'
+        result["semantic_trim_without_proposal"] = True
     if kind == "edit_preview" and material_write_result is not None:
         tags = "、".join(material_write_result["user_tags"]) or "暂无"
         object_label = "所选镜头对应的素材片段" if material_write_result["scope"] == "segment" else "所选素材"
@@ -837,6 +838,8 @@ def read_sdk_result(output: str, kind: str = "edit_preview") -> tuple[str, dict 
         if (failure := getattr(exc, "business_failure", None)):
             exc.settled_device_refusal = _settled_device_refusal(result, failure)
         raise
+    if result.get("semantic_trim_without_proposal") is True and preview is None:
+        preview = {"kind": "semantic_trim_without_proposal", "semantic_trim_without_proposal": True}
     if runtime:
         preview = {**(preview or {"kind": "runtime_receipt"}), **runtime}
     return answer, preview

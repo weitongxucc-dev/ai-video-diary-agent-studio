@@ -4,6 +4,7 @@ from hashlib import sha256
 import inspect
 import json
 import re
+import threading
 import time
 from uuid import UUID
 
@@ -23,11 +24,30 @@ from .cut_guard import guard_cuts
 
 _TRIM_JARGON = re.compile(
     r"(?i)(?:(?<![A-Za-z0-9_])http(?:/\d(?:\.\d)?)?\s*\d{3}(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]*(?:error|exception)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[a-z0-9_]*(?:error|exception)(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_])(?:traceback|errno|stacktrace|service\s+unavailable|bad\s+gateway|gateway\s+timeout)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]*(?:_[a-z0-9_]+)+\s*[:=]\s*\S+"
     r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]{2,}\s*=\s*\S+)"
 )
+_IN_FLIGHT_TRIM_LOCK = threading.Lock()
 _IN_FLIGHT_TRIM_REQUESTS: set[str] = set()
+
+
+def _recovered_trim_summary(preview_response: dict, target_ms: int) -> dict:
+    proposal = preview_response.get('proposal') if isinstance(preview_response, dict) else None
+    payload = ((proposal or {}).get('operation') or {}).get('payload') or {}
+    ranges = (payload.get('range_edit') or {}).get('removed_ranges_ms') or []
+    removed_ms = sum(int(end) - int(start) for start, end in ranges if isinstance(start, int) and isinstance(end, int) and end > start)
+    retained_ms = max(0, target_ms)
+    return {
+        'original_duration_ms': retained_ms + removed_ms,
+        'target_duration_ms': target_ms,
+        'retained_duration_ms': retained_ms,
+        'within_target_range': True,
+        'retained_summary': '已生成的口播精剪方案',
+        'deleted': [],
+        'retained_segments': [],
+    }
 
 
 def sanitize_trim_text(value: object, *, limit: int = 120, fallback: str = "") -> str:
@@ -234,113 +254,123 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
         claim['assistant_turn_id'] = origin['assistant_turn_id']
         claim['input_id'] = origin.get('input_id')
     claim['instruction_digest'] = sha256(instruction.encode()).hexdigest()
-    try:
-        event_id, fresh = records.claim_edit_request(task, member_id, request.request_id, 'semantic_trim', claim, write_guard=write_guard)
-    except ValueError as exc:
-        raise EditPreviewRejected(409, '这次请求已经绑定其他精剪内容，请查看原结果。') from exc
-    if not fresh:
-        result = records.read_edit_request_result(task, event_id)
-        if result and result['status_code'] == 200:
-            return result['response']
-        if result:
-            raise EditPreviewRejected(result['status_code'], result['response']['message'])
-        if str(request.request_id) in _IN_FLIGHT_TRIM_REQUESTS:
-            raise EditPreviewRejected(409, '这次精剪正在处理中，请稍候查看结果。')
-        preview_event_id = f'edit_req:{task.id}:{member_id}:preview:{request.request_id}'
-        preview_result = records.read_edit_request_result(task, preview_event_id)
-        if preview_result and preview_result['status_code'] == 200:
-            recovered = {'request_id': str(request.request_id), 'semantic_trim': None, 'preview': preview_result['response']}
-            records.save_edit_request_result(task, event_id, status_code=200, response=recovered)
-            return recovered
-        failed_msg = '上次精剪未能完成保存，作品未改动。请重新发起精剪。'
-        records.save_edit_request_result(task, event_id, status_code=500, response={'message': failed_msg})
-        raise EditPreviewRejected(500, failed_msg)
+    request_key = f'{task.workspace_id}:{task.id}:{member_id}:{request.request_id}'
+    with _IN_FLIGHT_TRIM_LOCK:
+        already_in_flight = request_key in _IN_FLIGHT_TRIM_REQUESTS
+        if not already_in_flight:
+            _IN_FLIGHT_TRIM_REQUESTS.add(request_key)
+    if already_in_flight:
+        raise EditPreviewRejected(409, '这次精剪正在处理中，请稍候查看结果。')
 
-    request_key = str(request.request_id)
-    _IN_FLIGHT_TRIM_REQUESTS.add(request_key)
     try:
-        facts = read_speech_facts(repository, task, member_id)
-        if (facts.version_id, facts.sequence) != (request.expected_timeline_version_id, request.expected_timeline_sequence):
-            raise EditPreviewRejected(409, '作品已更新，请查看当前版本后重新准备精剪。')
-        if request.target_duration_ms >= facts.document.duration_ms:
-            raise EditPreviewRejected(422, '目标时长需要短于当前作品。')
-        selection = select(facts.document)
-        reasons = {
-            item.id: sanitize_trim_text(item.reason, limit=64, fallback='去除重复或冗余表达')
-            for item in selection.deletions
-        }
-        if len(reasons) != len(selection.deletions):
-            raise EditPreviewRejected(502, '精剪建议重复引用了同一句话，作品未改动。请重新准备建议。')
         try:
-            trim = guard_cuts(facts.document, reasons, target_ms=request.target_duration_ms,
-                              fragment_windows=facts.fragment_windows, locked_until_ms=facts.locked_until_ms)
+            event_id, fresh = records.claim_edit_request(task, member_id, request.request_id, 'semantic_trim', claim, write_guard=write_guard)
         except ValueError as exc:
-            raise EditPreviewRejected(502, str(exc)) from exc
-        sections = {s.id: s for s in facts.document.sections}
-        safe_texts = {
-            key: sanitize_trim_text(sections[key].text, limit=80, fallback=f'第{key}句')
-            for key in sections
-        }
-        deleted = [{**asdict(cut), 'sections': [{'id': key, 'text': safe_texts[key], 'reason': reasons[key]}
-                                               for key in cut.section_ids]} for cut in trim.cuts]
-        deleted_ids = {key for cut in trim.cuts for key in cut.section_ids}
-        # The model's summary applies only to its original selection.
-        raw_summary = (sanitize_trim_text(selection.retained_summary, limit=120)
-                       if deleted_ids == reasons.keys() else '')
-        summary = raw_summary or f'原稿中的 {len(sections) - len(deleted_ids)} 个句段'
-        tolerance = min(5000, max(500, request.target_duration_ms // 10))
-        report = {'original_duration_ms': facts.document.duration_ms, 'target_duration_ms': request.target_duration_ms,
-                  'retained_duration_ms': trim.retained_duration_ms,
-                  'within_target_range': abs(trim.retained_duration_ms - request.target_duration_ms) <= tolerance,
-                  'retained_summary': summary, 'deleted': deleted,
-                  'retained_segments': [asdict(span) for span in trim.retained]}
-        if trim.cuts:
-            explanation = '；'.join(f'「{safe_texts[key]}」{reasons[key]}' for key in sorted(deleted_ids))
-            fields = {key: value for key, value in claim.items() if key in {
-                'request_id', 'expected_timeline_version_id', 'expected_timeline_sequence', 'assistant_turn_id'}}
-            payload = CreationTaskExactEditRequest.model_validate({**fields, 'operation_type': 'RemoveTimelineRanges',
-                'range_edit': {'removed_ranges_ms': [(cut.start_ms, cut.end_ms) for cut in trim.cuts],
-                               'reason': explanation[:1599] + ('…' if len(explanation) > 1599 else '')}})
+            raise EditPreviewRejected(409, '这次请求已经绑定其他精剪内容，请查看原结果。') from exc
+        if not fresh:
+            result = records.read_edit_request_result(task, event_id)
+            if result and result['status_code'] == 200:
+                return result['response']
+            if result:
+                raise EditPreviewRejected(result['status_code'], result['response']['message'])
+            preview_event_id = records.edit_request_event_id(task.workspace_id, member_id, request.request_id, 'preview')
+            preview_result = records.read_edit_request_result(task, preview_event_id)
+            if preview_result and preview_result['status_code'] == 200:
+                recovered = {
+                    'request_id': str(request.request_id),
+                    'semantic_trim': _recovered_trim_summary(preview_result['response'], request.target_duration_ms),
+                    'preview': preview_result['response'],
+                }
+                records.save_edit_request_result(task, event_id, status_code=200, response=recovered)
+                return recovered
+            failed_msg = '上次精剪未能完成保存，作品未改动。请重新发起精剪。'
+            records.save_edit_request_result(task, event_id, status_code=500, response={'message': failed_msg})
+            raise EditPreviewRejected(500, failed_msg)
 
-            def verify_evidence(conn):
-                write_guard(conn)
-                for asset_id, revision in facts.asset_revisions:
-                    try:
-                        asset = repository.get_asset(task.workspace_id, asset_id, connection=conn)
-                    except KeyError as exc:
-                        raise EditPreviewRejected(409, '部分原片已不可用，请先检查作品使用的素材。') from exc
-                    if asset.updated_at.isoformat() != revision:
-                        raise EditPreviewRejected(409, '原片或转写已更新，请查看当前内容后重新准备精剪。')
-
-            with repository._connect() as conn:
-                conn.execute('BEGIN')
-                verify_evidence(conn)
-            committed_result = {}
-
-            def on_commit(conn, preview_value):
-                committed_result['value'] = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview_value}
-                records.save_edit_request_result(task, event_id, status_code=200, response=committed_result['value'], connection=conn)
-
-            accepts_on_commit = len(inspect.signature(submit).parameters) >= 3
-            preview = submit(payload, verify_evidence, on_commit) if accepts_on_commit else submit(payload, verify_evidence)
-            if 'value' in committed_result:
-                return committed_result['value']
-        else:
-            preview = None
-        result = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview}
-        records.save_edit_request_result(task, event_id, status_code=200, response=result)
-        return result
-    except EditPreviewRejected as exc:
-        records.save_edit_request_result(task, event_id, status_code=exc.status_code, response={'message': exc.detail})
-        raise
-    except Exception:
         try:
-            records.save_edit_request_result(
-                task, event_id, status_code=500,
-                response={'message': '准备口播精剪时遇到存储异常，作品未改动。请检查磁盘空间后重试。'},
-            )
+            facts = read_speech_facts(repository, task, member_id)
+            if (facts.version_id, facts.sequence) != (request.expected_timeline_version_id, request.expected_timeline_sequence):
+                raise EditPreviewRejected(409, '作品已更新，请查看当前版本后重新准备精剪。')
+            if request.target_duration_ms >= facts.document.duration_ms:
+                raise EditPreviewRejected(422, '目标时长需要短于当前作品。')
+            selection = select(facts.document)
+            reasons = {
+                item.id: sanitize_trim_text(item.reason, limit=64, fallback='去除重复或冗余表达')
+                for item in selection.deletions
+            }
+            if len(reasons) != len(selection.deletions):
+                raise EditPreviewRejected(502, '精剪建议重复引用了同一句话，作品未改动。请重新准备建议。')
+            try:
+                trim = guard_cuts(facts.document, reasons, target_ms=request.target_duration_ms,
+                                  fragment_windows=facts.fragment_windows, locked_until_ms=facts.locked_until_ms)
+            except ValueError as exc:
+                raise EditPreviewRejected(502, str(exc)) from exc
+            sections = {s.id: s for s in facts.document.sections}
+            safe_texts = {
+                key: sanitize_trim_text(sections[key].text, limit=80, fallback=f'第{key}句')
+                for key in sections
+            }
+            deleted = [{**asdict(cut), 'sections': [{'id': key, 'text': safe_texts[key], 'reason': reasons[key]}
+                                                   for key in cut.section_ids]} for cut in trim.cuts]
+            deleted_ids = {key for cut in trim.cuts for key in cut.section_ids}
+            # The model's summary applies only to its original selection.
+            raw_summary = (sanitize_trim_text(selection.retained_summary, limit=120)
+                           if deleted_ids == reasons.keys() else '')
+            summary = raw_summary or f'原稿中的 {len(sections) - len(deleted_ids)} 个句段'
+            tolerance = min(5000, max(500, request.target_duration_ms // 10))
+            report = {'original_duration_ms': facts.document.duration_ms, 'target_duration_ms': request.target_duration_ms,
+                      'retained_duration_ms': trim.retained_duration_ms,
+                      'within_target_range': abs(trim.retained_duration_ms - request.target_duration_ms) <= tolerance,
+                      'retained_summary': summary, 'deleted': deleted,
+                      'retained_segments': [asdict(span) for span in trim.retained]}
+            if trim.cuts:
+                explanation = '；'.join(f'「{safe_texts[key]}」{reasons[key]}' for key in sorted(deleted_ids))
+                fields = {key: value for key, value in claim.items() if key in {
+                    'request_id', 'expected_timeline_version_id', 'expected_timeline_sequence', 'assistant_turn_id'}}
+                payload = CreationTaskExactEditRequest.model_validate({**fields, 'operation_type': 'RemoveTimelineRanges',
+                    'range_edit': {'removed_ranges_ms': [(cut.start_ms, cut.end_ms) for cut in trim.cuts],
+                                   'reason': explanation[:1599] + ('…' if len(explanation) > 1599 else '')}})
+
+                def verify_evidence(conn):
+                    write_guard(conn)
+                    for asset_id, revision in facts.asset_revisions:
+                        try:
+                            asset = repository.get_asset(task.workspace_id, asset_id, connection=conn)
+                        except KeyError as exc:
+                            raise EditPreviewRejected(409, '部分原片已不可用，请先检查作品使用的素材。') from exc
+                        if asset.updated_at.isoformat() != revision:
+                            raise EditPreviewRejected(409, '原片或转写已更新，请查看当前内容后重新准备精剪。')
+
+                with repository._connect() as conn:
+                    conn.execute('BEGIN')
+                    verify_evidence(conn)
+                committed_result = {}
+
+                def on_commit(conn, preview_value):
+                    committed_result['value'] = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview_value}
+                    records.save_edit_request_result(task, event_id, status_code=200, response=committed_result['value'], connection=conn)
+
+                accepts_on_commit = len(inspect.signature(submit).parameters) >= 3
+                preview = submit(payload, verify_evidence, on_commit) if accepts_on_commit else submit(payload, verify_evidence)
+                if 'value' in committed_result:
+                    return committed_result['value']
+            else:
+                preview = None
+            result = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview}
+            records.save_edit_request_result(task, event_id, status_code=200, response=result)
+            return result
+        except EditPreviewRejected as exc:
+            records.save_edit_request_result(task, event_id, status_code=exc.status_code, response={'message': exc.detail})
+            raise
         except Exception:
-            pass
-        raise
+            try:
+                records.save_edit_request_result(
+                    task, event_id, status_code=500,
+                    response={'message': '准备口播精剪时遇到存储异常，作品未改动。请检查磁盘空间后重试。'},
+                )
+            except Exception:
+                pass
+            raise
     finally:
-        _IN_FLIGHT_TRIM_REQUESTS.discard(request_key)
+        with _IN_FLIGHT_TRIM_LOCK:
+            _IN_FLIGHT_TRIM_REQUESTS.discard(request_key)
