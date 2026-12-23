@@ -1,28 +1,25 @@
 # 曜核 14–21 天架构重构冲刺
 
-起始基线为 `main@c728e0e8`，Wave 0 已在 `main@fb8f580a`（标签 `wave-0-accepted`）验收合并。本合同是 2026-12-22 启动的唯一活动合同，当前已进入 **Wave 1（Day 2–4）施工授权**。目标是在 Apple Silicon 完整走通桌面核心创作，再交付 [Windows 独显盒子](../docs/product-requirements.md#13-交付设备平台与待定选项)。战略、领域、设计、架构与验收分别按[权威地图](../docs/README.md#权威地图)读取。
+起始基线为 `main@c728e0e8`，Wave 0 已在 `main@fb8f580a`（标签 `wave-0-accepted`）验收合并，Wave 1 已完成 Gate 3 验收合并（标签 `wave-1-accepted`）。本合同是 2026-12-22 启动的唯一活动合同，当前进入 **Wave 2（Day 5–9）施工授权**（首包 **2A：中间对话栏 Agent 体验彻底重构 + Mac 桌面端打包替换**）。目标是在 Apple Silicon 完整走通桌面核心创作，再交付 [Windows 独显盒子](../docs/product-requirements.md#13-交付设备平台与待定选项)。战略、领域、设计、架构与验收分别按[权威地图](../docs/README.md#权威地图)读取。
 
 ## 波次与交付
 
 | 波次 | 状态 | 时间 | 交付与门禁 |
 | --- | --- | --- | --- |
 | Wave 0 | 已验收（`wave-0-accepted`） | Day 1 | 权威重写、归档旧计划与看板、消解 8 处矛盾 |
-| Wave 1 | **当前授权施工** | Day 2–4 | 在 Mac 止血降本，完成 `#520` 与死信箱修复、单一 5 态 `TaskRun` 与 500 零空转、模式 A 紧凑文稿精剪 Skill 与全云端工具发现、Mac VideoToolbox 硬件加速导出与打包清债。通过黄金用例 1、6、7 的 Mac 部分 |
-| Wave 2 | 待授权 | Day 5–9 | 在 Mac 交付实时预览、文稿审片、专业精修切换和语义编译，退出新增正则路径，验证用例 2、5 的接管部分 |
+| Wave 1 | 已验收（`wave-1-accepted`） | Day 2–4 | 在 Mac 止血降本，完成 `#520` 与死信箱修复、单一 5 态 `TaskRun` 与 500 零空转、模式 A 紧凑文稿精剪 Skill 与全云端工具发现、Mac VideoToolbox 硬件加速导出与打包清债。已通过黄金用例 1、6、7 的 Mac 实测与实时 DeepSeek 验证 |
+| Wave 2 | **当前授权施工（2A 启动）** | Day 5–9 | 首包 **2A：中间对话栏 Agent 体验彻底重构**（消除夹层滚动盒、过程单行折叠、零工程黑话、一轮单一结论、就地主操作按钮，并打包 Mac 桌面端替换旧版）；后续推进实时预览、文稿审片、专业精修切换和语义编译 |
 | Wave 3 | 待授权 | Day 10–14 | 在 Mac 完成模式 A 混剪、模式 B 中英文及授权配音，加入可采纳的精修偏好建议，复验用例 1–7 在 Mac 上适用的完整核心体验 |
 | Wave 4 | 待授权 | Day 15–21 | 消除存量 macOS 独占依赖，完成 Windows 独显样机打包、CUDA/NVENC 与 Windows 真机适配。在真实 Windows 盒子复验用例 1–7，并以用例 8 完成手机伴侣并发、恢复、文件播放和保存 |
 
 黄金用例详见[真实黑盒门禁](../docs/development-workflow.md#71-重构冲刺黄金黑盒用例)。按波次串行验收，前一波达到本轮门禁并由项目负责人确认后才开启下一波。
 
-## Wave 1 独占写入范围（单文件单一写入人）
+## Wave 2A 独占写入范围（单文件单一写入人）
 
 | 子包 | Worktree | 负责人 | 独占写入范围 |
 | --- | --- | --- | --- |
-| 1A · 止血 `#520`、原子单事务与死信箱 | `wave-1a-tx-deadletter` | Codex | `apps/api/app/creation/editing/metadata_use_case.py`、`apps/api/app/creation/storyboard_regeneration.py`、`apps/api/app/creation/editing/exact_preview_use_case.py`、`apps/api/app/assistant/inputs.py`、`apps/api/app/assistant/conversation_routes.py` 及 `apps/api/app/creation/editing/` 下同根因可空 `.strip()` 点位（不触碰 1B/1C/1D 文件） |
-| 1B · 单一 5 态 `TaskRun`、500 熔断与真实观测 | `wave-1b-taskrun-circuit` | Codex | `apps/api/app/agent_runs/*`、`apps/api/app/main.py`、`apps/api/app/conversation_repository.py`、`apps/api/app/assistant/projection.py`、`apps/api/app/config.py`、`apps/api/agent_tools/diary/transport.ts`、`apps/api/agent_tools/diary/direct-edit-tools.ts`、`apps/api/agent_runtime/host.mjs` |
-| 1C · 模式 A 紧凑文稿精剪 Skill 与全云端工具发现 | `wave-1c-semantic-trim` | Pi | 新增 `apps/api/app/creation/skills/*`、`apps/api/agent_runtime/session.mjs`、`apps/api/agent_runtime/skills/source-speech/SKILL.md`、`apps/api/agent_tools/controlled_codemode.ts`、`apps/api/agent_tools/diary/schemas.ts`、`apps/api/agent_tools/diary/typed-edit-tools.ts`、新增 `apps/api/agent_tools/diary/semantic-trim-tools.ts`、`apps/api/agent_tools/diary/registration.ts` |
-| 1D · 跨平台硬件加速导出与打包清债 | `wave-1d-hw-export` | Codex | 新增 `apps/api/app/media_encoder.py`、`apps/api/app/montage.py`、`apps/api/app/creation/subtitle_delivery_sidecar.py`、`apps/api/app/creation/picture_leaf_reuse.py`、`apps/api/pyinstaller.spec` |
-| 总控集成与监理 | 协调主控工作树 | Chief Architect | `.project-control/active-contract.md`、集成阶段 `apps/api/app/main.py` 路由挂载（2 行）、Wave 1 验收通过后按规归档 `docs/agent-run-migration.md` |
+| 2A · 中间对话栏 Agent 体验彻底重构 | `wave-2a-chat-pane` | Claude Code | `apps/web/src/components/AssistantConversationPanel.tsx`、`apps/web/src/components/AssistantTurnExecutionRecord.tsx`、`apps/web/src/components/AssistantConversation.css`、`apps/web/src/components/AssistantAgentRunStatusSlot.tsx`、`apps/web/src/components/AssistantAgentRunStatusSlot.module.css`、`apps/web/src/components/ui/conversation-message.tsx`、`apps/api/app/assistant/projection.py`（仅面向用户工具名与状态文案去工程化，不改业务逻辑与状态机）及直接对应的既有前端测试 |
+| 总控集成与监理 | 协调主控工作树 | Chief Architect | `.project-control/active-contract.md`、Gate 1/2 审验、集成合并、Mac 桌面端打包与替换 `/Users/Zhuanz/Desktop/曜核试用版/Yaohe Studio.app` |
 
 ## 冻结与变更
 

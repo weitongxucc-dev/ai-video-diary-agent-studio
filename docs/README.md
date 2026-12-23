@@ -15,7 +15,6 @@
 | 协作、迁移、退役、黑盒黄金用例及证据 | [开发流程](development-workflow.md) |
 | 仓库执行纪律 | [AGENTS.md](../AGENTS.md) |
 | 当前波次、独占范围、冻结和三方协作 | [活动合同](../.project-control/active-contract.md) |
-| Wave 1 运行存量过渡 | [过渡说明](agent-run-migration.md) |
 | 应用与工具使用 | [桌面](../apps/desktop/README.md)、[桌面发布](../apps/desktop/RELEASE.md)、[手机](../apps/mobile/README.md)、[CLI](cli.md) |
 
 当前任务跟踪、审查与运行证据查 GitHub Issue、PR、Actions 和 Release。短期范围变更只原位更新活动合同；旧记录经 Git 或对应 Issue 追溯。
