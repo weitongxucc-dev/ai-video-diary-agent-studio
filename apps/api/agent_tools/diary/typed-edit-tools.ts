@@ -196,7 +196,11 @@ export function createTypedEditTools({request, taskId, selectedTaskVersion, isTa
         if (Object.keys(params).some(key => isHostEditField(key) || !Object.hasOwn(parameters.properties, key)))
           throw new Error("模型参数包含未知字段或可信宿主字段，未提交预览");
         const capability = getEditCapabilities()?.operations.find((item: any) => item.operation_type === params.operation_type);
-        if (!capability || !capability.available) throw new Error(capability?.reason || "当前 API 未声明该类型化预览可执行");
+        if (!capability || !capability.available) throw new Error(capability?.reason || "当前作品无法预览这项修改。");
+        if (capability.parameter_fields && Object.keys(params).some(key => key !== "operation_type" && !capability.parameter_fields.includes(key)))
+          throw new Error("请按这项修改支持的字段准备预览。");
+        if (capability.required_fields?.some((key: string) => params[key] == null))
+          throw new Error("这项修改缺少必要信息，请查看所需字段。");
         const instruction = readActionSource().userInstruction;
         const turn = readActionSource().turnId;
         if (!instruction || !turn) throw new Error("本轮原句或身份未绑定，未提交预览");
@@ -244,7 +248,7 @@ export function createTypedEditTools({request, taskId, selectedTaskVersion, isTa
       };
       pi.registerTool({
         name: "preview_typed_edit", label: "预览类型化修改",
-        description: "使用 API 真实 schema 提交类型化编辑；任务、用户原句、身份和基础版本由宿主绑定。音频EditAudioTimeline的audio_edit指定真实target_id；update修改片段、track修改音轨、add添加、split分割、duplicate复制、delete删除，values按action schema；画面AdjustVisualEffects指定真实clip_ids和非空effects patch。先读当前对象，降低6dB须用当前gain_db计算新绝对值，只传指定字段，遗漏保留、重置显式提交；淡入淡出音频用毫秒，画面用秒。duck_under_voice只音乐轨；gain_points从editor_gain_points读取，局部毫秒坐标，完整替换所选片段点列表；锁定对象先单独解锁。独立音频变速沿schema单独提交绝对playback_rate。solo仅试听。不绕过人像/资源许可。只生成提案/实际预览，不应用或宣称成片。按当前授权、实际成本与进展有限探索；同输入、未知结果或授权/版本拒绝不重放，无进展不盲循环。",
+        description: "先用 read_task_edit_capabilities 指定 operation_type，读取完整字段约束，再提交修改。作品、用户原句、身份和基础版本由宿主绑定。音频EditAudioTimeline的audio_edit指定真实target_id；update修改片段、track修改音轨、add添加、split分割、duplicate复制、delete删除，values按action schema；画面AdjustVisualEffects指定真实clip_ids和非空effects patch。先读当前对象，降低6dB须用当前gain_db计算新绝对值，只传指定字段，遗漏保留、重置显式提交；淡入淡出音频用毫秒，画面用秒。duck_under_voice只音乐轨；gain_points从editor_gain_points读取，局部毫秒坐标，完整替换所选片段点列表；锁定对象先单独解锁。独立音频变速沿schema单独提交绝对playback_rate。solo仅试听。不绕过人像/资源许可。只生成提案/实际预览，不应用或宣称成片。按当前授权、实际成本与进展有限探索；同输入、未知结果或授权/版本拒绝不重放，无进展不盲循环。",
         parameters,
         execute: (id: string, params: Record<string, unknown>) => execute(id, params),
       });
