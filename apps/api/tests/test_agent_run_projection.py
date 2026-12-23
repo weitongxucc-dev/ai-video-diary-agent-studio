@@ -171,9 +171,9 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
         kind="creation",
         caller_user_id="member-a",
     )
-    first.ensure_started()
-    first.finish("unknown", unknown_result={"reason": "处理过程被中断"},
-                 usage={"model_attempts": [], "usage_status": "unknown"})
+    initial, attempt = first.ensure_started()
+    repository.agent_run_records.transition_run_attempt(initial.workspace_id, attempt.id, "unknown",
+        failure={"cause": "timeout"}, usage={"model_attempts": [], "usage_status": "unknown"})
 
     recovered = AgentRunRuntimeBridge(
         repository.agent_run_records,
@@ -240,7 +240,7 @@ def test_trajectory_diagnostics_summarizes_recovery_without_replaying_facts(tmp_
     assert response.diagnostics.attempts[1].usage_status == "mixed"
     assert response.diagnostics.attempts[1].model_request_count == 2
     assert response.diagnostics.attempts[1].model_retry_count == 1
-    assert response.diagnostics.failure_reasons == ["处理过程被中断"]
+    assert response.diagnostics.failure_reasons == ["这次等待时间过长。请先查看已保存的内容，再决定是否继续。"]
     assert response.diagnostics.attempts[1].parent_attempt_id == response.diagnostics.attempts[0].attempt_id
 
     home = projection.home("workspace-a", viewer_user_id="member-a")

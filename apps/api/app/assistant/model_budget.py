@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.assistant.failures import BudgetBlockReason
 from app.assistant.model_usage import TOKEN_FIELDS, public_attempts
 from app.assistant.trace import MODEL_ATTEMPT_EVIDENCE_MISSING
+from app.config import DEFAULT_LLM_BUDGET_WARNING_PERCENT, DEFAULT_LLM_GOAL_TOKENS
 
 _MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
 Price = Annotated[int, Field(gt=0, le=_MAX)]
@@ -40,6 +41,7 @@ class GoalBudget(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     limit_micros: int = Field(ge=0, le=_MAX)
+    limit_tokens: Price = DEFAULT_LLM_GOAL_TOKENS
     rates: list[Rate]
 
 
@@ -173,6 +175,8 @@ class ModelAdmission:
             return denied
         prior = conn.execute("""
             SELECT currency, SUM(CASE WHEN inconsistent=0 THEN COALESCE(accounted_micros, reserved_micros) END) AS used,
+                   SUM(COALESCE(accounted_tokens, reserved_tokens)) AS tokens_used,
+                   COUNT(*) - COUNT(reserved_tokens) AS unknown_tokens,
                    MAX(inconsistent) AS blocked FROM assistant_model_reservations
             WHERE goal_id=? GROUP BY currency
         """, (root,)).fetchall()
@@ -182,10 +186,14 @@ class ModelAdmission:
         if len(prior) > 1 or _prior_unpriced_usage(conn, conversation, root):
             return denied
         used = 0
+        tokens_used = 0
+        money_cap = self.policy.limit_micros
+        token_cap = self.policy.limit_tokens
         if prior:
-            if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"]:
+            if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"] or prior[0]["unknown_tokens"]:
                 return denied
             used = prior[0]["used"]
+            tokens_used = prior[0]["tokens_used"]
         attempts = public_attempts([event.get("attempt")])
         if not attempts:
             return denied
@@ -205,16 +213,20 @@ class ModelAdmission:
         window = max(window, self.rate.input_token_ceiling or 0)
         rate_in, rate_out = self.rate.input_micros_per_million, self.rate.output_micros_per_million
         ceiling = _cost(window, rate_in) + _cost(output, rate_out)
-        if used + ceiling > self.policy.limit_micros:
+        token_ceiling = window + output
+        if used + ceiling > money_cap or tokens_used + token_ceiling > token_cap:
             return ModelReservationDecision(False, "limit_exceeded")
+        soft_warning = (100 * (used + ceiling) >= DEFAULT_LLM_BUDGET_WARNING_PERCENT * money_cap
+                        or 100 * (tokens_used + token_ceiling) >= DEFAULT_LLM_BUDGET_WARNING_PERCENT * token_cap)
         # The unique attempt grants at most one transport, including across restarts.
         accepted = conn.execute("""
             INSERT INTO assistant_model_reservations
                 (attempt_id,goal_id,turn_id,currency,limit_micros,reserved_micros,
-                 rate_in,rate_out,provider,model,connection)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO NOTHING
-        """, (attempt["id"], root, turn, self.policy.currency, self.policy.limit_micros,
-              ceiling, rate_in, rate_out, self.provider, self.model, self.connection)).rowcount == 1
+                 rate_in,rate_out,provider,model,connection,reserved_tokens,limit_tokens,soft_warning)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO NOTHING
+        """, (attempt["id"], root, turn, self.policy.currency, money_cap,
+              ceiling, rate_in, rate_out, self.provider, self.model, self.connection,
+              token_ceiling, token_cap, int(soft_warning))).rowcount == 1
         return ModelReservationDecision(accepted)
 
 
@@ -239,10 +251,12 @@ def settle_attempt(conn, turn, attempt, source, *, previous=None):
         earlier_usage.get(key, 0) != usage.get(key, 0) for key in TOKEN_FIELDS)
     if (any(attempt[k] != row[k] for k in ("provider", "model", "connection"))
             or attempt["response_model"] not in (None, row["model"]) or cost > row["reserved_micros"]
-            or row["accounted_micros"] not in (None, cost) or contradictory_usage):
+            or row["accounted_micros"] not in (None, cost) or contradictory_usage
+            or row["reserved_tokens"] is not None and usage["totalTokens"] > row["reserved_tokens"]
+            or row["accounted_tokens"] not in (None, usage["totalTokens"])):
         # Inconsistent observations require reconciliation before further paid work.
-        conn.execute("UPDATE assistant_model_reservations SET inconsistent=1, accounted_micros=NULL WHERE attempt_id=?",
+        conn.execute("UPDATE assistant_model_reservations SET inconsistent=1, accounted_micros=NULL, accounted_tokens=NULL WHERE attempt_id=?",
                      (attempt["id"],))
         return
-    conn.execute("""UPDATE assistant_model_reservations SET accounted_micros=?
-        WHERE attempt_id=? AND accounted_micros IS NULL""", (cost, attempt["id"]))
+    conn.execute("""UPDATE assistant_model_reservations SET accounted_micros=?, accounted_tokens=?
+        WHERE attempt_id=? AND accounted_micros IS NULL""", (cost, usage["totalTokens"], attempt["id"]))

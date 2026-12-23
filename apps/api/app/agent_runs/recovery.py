@@ -18,7 +18,7 @@ class AgentRunReconciler:
         self.finalize_for = finalize_for
 
     def available(self, run: AgentRun, *, viewer_user_id: str | None, local_diagnostic: bool) -> bool:
-        if run.state != "running" or not AgentRunProjection.can_view(
+        if run.state not in {"running", "needs_confirmation"} or not AgentRunProjection.can_view(
             run, viewer_user_id=viewer_user_id, local_diagnostic=local_diagnostic
         ):
             return False
@@ -65,7 +65,7 @@ class AgentRunReconciler:
             raise AgentRunReconciliationError("对话轮次尚未完成，暂不能核对运行结果。")
         if result.get("agent_run_id") != run.id:
             raise AgentRunReconciliationError("对话轮次与运行记录不匹配。")
-        if run.state == "running":
+        if run.state in {"running", "needs_confirmation"}:
             finalized = self.finalize_for(turn_id)
             if finalized is not None:
                 run = finalized

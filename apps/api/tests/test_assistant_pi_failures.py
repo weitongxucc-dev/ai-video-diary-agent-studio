@@ -56,8 +56,9 @@ def _clear_verifications():
 
 def _settings(tmp_path, key: str = KEY) -> Settings:
     (tmp_path / "models").mkdir(exist_ok=True)
+    # These simulated provider and host failures exercise classification after admission.
     return Settings(model_root_path=str(tmp_path / "models"), llm_api_key=key,
-                    llm_api_key_provider="minimax")
+                    llm_api_key_provider="minimax", llm_goal_budget=None)
 
 
 def _install_fake_pi(monkeypatch, tmp_path):

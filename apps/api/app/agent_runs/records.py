@@ -14,6 +14,7 @@ from app.models import utc_now
 from .contracts import (
     AgentRun,
     AgentRunEvent,
+    LEGACY_RUN_STATES,
     AgentStep,
     DecisionRequest,
     RunAttempt,
@@ -209,8 +210,9 @@ class AgentRunRecordStore:
             query = "SELECT * FROM agent_runs WHERE workspace_id=?"
             params: list[object] = [workspace_id]
             if state is not None:
-                query += " AND state=?"
-                params.append(state)
+                compatible = [state, *(old for old, new in LEGACY_RUN_STATES.items() if new == state)]
+                query += " AND state IN (" + ", ".join("?" for _ in compatible) + ")"
+                params.extend(compatible)
             query += " ORDER BY updated_at DESC, id DESC"
             if limit is not None:
                 query += " LIMIT ?"
@@ -268,7 +270,7 @@ class AgentRunRecordStore:
         updated = connection.execute(
             """
             UPDATE agent_runs SET
-                state=?, stage=?, progress=?, needs_user_action=?, waiting_reason=?,
+                task_run_schema=2, state=?, stage=?, progress=?, needs_user_action=?, waiting_reason=?,
                 failure_json=?, unknown_result_json=?, started_at=?, finished_at=?,
                 updated_at=?, revision=?
             WHERE workspace_id=? AND id=? AND revision=?
@@ -1082,11 +1084,17 @@ class AgentRunRecordStore:
 
     @staticmethod
     def agent_run_from_row(row: sqlite3.Row) -> AgentRun:
+        legacy = row["task_run_schema"] == 1
+        stored_state = row["state"]
+        state = LEGACY_RUN_STATES.get(stored_state, stored_state) if legacy else stored_state
+        reason = row["waiting_reason"]
+        if legacy and state in {"running", "needs_confirmation"} and stored_state != state:
+            reason = reason or stored_state
         return AgentRun(
             id=str(row["id"]), workspace_id=str(row["workspace_id"]), kind=row["kind"], source=row["source"],
-            title=str(row["title"]), goal_summary=str(row["goal_summary"]), state=row["state"], stage=str(row["stage"]),
-            progress=int(row["progress"]), needs_user_action=_bool(row["needs_user_action"]),
-            waiting_reason=row["waiting_reason"], conversation_id=row["conversation_id"], automation_id=row["automation_id"],
+            title=str(row["title"]), goal_summary=str(row["goal_summary"]), state=state, stage=str(row["stage"]),
+            progress=int(row["progress"]), needs_user_action=state == "needs_confirmation" or _bool(row["needs_user_action"]),
+            legacy=legacy, waiting_reason=reason, conversation_id=row["conversation_id"], automation_id=row["automation_id"],
             automation_run_id=row["automation_run_id"], creation_request_id=row["creation_request_id"],
             creation_task_id=row["creation_task_id"], parent_run_id=row["parent_run_id"],
             idempotency_key=str(row["idempotency_key"]), authorization_ref=row["authorization_ref"],
