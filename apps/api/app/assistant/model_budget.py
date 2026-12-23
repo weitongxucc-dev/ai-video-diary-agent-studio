@@ -16,6 +16,13 @@ from app.config import DEFAULT_LLM_BUDGET_WARNING_PERCENT, DEFAULT_LLM_GOAL_TOKE
 _MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
 Price = Annotated[int, Field(gt=0, le=_MAX)]
 
+# Provider-confirmed canonical response_model aliases that remain billed under the
+# requested model's conservative rate ceiling.
+_PROVIDER_RESPONSE_MODEL_ALIASES: dict[tuple[str, str], frozenset[str]] = {
+    ("deepseek", "deepseek-chat"): frozenset({"deepseek-flash"}),
+    ("deepseek", "deepseek-reasoner"): frozenset({"deepseek-flash"}),
+}
+
 
 def requires_goal(settings):
     return settings.llm_goal_budget is not None and not settings.llm_allows_anonymous_local
@@ -249,8 +256,9 @@ def settle_attempt(conn, turn, attempt, source, *, previous=None):
     earlier_usage = previous['provider_usage'] if previous and previous.get('_provider_counts') else None
     contradictory_usage = earlier_usage is not None and any(
         earlier_usage.get(key, 0) != usage.get(key, 0) for key in TOKEN_FIELDS)
+    allowed_response_models = (None, row["model"], *_PROVIDER_RESPONSE_MODEL_ALIASES.get((row["provider"], row["model"]), ()))
     if (any(attempt[k] != row[k] for k in ("provider", "model", "connection"))
-            or attempt["response_model"] not in (None, row["model"]) or cost > row["reserved_micros"]
+            or attempt["response_model"] not in allowed_response_models or cost > row["reserved_micros"]
             or row["accounted_micros"] not in (None, cost) or contradictory_usage
             or row["reserved_tokens"] is not None and usage["totalTokens"] > row["reserved_tokens"]
             or row["accounted_tokens"] not in (None, usage["totalTokens"])):

@@ -38,9 +38,58 @@ class StorageConfigurationError(ValueError):
     """A configured storage location cannot be used without falling back."""
 
 
-DEFAULT_LLM_GOAL_BUDGET = '{"currency":"USD","limit_micros":5000000,"rates":[]}'
 DEFAULT_LLM_GOAL_TOKENS = 256_000
 DEFAULT_LLM_BUDGET_WARNING_PERCENT = 80
+
+
+def _build_default_llm_goal_budget() -> str:
+    import json
+
+    rates: list[dict[str, object]] = []
+
+    def add(provider: str, base_urls: tuple[str, ...], models: tuple[str, ...],
+            input_micros: int, output_micros: int, input_ceiling: int) -> None:
+        for base_url in base_urls:
+            for model in models:
+                rates.append({
+                    "provider": provider,
+                    "model": model,
+                    "base_url": base_url,
+                    "input_micros_per_million": input_micros,
+                    "output_micros_per_million": output_micros,
+                    "input_token_ceiling": input_ceiling,
+                })
+
+    # Conservative built-in USD ceilings (micros / 1M tokens) for packaged cloud defaults.
+    # Explicit administrator LLM_GOAL_BUDGET policies still replace this JSON verbatim.
+    add("deepseek", ("https://api.deepseek.com", "https://api.deepseek.com/v1"),
+        ("deepseek-flash", "deepseek-chat", "deepseek-v4-flash"), 500_000, 1_500_000, 131_072)
+    add("deepseek", ("https://api.deepseek.com", "https://api.deepseek.com/v1"),
+        ("deepseek-reasoner", "deepseek-v4-pro"), 1_000_000, 3_000_000, 131_072)
+    add("minimax", ("https://api.minimax.cn/v1", "https://api.minimax.io/v1", "https://api.minimaxi.com/v1"),
+        ("MiniMax-M3", "MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-Text-01"),
+        1_000_000, 3_000_000, 204_800)
+    add("openai", ("https://api.openai.com/v1",),
+        ("gpt-5.4", "gpt-5", "gpt-4.1", "gpt-4o"), 5_000_000, 15_000_000, 272_000)
+    add("openrouter", ("https://openrouter.ai/api/v1",),
+        ("openai/gpt-5.4",), 5_000_000, 15_000_000, 272_000)
+    add("anthropic", ("https://api.anthropic.com/v1",),
+        ("claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-4-6"), 5_000_000, 25_000_000, 200_000)
+    add("gemini", ("https://generativelanguage.googleapis.com/v1beta/openai",),
+        ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-pro"), 2_000_000, 10_000_000, 256_000)
+    add("moonshot", ("https://api.moonshot.cn/v1",), ("kimi-k2-0905-preview",), 2_000_000, 8_000_000, 131_072)
+    add("qwen", ("https://dashscope.aliyuncs.com/compatible-mode/v1",), ("qwen-plus",), 2_000_000, 8_000_000, 131_072)
+    add("zhipu", ("https://open.bigmodel.cn/api/paas/v4",), ("glm-4.5",), 2_000_000, 8_000_000, 131_072)
+    add("siliconflow", ("https://api.siliconflow.cn/v1",), ("deepseek-ai/DeepSeek-V3.2",), 1_000_000, 3_000_000, 131_072)
+    return json.dumps({
+        "currency": "USD",
+        "limit_micros": 5_000_000,
+        "limit_tokens": 1_500_000,
+        "rates": rates,
+    }, separators=(",", ":"))
+
+
+DEFAULT_LLM_GOAL_BUDGET = _build_default_llm_goal_budget()
 
 
 _STORAGE_PATH_FIELDS = {

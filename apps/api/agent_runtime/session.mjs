@@ -71,7 +71,8 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
       + "发现工具不授予额外权限。\n"
     : "";
   const compactCodemode = discoverTaskTools
-    ? [(await import('../agent_tools/controlled_codemode.ts')).compactTaskCodemodePrompt]
+    ? [productModule?.compactTaskCodemodePrompt
+      ?? (await import(pathToFileURL(join(dirname(extensionPath), 'controlled_codemode.ts')).href)).compactTaskCodemodePrompt]
     : [];
   const cloudTask = Boolean(process.env.AI_VIDEO_DIARY_AGENT_TASK_ID)
     && (modelProvider === "deepseek" || modelProvider === "minimax");

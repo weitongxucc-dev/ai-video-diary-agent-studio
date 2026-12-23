@@ -1,12 +1,12 @@
 // Public host/Pi entry. A process has one explicitly assembled trusted session;
 // capability caches, task-read facts and action guards have separate owners.
-import {taskToolNeedsDiscovery} from './controlled_codemode.ts';
+import {compactTaskCodemodePrompt, taskToolNeedsDiscovery} from './controlled_codemode.ts';
 import {createDiaryTools} from './diary/runtime.ts';
 import {readAgentContext} from './diary/trusted-context.ts';
 import type {ToolRegistrar} from './diary/contracts.ts';
 import {needsEditDirection, type HostBusinessCall} from './diary/transport.ts';
 
-export {createDiaryTools};
+export {compactTaskCodemodePrompt, createDiaryTools};
 
 let activeRuntime: ReturnType<typeof createDiaryTools> | undefined;
 function runtime() {
