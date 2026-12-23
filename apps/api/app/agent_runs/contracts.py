@@ -30,18 +30,11 @@ AgentRunSource = Literal[
     "automation",
     "system",
 ]
-AgentRunState = Literal[
-    "created",
-    "planning",
-    "running",
-    "waiting_user",
-    "waiting_resource",
-    "interrupted",
-    "unknown",
-    "succeeded",
-    "failed",
-    "cancelled",
-]
+AgentRunState = Literal["running", "needs_confirmation", "succeeded", "failed", "cancelled"]
+LEGACY_RUN_STATES = {
+    "created": "running", "planning": "running", "waiting_user": "needs_confirmation",
+    "waiting_resource": "running", "interrupted": "running", "unknown": "running",
+}
 RunAttemptStatus = Literal[
     "created",
     "running",
@@ -109,20 +102,7 @@ AGENT_RUN_KINDS = frozenset(
 AGENT_RUN_SOURCES = frozenset(
     {"desktop", "mobile", "conversation", "scheduled_task", "automation", "system"}
 )
-AGENT_RUN_STATES = frozenset(
-    {
-        "created",
-        "planning",
-        "running",
-        "waiting_user",
-        "waiting_resource",
-        "interrupted",
-        "unknown",
-        "succeeded",
-        "failed",
-        "cancelled",
-    }
-)
+AGENT_RUN_STATES = frozenset({"running", "needs_confirmation", "succeeded", "failed", "cancelled"})
 RUN_ATTEMPT_STATUSES = frozenset(
     {"created", "running", "waiting", "succeeded", "failed", "cancelled", "interrupted", "unknown"}
 )
@@ -255,7 +235,7 @@ class AgentRun:
     source: AgentRunSource
     title: str
     goal_summary: str
-    state: AgentRunState = "created"
+    state: AgentRunState = "running"
     stage: str = "created"
     progress: int = 0
     needs_user_action: bool = False
@@ -286,6 +266,15 @@ class AgentRun:
     updated_at: datetime = field(default_factory=utc_now)
     revision: int = 1
 
+    legacy: bool = False
+
+    @property
+    def sub_reason(self) -> str | None:
+        if self.legacy and (self.waiting_reason in {"unknown", "created", "planning", "interrupted"}
+                            or self.state == "succeeded" and self.kind in {"edit", "creation"}):
+            return "legacy_result_unverified"
+        return self.waiting_reason
+
     def __post_init__(self) -> None:
         validate_agent_run(self)
 
@@ -303,45 +292,28 @@ class AgentRun:
     ) -> "AgentRun":
         now = now or utc_now()
         allowed = {
-            "created": {"planning", "cancelled"},
-            "planning": {"running", "cancelled"},
-            "running": {
-                "waiting_user",
-                "waiting_resource",
-                "interrupted",
-                "unknown",
-                "succeeded",
-                "failed",
-                "cancelled",
-            },
-            "waiting_user": {"running", "cancelled"},
-            "waiting_resource": {"running", "failed", "cancelled"},
-            "interrupted": {"running", "cancelled"},
-            "unknown": {"running", "succeeded", "failed", "cancelled"},
+            "running": AGENT_RUN_STATES,
+            "needs_confirmation": {"running", "needs_confirmation", "failed", "cancelled"},
             "succeeded": set(),
             "failed": set(),
             "cancelled": set(),
         }
-        if state not in AGENT_RUN_STATES:
-            raise ValueError(f"未知 AgentRun 状态 {state}")
-        if state == self.state:
-            raise ValueError(f"AgentRun 已经处于 {state}")
         if state not in allowed[self.state]:
             raise ValueError(f"AgentRun 不能从 {self.state} 转为 {state}")
-        next_waiting_reason = self.waiting_reason if waiting_reason is _UNSET else waiting_reason
+        next_waiting_reason = (self.waiting_reason if state == self.state else None) if waiting_reason is _UNSET else waiting_reason
         next_failure = self.failure if failure is _UNSET else failure
         next_unknown = self.unknown_result if unknown_result is _UNSET else unknown_result
-        if state not in {"waiting_user", "waiting_resource"}:
+        if state not in {"running", "needs_confirmation"}:
             next_waiting_reason = None
         if state != "failed":
             next_failure = None
-        if state != "unknown":
+        if state != "running":
             next_unknown = None
         next_needs_user_action = (
-            state == "waiting_user" if needs_user_action is None else needs_user_action
+            state == "needs_confirmation" if needs_user_action is None else needs_user_action
         )
         next_started_at = self.started_at
-        if next_started_at is None and state in {"planning", "running"}:
+        if next_started_at is None and state == "running":
             next_started_at = now
         next_finished_at = now if state in {"succeeded", "failed", "cancelled"} else None
         return replace(
@@ -357,6 +329,7 @@ class AgentRun:
             finished_at=next_finished_at,
             updated_at=now,
             revision=self.revision + 1,
+            legacy=False,
         )
 
 
@@ -404,15 +377,13 @@ def validate_agent_run(run: AgentRun) -> None:
     _optional_datetime(run.started_at, "started_at")
     _optional_datetime(run.finished_at, "finished_at")
     _validate_revision(run.revision)
-    if run.state in {"waiting_user", "waiting_resource"} and not run.waiting_reason:
+    if run.state == "needs_confirmation" and not run.waiting_reason:
         raise ValueError("等待状态必须包含等待原因")
     if run.state == "failed" and not run.failure:
         raise ValueError("失败状态必须包含失败信息")
-    if run.state == "unknown" and not run.unknown_result:
-        raise ValueError("结果未知状态必须包含未知结果信息")
-    if run.state == "waiting_user" and not run.needs_user_action:
+    if run.state == "needs_confirmation" and not run.needs_user_action:
         raise ValueError("等待用户状态必须标记需要用户处理")
-    if run.state not in {"waiting_user", "waiting_resource"} and run.waiting_reason:
+    if run.state not in {"running", "needs_confirmation"} and run.waiting_reason:
         raise ValueError("非等待状态不能保留等待原因")
 
 

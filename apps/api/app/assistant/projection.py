@@ -158,6 +158,10 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
             "adoption": "已记录为采用要求，请查看后续采用回执。",
             "independent_goal": "已记录为独立目标，请查看后续任务保存回执。",
         }.get(understanding.get("kind"), "已记录本次要求，请查看后续操作回执。")
+    if tool_name == "run_semantic_trim":
+        if details.get("kind") == "edit_preview" and isinstance((details.get("preview") or {}).get("proposal"), dict):
+            return "口播精剪方案已生成；请先确认后再应用。"
+        return "已核对口播文稿，当前没有可安全删减的片段，作品未改动。"
     if tool_name in {"preview_typed_edit", "preview_referenced_text_overlay"}:
         return "修改预览已生成；草稿尚未应用。"
     if tool_name in {"undo_last_edit", "redo_last_edit", "discard_edit_proposal"}:
@@ -254,6 +258,10 @@ _PUBLIC_ACTIVITY_MESSAGES = {
     "confirmation_wait": "等待确认后继续。",
     "unknown": "本轮结果仍待核实，请先回查原请求。",
     "error": "本次助手调用未能正常返回。",
+}
+HOST_FAILURE_MESSAGES = {
+    "server_error": "这一步因服务异常中止。请先查看作品中已保存的内容，再决定是否继续。",
+    "step_limit": "这次创作已到处理上限。请查看已保存的内容，再分步继续。",
 }
 
 
@@ -381,6 +389,12 @@ def public_activity_event(event: dict, safe_text) -> dict | None:
         text = safe_text(public_assistant_text(event["text"]))
         return {**projected, "text": text} if text else None
     if kind in {"unknown", "error"}:
+        if kind == "error":
+            cause = event.get("host_failure")
+            if isinstance(cause, str) and cause in HOST_FAILURE_MESSAGES:
+                return {**projected, "message": HOST_FAILURE_MESSAGES[cause]}
+            if event.get("message") in HOST_FAILURE_MESSAGES.values():
+                return {**projected, "message": event["message"]}
         return {**projected, "message": _PUBLIC_ACTIVITY_MESSAGES[kind]}
     return public_tool_event(event, safe_text)
 
@@ -541,6 +555,10 @@ class _PiStreamProjector:
             return {"type": "agent_start", **timestamp}
         if event_type == "agent_end":
             return {"type": "agent_end", **timestamp} if event.get("willRetry") is not True else None
+        if event_type == "diary_run_failure":
+            cause = event.get("cause")
+            if isinstance(cause, str) and cause in HOST_FAILURE_MESSAGES:
+                return {"type": "error", "message": HOST_FAILURE_MESSAGES[cause], "host_failure": cause, **timestamp}
         if event_type in {"error", "unknown"}:
             return {"type": event_type, "message": _PUBLIC_ACTIVITY_MESSAGES[event_type], **timestamp}
         if event_type in {'compaction_start','compaction_end'}:
@@ -637,6 +655,9 @@ class _PiStreamProjector:
                 self._awaiting_source_receipt = True
             summary_result = event.get("result")
             failure = details.get("failure") if isinstance(details.get("failure"), dict) else None
+            if failure is not None and failure.get("error") == "server_error":
+                return {"type": "tool_end", "tool_id": tool_id, "label": label, **timestamp,
+                        "ok": False, "summary": "这一步因服务异常中止，请先查看已保存的内容。"}
             unknown = failure is not None and failure.get("submission_effect") == "unknown"
             if name == "read" and unknown:
                 # Native file reads cannot submit a business write.
@@ -649,7 +670,7 @@ class _PiStreamProjector:
                 and details.get("kind") == "plan_preview" and preview.get("kind") == "creation_request"
                 and (preview.get("request") or {}).get("status") == "awaiting_confirmation"
             ) or (
-                name in {"preview_typed_edit", "preview_edit_selection"}
+                name in {"preview_typed_edit", "preview_edit_selection", "run_semantic_trim"}
                 and details.get("kind") == "edit_preview"
                 and (preview.get("proposal") or {}).get("status") == "proposed"
             )

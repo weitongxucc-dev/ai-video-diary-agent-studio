@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -37,11 +38,11 @@ from app.host_resource_probes import (
     ResourceAdmission,
     ResourceAdmissionRejected,
     ResourceSamplingUnavailable,
-    admit_resource,
+    admit_resource, is_accelerated_export,
     sample_host_capacity,
 )
 from app.canvas import AspectRatio, canvas_size
-from app.visual_effects import clip_video_filters
+from app.visual_effects import clip_playback_rate, clip_video_filters
 from app.transitions import dissolve_frames, join_picture_filters
 from app.graphic_overlays import validate_overlays, write_graphic_overlay
 from app.font_coverage import resolve_subtitle_font as _resolve_subtitle_font
@@ -50,6 +51,8 @@ from app.media.video_track_picture import (PictureSpan, black_picture_input, ext
     picture_frame, track_picture_spans, trim_picture_frames, visible_transition_frames)
 from app.subtitle_schedule import subtitle_schedule, schedule_srt, narration_schedule
 from app.material_speech import speech_text_for_range
+from app.media_encoder import (DIRECT_EXPORT, SOFTWARE_H264, VideoEncoder, hardware_initialization_failed,
+                               select_video_encoder)
 from app.models import Episode, EpisodeStatus, ScriptPackage, utc_now
 from app.production import (
     automatic_segment_eligible,
@@ -70,6 +73,8 @@ MontagePlanStatus = Literal[
     "rendered",
     "failed",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 class MontageRenderError(OSError):
@@ -838,6 +843,98 @@ def bounded_render_command(command, threads, max_output_bytes):
     return bounded
 
 
+def _seek_visible_clip(clip, span, transition_handle):
+    count = span.end - span.start + transition_handle
+    rate = clip_playback_rate(clip)
+    start = clip.source_start_seconds + span.offset * rate / 30
+    end = min(clip.source_end_seconds, start + count * rate / 30)
+    envelope_frames = clip.fade_envelope_duration_frames
+    if envelope_frames is None:
+        envelope_frames = picture_frame(clip.timeline_end_seconds) - picture_frame(clip.timeline_start_seconds)
+    return replace(clip, source_start_seconds=start, source_end_seconds=end,
+                   timeline_start_seconds=span.start / 30, timeline_end_seconds=(span.start + count) / 30,
+                   fade_envelope_duration_frames=envelope_frames,
+                   fade_envelope_offset_frames=clip.fade_envelope_offset_frames + span.offset * clip.fade_envelope_rate)
+
+
+def _direct_picture_filters(clip, width, height):
+    recipe = clip_video_filters(clip, width=width, height=height, select_before_framing=True)
+    # Select 30 fps before expensive framing. The spatial filters are frame-local.
+    spatial, separator, clock = recipe.partition(",setpts=(PTS-STARTPTS)/")
+    if separator:
+        rate, _, tail = clock.partition(",fps=30,")
+        recipe = f"setpts=(PTS-STARTPTS)/{rate},fps=30,{spatial},{tail}"
+    ratio = "decrease" if clip.fit_mode == "fit" else "increase"
+    prefix = f"force_original_aspect_ratio={ratio}"
+    return recipe.replace(prefix, f"{prefix}:reset_sar=1", 1)
+
+
+def _voice_cut_fades(timeline: AudioTimeline | None) -> list[str]:
+    """Apply 20 ms edge fades on the sample clock where speech is isolated."""
+    if timeline is None:
+        return []
+    active = [clip for track in timeline.tracks if not track.muted for clip in track.clips if not clip.muted]
+    cuts = set()
+    for track in timeline.tracks:
+        if track.muted or track.role not in {"original", "narration"}:
+            continue
+        clips = sorted((clip for clip in track.clips if not clip.muted), key=lambda clip: clip.timeline_start_ms)
+        for left, right in zip(clips, clips[1:]):
+            cut = right.timeline_start_ms
+            if (left.timeline_start_ms + left.duration_ms != cut or min(left.duration_ms, right.duration_ms) < 40
+                    or left.fade_out_ms or right.fade_in_ms or left.gain_points or right.gain_points
+                    or (left.source_ref == right.source_ref and left.source_end_ms == right.source_start_ms)):
+                continue
+            if any(other.id not in {left.id, right.id} and other.timeline_start_ms < cut + 20
+                   and other.timeline_start_ms + other.duration_ms > cut - 20 for other in active):
+                continue
+            cuts.add(cut)
+    if not cuts:
+        return []
+    gain = "*".join(f"min(1,abs(t-{cut/1000:.3f})/0.020)" for cut in sorted(cuts))
+    return [f"aeval='val(ch)*{gain}':channel_layout=same"]
+
+
+def _compatible_video_copy(plan, size, *, run, resolved_source=None):
+    if len(plan.clips) != 1 or track_picture_spans(plan) is not None:
+        return None
+    clip = plan.clips[0]
+    if (clip.source_start_seconds != 0 or clip.timeline_start_seconds != 0 or clip.visual_effects
+            or clip.transition_in_seconds or clip.source_end_seconds != clip.timeline_end_seconds
+            or clip.timeline_end_seconds != plan.duration_seconds or plan.graphic_overlays):
+        return None
+    source = Path(resolved_source or clip.source_path).resolve()
+    if source.suffix.lower() not in {".mp4", ".mov"} or not source.is_file():
+        return None
+    result = run(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v",
+        "-show_entries", "stream=width,height,codec_name,pix_fmt,sample_aspect_ratio,avg_frame_rate,r_frame_rate,"
+        "start_pts,duration,duration_ts,time_base:stream_disposition=attached_pic:stream_side_data=rotation",
+        "-of", "json", str(source)])
+    streams = json.loads(result.stdout).get("streams", [])
+    if len(streams) != 1:
+        return None
+    stream = streams[0]
+    duration = stream_duration_seconds(stream)
+    if ((stream.get("width"), stream.get("height")) == size and stream.get("codec_name") == "h264"
+            and stream.get("pix_fmt") == "yuv420p" and stream.get("sample_aspect_ratio") in {None, "N/A", "1:1"}
+            and stream.get("avg_frame_rate") == stream.get("r_frame_rate") == "30/1"
+            and stream.get("start_pts") == 0 and not stream.get("disposition", {}).get("attached_pic")
+            and not any("rotation" in item for item in stream.get("side_data_list", ()))
+            and duration is not None and abs(duration - plan.duration_seconds) < 0.001):
+        return source
+    return None
+
+
+def probe_original_video_copy(plan, size, resolved_source) -> bool:
+    def run(command):
+        return subprocess.run(command, check=True, capture_output=True, timeout=3)
+
+    try:
+        return _compatible_video_copy(plan, size, run=run, resolved_source=resolved_source) is not None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+        return False
+
+
 class MontageRenderer:
     def __init__(
         self,
@@ -922,8 +1019,6 @@ class MontageRenderer:
             render_root.mkdir(parents=True, exist_ok=True)
             output_path = render_root / "preview.mp4"
             subtitle_path = render_root / "subtitles.srt"
-            output_path.unlink(missing_ok=True)
-            subtitle_path.unlink(missing_ok=True)
             plan.output_path = None
             plan.subtitle_path = None
         else:
@@ -941,7 +1036,7 @@ class MontageRenderer:
         subtitle_text = schedule_srt(sidecar_schedule) if sidecar_schedule is not None else _plan_to_srt(plan)
         # A valid empty caption list has no cues. Keep its sidecar as a text
         # document so artifact publication can distinguish it from a missing file.
-        subtitle_path.write_text(subtitle_text or "\n", encoding="utf-8")
+        subtitle_bytes = (subtitle_text or "\n").encode("utf-8")
 
         temporary_disk_bytes = None
         serial_picture_format = None
@@ -955,11 +1050,40 @@ class MontageRenderer:
                 serial_picture_format = budget.serial_picture_format
         plan.status = "rendering"
         plan.narration_audio_path = str(narration_path) if narration_path is not None else None
+        direct = resources is not None and resources.get("picture_export") == DIRECT_EXPORT
+        expected_size = canvas_size(plan.aspect_ratio) if isinstance(plan, CreationTaskMontagePlan) else (1080, 1920)
+
+        def run(command, **limits):
+            if grant is None:
+                self.runner(command)
+            else:
+                _run_granted_media_command(scheduler, grant, command, cancel_event=cancel_event,
+                    deadline_monotonic=deadline_monotonic, timeout_seconds=limits.pop("timeout_seconds", None),
+                    **limits)
+
+        def try_encoder(command):
+            try:
+                if grant is not None:
+                    command = bounded_render_command(command, threads, max_output_bytes)
+                run(command, timeout_seconds=5)
+            except MontageRenderError:
+                return False
+            return True
+
+        def check_publication():
+            if cancel_event is not None and cancel_event.is_set():
+                from app.granted_subprocess import GrantedCommandCancelled
+
+                raise GrantedCommandCancelled("制作已取消")
+            if grant is not None:
+                scheduler.assert_grant(grant)
+
         try:
             with TemporaryDirectory(
                 prefix=".subtitle-overlays-",
                 dir=output_path.parent,
             ) as overlay_dir:
+                staged_output = Path(overlay_dir) / output_path.name
                 if schedule is None:
                     subtitle_overlays = _write_subtitle_overlays(plan,Path(overlay_dir))
                 else:
@@ -1002,40 +1126,67 @@ class MontageRenderer:
                     intervals=[(item.start_seconds,item.end_seconds) for item in graphics]
                 picture_sequence = None
                 transition_lengths = visible_transition_frames(spans) if spans is not None else dissolve_frames(plan.clips)
-                if isinstance(plan, CreationTaskMontagePlan) and len(transition_lengths) > 1 and not any(transition_lengths):
+                if (isinstance(plan, CreationTaskMontagePlan) and not direct
+                        and len(transition_lengths) > 1 and not any(transition_lengths)):
                     picture_sequence = self._render_serial_picture_input(plan, Path(overlay_dir) / "pictures",
                         output_path, temporary_disk_bytes, scheduler=scheduler, grant=grant,
                         cancel_event=cancel_event, threads=threads,
                         deadline_monotonic=deadline_monotonic, picture_format=serial_picture_format)
-                command = self.build_command(
-                    plan, narration_path, output_path, subtitle_overlays,
-                    subtitle_intervals=intervals,
-                    overlay_positions=overlay_positions,
-                    subtitle_sequence=subtitle_sequence, picture_sequence=picture_sequence,
-                )
-                if grant is None:
-                    self.runner(command)
-                else:
+                copy_source = None
+                if direct and video_only and not (subtitle_overlays or subtitle_sequence):
+                    copy_source = _compatible_video_copy(plan, expected_size, run=lambda command:
+                        _run_granted_media_command(scheduler, grant, command, timeout_seconds=5,
+                            deadline_monotonic=deadline_monotonic, cancel_event=cancel_event))
+                encoder, fallback = (select_video_encoder(expected_size, run_probe=try_encoder,
+                    can_copy=copy_source is not None) if direct else (SOFTWARE_H264, None))
+
+                def encode(selected):
+                    if (direct and selected == SOFTWARE_H264 and is_accelerated_export(resources)
+                            and budget.exceeds_picture_limits(resources, resources["timeout_seconds"])):
+                        raise OSError("当前无法使用加速导出，这段视频超出普通导出的设备上限。请检查设备后重试。")
+                    command = self.build_command(plan, narration_path, staged_output, subtitle_overlays,
+                        subtitle_intervals=intervals, overlay_positions=overlay_positions,
+                        subtitle_sequence=subtitle_sequence, picture_sequence=picture_sequence,
+                        encoder=selected, direct=direct, copy_source=copy_source)
+                    if grant is None:
+                        run(command)
+                        return
                     command = bounded_render_command(command, threads, max_output_bytes)
-                    temporary_paths = (self._temporary_render_paths(output_path, temporary_disk_bytes)
-                        if temporary_disk_bytes is not None else ())
-                    _run_granted_media_command(scheduler, grant, command, timeout_seconds=None,
-                        cancel_event=cancel_event, deadline_monotonic=deadline_monotonic,
-                        output_paths=temporary_paths if temporary_disk_bytes is not None else (output_path,),
-                        max_output_file_bytes=temporary_disk_bytes if temporary_disk_bytes is not None else max_output_bytes,
-                        final_output=(output_path, max_output_bytes) if temporary_disk_bytes is not None else None)
-                    if temporary_disk_bytes is not None:
-                        self._temporary_render_paths(output_path, temporary_disk_bytes)
-            if max_output_bytes is not None and output_path.stat().st_size > max_output_bytes:
-                raise OSError("成片超出本次受许可输出上限")
-            _validate_rendered_media(output_path, expected_size=canvas_size(plan.aspect_ratio) if isinstance(plan, CreationTaskMontagePlan) else (1080,1920),
-                                     expected_duration_seconds=plan.duration_seconds,
-                                     audio_expected=not video_only,
-                                     duration_requirement=(DurationRequirement(**plan.duration_requirement)
-                                         if isinstance(plan, CreationTaskMontagePlan) and plan.duration_requirement
-                                         and plan.delivery_window is None else None),
-                                     scheduler=scheduler, grant=grant, cancel_event=cancel_event,
-                                     deadline_monotonic=deadline_monotonic)
+                    temporary_paths = self._temporary_render_paths(output_path, temporary_disk_bytes,
+                                                                    staged_output=staged_output)
+                    run(command, output_paths=temporary_paths, max_output_file_bytes=temporary_disk_bytes,
+                        final_output=(staged_output, max_output_bytes))
+                    self._temporary_render_paths(output_path, temporary_disk_bytes, staged_output=staged_output)
+
+                try:
+                    encode(encoder)
+                except MontageRenderError as exc:
+                    if not hardware_initialization_failed(encoder, exc.stderr):
+                        raise
+                    staged_output.unlink(missing_ok=True)
+                    encoder, fallback = SOFTWARE_H264, "hardware_encoder_initialization_failed"
+                    encode(encoder)
+                if max_output_bytes is not None and staged_output.stat().st_size > max_output_bytes:
+                    raise OSError("成片超出本次受许可输出上限")
+                _validate_rendered_media(staged_output, expected_size=expected_size,
+                                         expected_duration_seconds=plan.duration_seconds,
+                                         audio_expected=not video_only, direct=direct,
+                                         duration_requirement=(DurationRequirement(**plan.duration_requirement)
+                                             if isinstance(plan, CreationTaskMontagePlan) and plan.duration_requirement
+                                             and plan.delivery_window is None else None),
+                                         scheduler=scheduler, grant=grant, cancel_event=cancel_event,
+                                         deadline_monotonic=deadline_monotonic)
+                from app.creation.subtitle_delivery_sidecar import atomic_write_subtitles
+
+                staged_subtitles = staged_output.with_name(subtitle_path.name)
+                atomic_write_subtitles(staged_subtitles, subtitle_bytes, check=check_publication)
+                check_publication()
+                os.replace(staged_output, output_path)
+                os.replace(staged_subtitles, subtitle_path)
+                logger.info("Validated montage export %s encoder_name=%s hardware_accelerated=%s fallback=%s",
+                    plan.id, encoder.encoder_name, encoder.hardware_accelerated, fallback, extra={"plan_id": plan.id,
+                    "encoder_name": encoder.encoder_name, "hardware_accelerated": encoder.hardware_accelerated,
+                    "encoder_fallback_reason": fallback})
         except subprocess.CalledProcessError as exc:
             render_error = _render_error_from_process(exc)
             plan.status = "failed"
@@ -1060,8 +1211,9 @@ class MontageRenderer:
         return plan
 
     @staticmethod
-    def _temporary_render_paths(output_path: Path, limit: int) -> tuple[Path, ...]:
-        paths = tuple(path for path in output_path.parent.rglob("*") if path.is_file() and path != output_path)
+    def _temporary_render_paths(output_path: Path, limit: int, *, staged_output=None) -> tuple[Path, ...]:
+        paths = tuple(path for path in output_path.parent.rglob("*")
+                      if path.is_file() and path not in {output_path, staged_output})
         if sum(path.stat().st_size for path in paths) > limit:
             raise ValueError("成片中间片、混音及字幕临时文件超出同一许可磁盘上限")
         return paths
@@ -1122,9 +1274,15 @@ class MontageRenderer:
         overlay_positions: list[tuple[int, int]] | None = None,
         subtitle_sequence: tuple[Path, tuple[int, int]] | None = None,
         picture_sequence: Path | None = None,
+        encoder: VideoEncoder = SOFTWARE_H264,
+        direct: bool = False,
+        copy_source: Path | None = None,
     ) -> list[str]:
         width,height = canvas_size(plan.aspect_ratio) if isinstance(plan, CreationTaskMontagePlan) else (1080,1920)
         command = ["ffmpeg", "-y"]
+        if copy_source is not None:
+            return [*command, "-i", str(copy_source), "-map", "0:v:0", "-an", "-map_metadata", "-1",
+                    *encoder.arguments(), "-movflags", "+faststart", str(output_path)]
         filters: list[str] = []
         labels: list[str] = []
         spans = track_picture_spans(plan)
@@ -1143,6 +1301,8 @@ class MontageRenderer:
                 render_clips = [by_id[span.clip.id] if span.clip is not None else None for span in spans]
                 ends = [span.end for span in spans]
             for index, clip in enumerate(render_clips):
+                span = spans[index] if spans is not None else None
+                handle = transitions[index + 1] if span is not None and index + 1 < len(spans) else 0
                 if clip is None:
                     command.extend(black_picture_input((width, height)))
                     recipe = 'null'
@@ -1150,13 +1310,17 @@ class MontageRenderer:
                     source = Path(clip.source_path).expanduser().resolve()
                     if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
                         raise ValueError(f"混剪镜头文件不存在或格式不支持：{source.name}")
+                    if direct and span is not None:
+                        clip = _seek_visible_clip(clip, span, handle)
                     duration = clip.source_end_seconds - clip.source_start_seconds
-                    command.extend(["-ss", f"{clip.source_start_seconds:.3f}", "-t", f"{duration:.3f}", "-i", str(source)])
-                    recipe = clip_video_filters(clip, width=width, height=height)
-                if spans is not None:
-                    span = spans[index]
-                    handle = transitions[index + 1] if index + 1 < len(spans) else 0
-                    recipe = trim_picture_frames(recipe, span.offset, span.offset + span.end - span.start + handle)
+                    if direct and encoder.hardware_accelerated:
+                        command.extend(["-hwaccel", "auto"])
+                    command.extend(["-ss", f"{clip.source_start_seconds:.10f}", "-t", f"{duration:.10f}", "-i", str(source)])
+                    recipe = (_direct_picture_filters(clip, width, height) if direct else
+                              clip_video_filters(clip, width=width, height=height))
+                if span is not None:
+                    offset = 0 if direct else span.offset
+                    recipe = trim_picture_frames(recipe, offset, offset + span.end - span.start + handle)
                 filters.append(f"[{index}:v]{recipe}[v{index}]")
                 labels.append(f"[v{index}]")
 
@@ -1214,23 +1378,24 @@ class MontageRenderer:
         if audio_path is None:
             command.append("-an")
         else:
+            mixed_timeline = isinstance(plan, CreationTaskMontagePlan) and plan.audio_timeline is not None
+            audio_filters = [] if mixed_timeline else ["loudnorm", FINITE_LOUDNESS_FILTER]
+            if direct and mixed_timeline:
+                audio_filters.extend(_voice_cut_fades(plan.audio_timeline))
+                # Allow for intersample and AAC overshoot without turning down the whole mix.
+                audio_filters.extend(["aresample=192000", "alimiter=limit=0.55:level=false:latency=true", "aresample=48000"])
+            audio_filters.append(f"apad=whole_dur={picture_end_seconds:.10f}")
             command.extend([
                 "-map",
                 f"{picture_inputs}:a:0",
-                "-af", ",".join([
-                    *([] if isinstance(plan, CreationTaskMontagePlan) and plan.audio_timeline is not None else ["loudnorm", FINITE_LOUDNESS_FILTER]),
-                    f"apad=whole_dur={picture_end_seconds:.10f}",
-                ]),
+                "-af", ",".join(audio_filters),
                 "-c:a", "aac", "-ar", "48000",
+                *(["-b:a", "192k"] if direct else []),
             ])
         command.extend(
             [
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "20",
+                *encoder.arguments(),
+                *(["-pix_fmt", encoder.input_pixel_format, "-map_metadata", "-1"] if direct else []),
                 *(["-t", f"{picture_end_seconds:.10f}"] if isinstance(plan, CreationTaskMontagePlan) else ["-shortest"]),
                 "-movflags",
                 "+faststart",
@@ -2095,7 +2260,8 @@ def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
                              audio_expected: bool | None = True,
                              scheduler: DeviceScheduler | None = None, grant: Grant | None = None,
                              cancel_event: threading.Event | None = None,
-                             deadline_monotonic: float | None = None, duration_requirement=None) -> None:
+                             deadline_monotonic: float | None = None, duration_requirement=None,
+                             direct=False) -> None:
     if not output_path.is_file() or output_path.stat().st_size <= 0:
         raise OSError("FFmpeg 未生成有效输出文件")
     command = [
@@ -2103,7 +2269,8 @@ def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name,width,height,duration,avg_frame_rate,duration_ts,time_base",
+            "stream=codec_type,codec_name,width,height,duration,avg_frame_rate,duration_ts,time_base,"
+            "sample_aspect_ratio,pix_fmt,nb_frames:stream_side_data=rotation",
             "-show_entries",
             "format=duration",
             "-of",
@@ -2149,11 +2316,18 @@ def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
         raise OSError("渲染输出缺少 AAC 音频轨")
     if (video_stream.get("width"), video_stream.get("height")) != expected_size:
         raise OSError(f"渲染输出画幅不符合 {expected_size[0]}×{expected_size[1]}")
+    if direct and (len(streams) != (2 if audio_stream else 1) or video_stream.get("avg_frame_rate") != "30/1"
+            or video_stream.get("pix_fmt") != "yuv420p"
+            or video_stream.get("sample_aspect_ratio") not in {None, "N/A", "1:1"}
+            or any(item.get("rotation") for item in video_stream.get("side_data_list", ()))):
+        raise OSError("成片画面方向、比例或媒体轨道与导出规格不符")
     if duration_requirement is not None:
         duration_requirement.require(stream_duration_seconds(video_stream), video_stream.get("avg_frame_rate"))
     if expected_duration_seconds is not None:
         if not math.isfinite(expected_duration_seconds) or expected_duration_seconds <= 0:
             raise ValueError("成片计划时长无效")
+        if direct and video_stream.get("nb_frames") != str(picture_frame(expected_duration_seconds)):
+            raise OSError("成片缺少计划要求的完整画面帧")
         for stream in (video_stream,) if audio_stream is None else (video_stream, audio_stream):
             try:
                 duration = float(stream["duration"])
@@ -2161,6 +2335,8 @@ def _validate_rendered_media(output_path: Path, *, expected_size=(1080,1920),
                 raise OSError("渲染输出缺少可核对的音视频时长") from exc
             if not math.isfinite(duration) or duration + 0.1 < expected_duration_seconds:
                 raise OSError("渲染输出音视频时长不足，未完成整段计划")
+            if direct and duration > expected_duration_seconds + 0.1:
+                raise OSError("成片时长超出导出规格")
 
 
 def _render_error_from_process(exc: subprocess.CalledProcessError) -> MontageRenderError:
@@ -2233,24 +2409,29 @@ def _picture_window_input(window, source: Path | None, *, threads: int):
     width, height = canvas_size(window.aspect_ratio)
     command = ['ffmpeg', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
                '-filter_threads', str(threads), '-filter_complex_threads', str(threads)]
+    recipe = window.source_filter_recipe
+    first_frame = window.first_frame_in_clip
     if clip is None:
         inputs = black_picture_input((width, height))
-        if source is not None or window.filter_recipe != 'null' or json.loads(window.source_identity_json) != {'generated_input': inputs}:
+        if source is not None or recipe != 'null' or json.loads(window.source_identity_json) != {'generated_input': inputs}:
             raise ValueError('黑底画面窗口不接受媒体来源或其他生成配方')
         command.extend(inputs)
     else:
         # Persisted windows must run the exact recipe sealed into their ID, including
         # older fast cuts which scaled before frame selection.
-        if (clip_video_filters(clip, width=width, height=height, select_before_framing=True) != window.filter_recipe
-                and clip_video_filters(clip, width=width, height=height) != window.filter_recipe):
+        if (clip_video_filters(clip, width=width, height=height, select_before_framing=True) != recipe
+                and clip_video_filters(clip, width=width, height=height) != recipe):
             raise ValueError('画面窗口滤镜契约已变化，不能复用旧片段')
         source = source.expanduser().resolve()
         if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
             raise ValueError('画面窗口来源不存在或格式不支持')
-        # Start at the original cut to preserve the fps and fade clocks across occlusion.
+        if window.seek_to_window:
+            clip = window.input_clip()
+            recipe = _direct_picture_filters(clip, width, height)
+            first_frame = 0
         command.extend(['-ss', f'{clip.source_start_seconds:.10f}', '-t', f'{clip.source_end_seconds-clip.source_start_seconds:.10f}',
                         '-threads', str(threads), '-i', str(source)])
-    filters = trim_picture_frames(window.filter_recipe, window.first_frame_in_clip, window.last_frame_in_clip)
+    filters = trim_picture_frames(recipe, first_frame, first_frame + window.frame_count)
     return command, (width, height), filters
 
 

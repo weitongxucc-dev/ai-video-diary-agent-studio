@@ -30,6 +30,7 @@
   background: var(--focus);
 }
 
+.slot[data-state="needs_confirmation"] .dot,
 .slot[data-state="waiting_user"] .dot {
   background: var(--warning);
 }

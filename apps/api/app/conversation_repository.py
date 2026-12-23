@@ -15,7 +15,7 @@ from app.assistant.goal_inputs import input_goal_authorization
 
 
 GOAL_TERMINAL_STATUSES = {"invalidated", "no_progress", "limit_reached",
-                          "production_completed", "production_failed", "output_checked"}
+                          "production_completed", "production_failed", "output_checked", "edit_saved"}
 _EXPLICIT_RENDER_WAIT = "await_explicit_render_after_device_refusal"
 
 
@@ -117,6 +117,10 @@ class ConversationRepository:
                     limit_micros INTEGER NOT NULL,
                     reserved_micros INTEGER NOT NULL,
                     accounted_micros INTEGER,
+                    reserved_tokens INTEGER,
+                    accounted_tokens INTEGER,
+                    limit_tokens INTEGER,
+                    soft_warning INTEGER NOT NULL DEFAULT 0,
                     rate_in INTEGER NOT NULL,
                     rate_out INTEGER NOT NULL,
                     provider TEXT NOT NULL,
@@ -156,6 +160,12 @@ class ConversationRepository:
             receipt_columns = {row["name"] for row in conn.execute("PRAGMA table_info(assistant_conversation_request_receipts)")}
             if "request_context_json" not in receipt_columns:
                 conn.execute("ALTER TABLE assistant_conversation_request_receipts ADD COLUMN request_context_json TEXT NOT NULL DEFAULT '{}'")
+            reservation_columns = {row["name"] for row in conn.execute("PRAGMA table_info(assistant_model_reservations)")}
+            for column in ("reserved_tokens", "accounted_tokens", "limit_tokens"):
+                if column not in reservation_columns:
+                    conn.execute(f"ALTER TABLE assistant_model_reservations ADD COLUMN {column} INTEGER")
+            if "soft_warning" not in reservation_columns:
+                conn.execute("ALTER TABLE assistant_model_reservations ADD COLUMN soft_warning INTEGER NOT NULL DEFAULT 0")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.database_path, timeout=10)
@@ -306,6 +316,8 @@ class ConversationRepository:
                        (SELECT json_group_object(b.attempt_id,json_object(
                            'currency',b.currency,'limit_micros',b.limit_micros,
                            'reserved_micros',b.reserved_micros,'accounted_micros',b.accounted_micros,
+                           'limit_tokens',b.limit_tokens,'reserved_tokens',b.reserved_tokens,'accounted_tokens',b.accounted_tokens,
+                           'soft_warning',json(CASE WHEN b.soft_warning THEN 'true' ELSE 'false' END),
                            'inconsistent',json(CASE WHEN b.inconsistent THEN 'true' ELSE 'false' END)))
                         FROM assistant_model_reservations b WHERE b.turn_id=t.id) budgets,
                        t.status turn_status,
@@ -1344,8 +1356,12 @@ class ConversationRepository:
 
     @staticmethod
     def _goal_origin_current(conn: sqlite3.Connection, root: dict) -> bool:
-        latest = conn.execute("SELECT id FROM assistant_conversation_turns WHERE conversation_id=? "
-            "AND user_message!='' ORDER BY sequence DESC LIMIT 1", (root["conversation_id"],)).fetchone()
+        latest = conn.execute(
+            "SELECT id FROM assistant_conversation_turns WHERE conversation_id=? "
+            "AND user_message!='' AND COALESCE(json_extract(result_json, '$.kind'), '') != 'task_progress' "
+            "ORDER BY sequence DESC LIMIT 1",
+            (root["conversation_id"],),
+        ).fetchone()
         adoption = root["goal"].get("creation_adoption")
         if adoption and adoption.get('kind') == 'source_task' and not ConversationRepository._source_task_adoption_current(
                 conn, adoption, root['goal']['workspace_id'], root['goal']['member_id'], root['goal']['task_id']):
@@ -1975,14 +1991,8 @@ class ConversationRepository:
         if not any(response.get(key) for key in ("media_job","edit_preview","edit_request")) and not submitted_execution and not submitted_script:
             return None
         waiting="waiting_adoption" if response.get("edit_preview") else "waiting_unknown" if (response.get("edit_request") or {}).get("status") in {"result_unknown","unknown"} else "waiting_result"
-        if (result.get('completed_local_edit') is not None and root_id == turn_id and not previous and not running_execution
-                and not any(response.get(key) for key in ('media_job', 'edit_preview', 'execution_status', 'script_draft',
-                    'timeline_restore', 'quality_continuation', 'script_window_request', 'segment_revision',
-                    'storyboard_regeneration', 'script_tool', 'topic_candidates'))):
-            from app.assistant.local_edit_completion import completed_local_edit
-            completed = completed_local_edit(conn, turn_id, response.get('edit_request'))
-            if completed is not None and completed == result.get('completed_local_edit'):
-                return None  # The finite save and readback are already complete; no model round is needed.
+        if root_id == turn_id and not previous and not running_execution and self._verified_save_only(conn, turn_id, result):
+            return None
         goal={"original_turn_id":root_id,"original_instruction":authorization["original_instruction"] if authorization else root_row["user_message"],
             "workspace_id":row["workspace_id"],"member_id":row["member_id"],"task_id":context["task_id"],
             "conversation_id":row["conversation_id"],"request_context":context,"target_snapshot":context.get("target_snapshot",{}),
@@ -1998,6 +2008,19 @@ class ConversationRepository:
             goal["waiting_reason"] = "await_render_device_preparation"
         self._write_goal(conn,{"id":root_id},goal)
         return goal
+
+    @staticmethod
+    def _verified_save_only(conn, turn_id, result):
+        from app.assistant.local_edit_completion import completed_local_edit
+
+        response = result.get('response') or {}
+        if result.get('awaiting_device_for_edit') or any(response.get(key) for key in (
+                'media_job', 'edit_preview', 'execution_status', 'script_draft', 'timeline_restore',
+                'quality_continuation', 'script_window_request', 'segment_revision',
+                'storyboard_regeneration', 'script_tool', 'topic_candidates')):
+            return False
+        saved = completed_local_edit(conn, turn_id, response.get('edit_request'))
+        return saved is not None and result.get('completed_local_edit', saved) == saved
 
     def completed_local_edit(self, turn_id, locator):
         from app.assistant.local_edit_completion import completed_local_edit
@@ -2241,6 +2264,11 @@ class ConversationRepository:
             # A second worker may have consumed another projection of this
             # result since the candidate scan. Re-scan before scheduling AI.
             if not self._goal_revision_matches(root, expected) or event["event_id"] in goal["handled_event_ids"]:
+                return None
+            if (not goal.get("source_input_id") and not goal.get("creation_adoption") and root["status"] == "completed"
+                    and self._verified_save_only(conn, root_id, json.loads(root["result_json"] or "{}"))):
+                self._write_goal(conn, root, {**goal, "status": "edit_saved", "unfinished_steps": [], "next_checkpoint": None,
+                                             "waiting_reason": None})
                 return None
             if event.get("input_id") != goal.get("source_input_id") and not any(
                     event.get("input_id") == source["input_id"] for source in goal.get("retained_business_sources", [])):

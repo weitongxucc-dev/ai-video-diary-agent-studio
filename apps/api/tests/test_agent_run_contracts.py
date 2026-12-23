@@ -100,10 +100,10 @@ def _repository(tmp_path: Path) -> ProductionRepository:
 def test_agent_run_state_transitions_require_explicit_outcomes() -> None:
     run = _run()
 
-    planning = run.transition("planning", now=_time(1))
+    planning = run.transition("running", stage="planning", now=_time(1))
     running = planning.transition("running", progress=20, now=_time(2))
     waiting = running.transition(
-        "waiting_user",
+        "needs_confirmation",
         waiting_reason="需要选择一个版本",
         now=_time(3),
     )
@@ -185,10 +185,11 @@ def test_agent_run_store_persists_the_aggregate_and_related_records(tmp_path: Pa
     progressed = store.transition_agent_run(
         run.workspace_id,
         run.id,
-        "planning",
+        "running",
+        stage="planning",
         now=_time(1),
     )
-    assert progressed.state == "planning"
+    assert (progressed.state, progressed.stage) == ("running", "planning")
     assert progressed.revision == 2
 
     reopened = _repository(tmp_path)
@@ -284,7 +285,7 @@ def test_agent_run_replay_fixture_covers_terminal_and_recovery_paths(tmp_path: P
 
     succeeded = replay(
         _run(run_id="replay-succeeded"),
-        [("planning", "planning.started", None), ("running", "run.started", None), ("succeeded", "run.succeeded", None)],
+        [("running", "planning.started", None), ("running", "run.started", None), ("succeeded", "run.succeeded", None)],
     )
     recovered_seed = _run(run_id="replay-recovered")
     recovery_attempt = _attempt(recovered_seed, attempt_id="recovery-attempt")
@@ -312,18 +313,18 @@ def test_agent_run_replay_fixture_covers_terminal_and_recovery_paths(tmp_path: P
     recovered = replay(
         recovered_seed,
         [
-            ("planning", "planning.started", None),
+            ("running", "planning.started", None),
             ("running", "run.started", None),
             (
-                "waiting_user",
+                "needs_confirmation",
                 "run.waiting",
                 {"waiting_reason": "需要选择版本"},
             ),
             ("running", "run.resumed", None),
             (
-                "unknown",
+                "running",
                 "job.unknown",
-                {"unknown_result": {"reason": "外部渲染回执缺失"}},
+                {"waiting_reason": "verifying_original_request", "unknown_result": {"reason": "外部渲染回执缺失"}},
             ),
             ("running", "run.resumed", None),
             ("succeeded", "run.succeeded", None),
@@ -332,14 +333,14 @@ def test_agent_run_replay_fixture_covers_terminal_and_recovery_paths(tmp_path: P
     failed = replay(
         _run(run_id="replay-failed"),
         [
-            ("planning", "planning.started", None),
+            ("running", "planning.started", None),
             ("running", "run.started", None),
             ("failed", "run.failed", {"failure": {"reason": "渲染失败"}}),
         ],
     )
     cancelled = replay(
         _run(run_id="replay-cancelled"),
-        [("planning", "planning.started", None), ("cancelled", "run.cancelled", None)],
+        [("running", "planning.started", None), ("cancelled", "run.cancelled", None)],
     )
 
     assert succeeded.state == "succeeded"
@@ -414,7 +415,7 @@ def test_agent_run_migration_and_repository_wiring_are_present(tmp_path: Path) -
         version = connection.execute(
             "SELECT max(version) FROM production_schema_migrations"
         ).fetchone()[0]
-        assert version == PRODUCTION_SCHEMA_VERSION == 36
+        assert version == PRODUCTION_SCHEMA_VERSION == 37
         columns = {
             row[1]
             for row in connection.execute("PRAGMA table_info(agent_runs)")

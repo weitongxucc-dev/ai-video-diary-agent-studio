@@ -26,9 +26,10 @@ from app.canvas import canvas_size
 from app.graphic_overlays import validate_overlays
 from app.device_scheduler import DeviceScheduler, Grant, RecoveryBlocked, SchedulePolicy, SubmissionIntent, VerifiedRetry, VerifiedWork, WorkRequest
 from app.host_resource_probes import (HostResourceRefusal, MontageBudget, NarrationBudget, PresenterBudget,
-    Y4M_SERIAL_PICTURE_FORMAT, admit_resource, audio_resource_refusal, presenter_render_total_timeout,
+    Y4M_SERIAL_PICTURE_FORMAT, admit_resource, audio_resource_refusal, is_accelerated_export, presenter_render_total_timeout,
     sample_host_capacity)
-from app.montage import creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload
+from app.media_encoder import DIRECT_EXPORT, probe_export_hardware
+from app.montage import creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload, probe_original_video_copy
 from app.creation.presenter_selection import planned_presenter_sections
 from app.avatar_lipsync import _authorization_failure, avatar_lipsync_cache_key
 from app.creation.plan_contracts import CreationPlan
@@ -615,7 +616,8 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
                      presenter_models=None, resolve_presenter_output=None,
                      actor=None, graphic_source_facts=None, audio_mix_facts=None,
                      retry_from: WorkRequest | None = None, verify_published=False,
-                     video_only=False) -> tuple[str, dict[str, object]]:
+                     video_only=False, direct=False, direct_encoder=None,
+                     probe_direct_encoder=False) -> tuple[str, dict[str, object]]:
     """Derive a bounded pure-material render from current confirmed inputs."""
     if not conn.in_transaction:
         with repository.execution_inputs.creation_execution_read() as reader:
@@ -623,7 +625,8 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
                 presenter_limits=presenter_limits, presenter_models=presenter_models,
                 resolve_presenter_output=resolve_presenter_output, actor=actor,
                 graphic_source_facts=graphic_source_facts, audio_mix_facts=audio_mix_facts,
-                retry_from=retry_from, verify_published=verify_published, video_only=video_only)
+                retry_from=retry_from, verify_published=verify_published, video_only=video_only, direct=direct,
+                direct_encoder=direct_encoder, probe_direct_encoder=probe_direct_encoder)
     source_mode = creation_plan.source_media is not None
     if not task.montage_plan_id or (not source_mode and (not task.narration_cache_key or not task.confirmed_script_id)):
         raise ValueError("当前任务缺少已确认故事板或配音")
@@ -828,6 +831,17 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         manifest["audio_mix"] = audio_mix
     if video_only:
         manifest['video_only'] = True
+    output_size = canvas_size(montage.aspect_ratio)
+    if direct:
+        manifest['picture_export'] = DIRECT_EXPORT
+        if probe_direct_encoder:
+            if (video_only and not montage.cues and not manifest["subtitle_tracks"] and len(sources) == 1
+                    and probe_original_video_copy(montage, output_size, sources[0])):
+                direct_encoder = 'copy'
+            else:
+                direct_encoder = probe_export_hardware(*output_size, limits.threads)
+        if direct_encoder is not None:
+            manifest['picture_encoder'] = direct_encoder
     def unit_key(value):
         digest = hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                            default=str).encode("utf-8")).hexdigest()
@@ -861,7 +875,7 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
     # A set that is not decidable there blocks the render, so the canvas comes
     # from the shared aspect-ratio authority the renderer itself uses, not from
     # the input media, and the byte total is the already-measured source set.
-    output_width, output_height = canvas_size(montage.aspect_ratio)
+    output_width, output_height = output_size
     resources = {
         "kind": "creation_presenter_render" if presenter else "creation_render", "execution_mode": "cpu_ffmpeg",
         "duration_seconds": montage.duration_seconds,
@@ -878,6 +892,10 @@ def cpu_render_facts(repository, conn: sqlite3.Connection, task: CreationTask,
         resources["template_renderer"] = template_renderer
     if video_only:
         resources['video_only'] = True
+    if direct:
+        resources['picture_export'] = DIRECT_EXPORT
+        if direct_encoder is not None:
+            resources['picture_encoder'] = direct_encoder
     if audio_mix is not None:
         audio_resources = audio_mix["resources"]
         resources["audio_mix"] = audio_resources
@@ -1144,7 +1162,9 @@ class CreationJobOwnerVerifier:
                 actor=actor, graphic_source_facts=self.graphic_source_facts, audio_mix_facts=mix_facts,
                 presenter_limits=self.presenter_cpu_render_limits, presenter_models=self.presenter_models,
                 resolve_presenter_output=self.resolve_presenter_output, verify_published=True,
-                video_only=request.resources.get('video_only') is True)
+                video_only=request.resources.get('video_only') is True,
+                direct=request.resources.get('picture_export') == DIRECT_EXPORT,
+                direct_encoder=request.resources.get('picture_encoder'))
         key, resources = self._render_facts(conn, task, plan, request=request, actor=actor, job=job,
             prepare_assembly=prepare_assembly, retry_from=retry_from)
         if retry_from is not None:
@@ -1179,8 +1199,45 @@ class CreationJobOwnerVerifier:
             and plan.source_media.get('preserve_audio') is False
             and not plan.presenter_share_target)
         # Replanning after restart must not mint another key for a queued pre-upgrade render.
-        queued = self._queued_render_resources(conn, job) if silent_source_candidate and job is not None else None
+        queued = self._queued_render_resources(conn, job) if request is None and job is not None and (
+            silent_source_candidate or self.picture_fragments is not None and not plan.presenter_share_target) else None
         stored = request.resources if request is not None else queued
+        if (stored is not None and stored.get('kind') == 'creation_render'
+                and stored.get('execution_mode') == 'cpu_ffmpeg' and 'picture_export' not in stored
+                and 'picture_fragment_unit' not in stored and retry_from is None
+                and 'prepared_master' not in stored.get('audio_mix', {})):
+            if self.cpu_render_limits is None:
+                raise ValueError('当前设备尚未准备成片所需资源')
+            return cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
+                request=request, actor=actor, graphic_source_facts=self.graphic_source_facts,
+                audio_mix_facts=self.audio_mix_facts, video_only=stored.get('video_only') is True)
+        if (self.picture_fragments is not None and job is not None and not plan.presenter_share_target
+                and retry_from is None and (stored is None or stored.get('picture_export') == DIRECT_EXPORT)):
+            # Keep existing resumable windows and cumulative usage scopes on their original ledger.
+            keep_assembly = (stored is None and conn.execute(
+                'SELECT 1 FROM task_events WHERE workspace_id=? AND job_id=? '
+                "AND (event_type='execution_budget_scope_bound' OR (event_type='picture_fragment_manifest' "
+                "AND json_extract(payload_json,'$.head') IS ?)) LIMIT 1",
+                (job.workspace_id, job.id, task.current_timeline_version_id)).fetchone() is not None)
+            if not keep_assembly:
+                if self.cpu_render_limits is None:
+                    raise ValueError('当前设备尚未准备成片所需资源')
+                video_only = (stored.get('video_only') is True if stored is not None else False)
+                if silent_source_candidate and stored is None:
+                    montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(
+                        task.workspace_id, task.id, connection=conn))
+                    video_only = is_silent_source_render(montage, plan.source_media)
+                direct_render = cpu_render_facts(self.repository, conn, task, plan, self.cpu_render_limits,
+                    request=request, actor=actor, graphic_source_facts=self.graphic_source_facts,
+                    audio_mix_facts=self.audio_mix_facts, video_only=video_only, direct=True,
+                    direct_encoder=stored.get('picture_encoder') if stored is not None else None,
+                    probe_direct_encoder=stored is None)
+                _, declared = direct_render
+                budget = getattr(self.picture_fragments, 'budget', None)
+                if (stored is not None or budget is None or (budget.allows_template_count(declared.get('template_count', 0))
+                        and not budget.exceeds_picture_limits(declared, declared['timeout_seconds'],
+                            accelerated=is_accelerated_export(declared)))):
+                    return direct_render
         if stored is not None and stored.get('video_only') is True:
             if self.cpu_render_limits is None:
                 raise ValueError('CPU 成片资源预算尚未配置')

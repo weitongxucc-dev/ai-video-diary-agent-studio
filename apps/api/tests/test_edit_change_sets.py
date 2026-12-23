@@ -92,14 +92,10 @@ def test_direct_edit_cas_or_failure_rolls_back_all_lineage_and_cross_track_write
     main, repo, actor, media, runtime, client, original, track, store = _visual_scope_case(tmp_path, monkeypatch)
     try:
         if failure == 'version':
-            original_commit = repo.edit_adoption.confirm_direct
-            def commit(command, *args, **kwargs):
-                if kwargs.get('connection') is not None:
-                    return original_commit(command, *args, **kwargs)
-                from app.creation.contracts import TimelineVersion
-                repo.timeline_records.create_timeline_version(TimelineVersion('next', 'local', 'task', 'timeline', 2, {'montage':original}, None))
-                return original_commit(command, *args, **kwargs)
-            monkeypatch.setattr(repo.edit_adoption, 'confirm_direct', commit)
+            from app.creation.contracts import TimelineVersion
+
+            repo.timeline_records.create_timeline_version(TimelineVersion('next', 'local', 'task',
+                'timeline', 2, {'montage': original}, None))
         else:
             write = repo.edit_adoption.create_proposal if failure == 'after_proposal' else repo.edit_adoption.confirm
             def crash(*args, **kwargs):
@@ -108,8 +104,11 @@ def test_direct_edit_cas_or_failure_rolls_back_all_lineage_and_cross_track_write
             monkeypatch.setattr(repo.edit_adoption,
                 'create_proposal' if failure == 'after_proposal' else 'confirm', crash)
         jobs = len(repo.job_records.list_job_runs('local', 'task'))
-        response = client.post('/api/creation-tasks/task/edits/exact', json={
-            'operation_type':'AdjustVisualEffects', 'clip_ids':['clip_1'], 'effects':{'exposure':.15}})
+        payload = {'operation_type':'AdjustVisualEffects', 'clip_ids':['clip_1'], 'effects':{'exposure':.15}}
+        if failure == 'version':
+            payload.update(expected_timeline_version_id='timeline', expected_timeline_sequence=1,
+                           request_id=str(uuid4()))
+        response = client.post('/api/creation-tasks/task/edits/exact', json=payload)
         assert response.status_code == 409, response.text
         assert repo.task_records.get_creation_task('local', 'task').current_timeline_version_id == ('next' if failure == 'version' else 'timeline')
         assert repo.edit_records.list_edit_operations('local', 'task') == []
@@ -177,20 +176,21 @@ def test_source_change_after_binding_before_direct_transaction_creates_no_lineag
     called = False
     def change_source(command, *args, **kwargs):
         nonlocal called
-        if kwargs.get('connection') is not None:
-            return commit(command, *args, **kwargs)
+        connection = kwargs['connection']
+        assert connection.in_transaction
         assert command.source['source_facts'] if typed else command.input_source_facts
         asset = repo.get_asset('local', 'asset')
         if change == 'file':
             with Path(asset.path).open('ab') as source:
                 source.write(b'changed source before direct commit')
         elif change == 'owner':
-            repo._save_asset(replace(asset, visibility='private', owner_user_id='other-member'))
+            repo._material_assets.save_asset(replace(asset, visibility='private', owner_user_id='other-member'),
+                connection=connection)
         elif change == 'restriction':
-            repo._save_asset(replace(asset, use_state='excluded'))
+            repo._material_assets.save_asset(replace(asset, use_state='excluded'), connection=connection)
         else:
             asset.segments[0].start_seconds = .1
-            repo._save_asset(asset)
+            repo._material_assets.save_asset(asset, connection=connection)
         called = True
         verify = kwargs['verify_sources']
         def in_write_transaction(current, connection):

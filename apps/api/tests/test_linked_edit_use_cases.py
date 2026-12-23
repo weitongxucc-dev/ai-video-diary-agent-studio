@@ -221,12 +221,12 @@ def test_linked_preview_cas_refuses_version_advanced_at_repository_save(linked_s
     repo, task, plan, track, identity, verifier = linked_state
     save = repo.edit_adoption.save_clip_preview_proposal
 
-    def advance_before_save(intent, proposal, *, expected_version_id):
+    def advance_before_save(intent, proposal, *, expected_version_id, write_guard=None, connection=None):
         assert expected_version_id == "linked-base"
         base = repo.timeline_records.get_timeline_version("local", expected_version_id)
         repo.timeline_records.create_timeline_version(replace(base, id="concurrent-version", parent_version_id=base.id,
             sequence=base.sequence + 1))
-        return save(intent, proposal, expected_version_id=expected_version_id)
+        return save(intent, proposal, expected_version_id=expected_version_id, write_guard=write_guard, connection=connection)
 
     monkeypatch.setattr(repo.edit_adoption, "save_clip_preview_proposal", advance_before_save)
     response = TestClient(main.app).post("/api/creation-tasks/task/edits/exact/preview?draft=true", json={

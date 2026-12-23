@@ -133,8 +133,8 @@ def _project(result, tool_name="resume_creation_execution"):
 
 @pytest.mark.parametrize("case,effect,stage", [
     ("conflict", "rejected", "window_confirmation"),
-    ("unknown_503", "unknown", "window_confirmation"),
-    ("known_503", "rejected", "window_confirmation"),
+    ("unknown_503", None, "business_request"),
+    ("known_503", None, "business_request"),
     ("connection", "unknown", "connection"),
     ("response_decode", "unknown", "response_decode"),
     ("pre_aborted", "not_submitted", "connection"),
@@ -143,18 +143,23 @@ def _project(result, tool_name="resume_creation_execution"):
 ])
 def test_transport_distinguishes_rejection_submission_and_unknown(tool_boundary, case, effect, stage):
     result = tool_boundary["transport"][case]
-    assert result["failure"]["submission_effect"] == effect
+    assert result["failure"].get("submission_effect") == effect
     assert result["failure"]["stage"] == stage
     assert result["failure"]["request_id"] in {"request-a", "request-write", "original-write"}
     if case in {"pre_aborted", "offline"}:
         assert result["calls"] == 0
     if case == "preflight":
         assert result["calls"] == 1
-        assert result["failure"]["error"] == "auth_dependency_unavailable"
-        assert result["failure"]["reason"] == "当前身份服务不可用。"
-        assert result["failure"]["current_revision"] == 3
+        assert result["failure"]["error"] == "server_error"
+        assert result["failure"]["status_code"] == 503
+        assert result["failure"]["request_id"] == "original-write"
         assert result["receipts"] == [result["failure"]]
-        assert "读取原请求后修订窗口" in result["failure"]["repair_action"]
+        assert "查看作品中已保存的内容" in result["failure"]["repair_action"]
+    if case in {"unknown_503", "known_503"}:
+        assert result["failure"]["error"] == "server_error"
+        assert result["failure"]["status_code"] == 503
+        assert result["name"] == "BusinessRequestError"
+        assert "当前方案" not in result["failure"]["reason"]
     if effect == "unknown":
         assert "先查询原请求" in result["failure"]["repair_action"]
         assert result["name"] == "BusinessResultUnknown"

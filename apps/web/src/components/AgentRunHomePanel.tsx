@@ -3,7 +3,7 @@
 import { Activity, ArrowRight, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiRequestError, getAgentRunHome, getAgentRunTrajectory, reconcileAgentRun } from "@/lib/api";
-import type { AgentRunDiagnostics, AgentRunHomeCard, AgentRunHomeGroup, AgentRunStep, AgentRunTrajectory } from "@/lib/types/agent-runs";
+import type { AgentRunDiagnostics, AgentRunEvent, AgentRunHomeCard, AgentRunHomeGroup, AgentRunStep, AgentRunTrajectory } from "@/lib/types/agent-runs";
 import { HomeCardDialog } from "./HomeCardDialog";
 import styles from "./AgentRunHomePanel.module.css";
 
@@ -30,16 +30,18 @@ function compactCount(value: number, label: string) {
   return value > 0 ? `${value} ${label}` : null;
 }
 
-function activityLabel(eventType: string) {
-  if (eventType === "model.requested") return "开始理解目标";
-  if (eventType === "model.completed") return "完成理解与规划";
-  if (eventType === "tool.started") return "开始处理素材";
-  if (eventType === "tool.completed") return "完成一次处理";
-  if (eventType === "tool.failed") return "处理遇到问题";
-  if (eventType === "run.waiting") return "等待设备资源";
-  if (eventType === "run.resumed") return "继续处理";
-  if (eventType === "output.observed") return "已记录结果";
-  if (eventType === "evaluation.recorded") return "正在核对结果";
+function activityLabel(event: AgentRunEvent) {
+  if (event.event_type === "model.requested") return "开始理解目标";
+  if (event.event_type === "model.completed") return "完成理解与规划";
+  if (event.event_type === "tool.started") return "开始处理素材";
+  if (event.event_type === "tool.completed") return "完成一次处理";
+  if (event.event_type === "tool.failed") return "处理遇到问题";
+  if (event.event_type === "run.waiting") {
+    return event.summary?.reason === "confirmation_required" ? "等待你的确认" : "等待设备资源";
+  }
+  if (event.event_type === "run.resumed") return "继续处理";
+  if (event.event_type === "output.observed") return "已记录结果";
+  if (event.event_type === "evaluation.recorded") return "正在核对结果";
   return "更新运行状态";
 }
 
@@ -60,6 +62,7 @@ function runDisplayState(state: string) {
     created: "等待开始",
     planning: "正在准备",
     running: "进行中",
+    needs_confirmation: "等待你的决定",
     waiting_user: "等待你的决定",
     waiting_resource: "等待处理",
     interrupted: "等待恢复",
@@ -131,7 +134,7 @@ function TrajectoryDetail({ trajectory }: { trajectory: AgentRunTrajectory }) {
         {events.map(event => <div className={styles.eventRow} key={event.event_id}>
           <time>{formatTime(event.occurred_at)}</time>
           <span className={styles.eventDot} aria-hidden />
-          <div><strong>{activityLabel(event.event_type)}</strong><span>{statusLabel(event.status)}</span></div>
+          <div><strong>{activityLabel(event)}</strong><span>{statusLabel(event.status)}</span></div>
         </div>)}
       </div> : <p className={styles.emptyDetail}>当前还没有可展示的过程记录。</p>}
     </section>

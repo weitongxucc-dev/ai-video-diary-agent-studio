@@ -2847,6 +2847,67 @@ def _assistant_conversation_for_request(request: Request, conversation_id: str) 
 
 
 
+def _read_task_progress(
+    request: Request,
+    workspace_id: str,
+    member_id: str,
+    conversation_id: str,
+    task_id: str,
+    target_turn_id: str | None,
+):
+    from app.assistant.inputs import TaskProgress
+
+    try:
+        task = production_repo.task_records.get_creation_task(workspace_id, task_id)
+    except KeyError:
+        return None
+    run = None
+    if target_turn_id:
+        candidate = production_repo.agent_run_records.find_agent_run_by_idempotency_key(f"assistant-turn:{target_turn_id}")
+        if (candidate is not None and candidate.workspace_id == workspace_id
+                and candidate.created_by == member_id and candidate.conversation_id == conversation_id
+                and candidate.creation_task_id == task_id):
+            run = candidate
+    if run is None:
+        run = next((item for item in production_repo.agent_run_records.list_agent_runs(workspace_id)
+                    if item.created_by == member_id and item.conversation_id == conversation_id
+                    and item.creation_task_id == task_id), None)
+    if run is None:
+        return None
+    result_version_id = run.current_timeline_version_id
+    verified_result = None
+    if run.state == "succeeded" and result_version_id:
+        try:
+            version = production_repo.timeline_records.get_timeline_version(workspace_id, result_version_id)
+        except KeyError:
+            version = None
+        if version is not None and version.task_id == task_id:
+            if run.output_refs or run.current_job_id:
+                try:
+                    if _creation_render_is_valid(workspace_id, task_id, verify_media=True, timeline_version=version):
+                        verified_result = "video"
+                except HTTPException:
+                    verified_result = None
+            else:
+                turn_committed = None
+                if run.idempotency_key.startswith("assistant-turn:"):
+                    run_turn_id = run.idempotency_key.removeprefix("assistant-turn:")
+                    run_turn = conversation_repo.get_turn(run_turn_id)
+                    if run_turn is not None:
+                        turn_committed = committed_edit_version(run_turn.get("result") or {}, task_id)
+                if turn_committed == result_version_id and any(
+                    op.result_version_id == result_version_id and op.status == "applied"
+                    for op in production_repo.edit_records.list_edit_operations(workspace_id, task_id)
+                ):
+                    verified_result = "draft"
+    return TaskProgress(
+        state=run.state,
+        current_version_id=task.current_timeline_version_id,
+        result_version_id=result_version_id,
+        verified_result=verified_result,
+    )
+
+
 def _conversation_http_adapter():
     from app.assistant.turn_video_probe import TurnVideoProbe
 
@@ -2865,6 +2926,10 @@ def _conversation_http_adapter():
         preflight=_creation_plan_preflight_http_adapter().preflight, render_plan=_creation_task_response_adapter().creation_plan_preview_response,
         turn_video_probe=TurnVideoProbe(conversation_repo, _verify_creation_identity),
         video_runtime_for=_creation_runtime,
+        read_task_progress=_read_task_progress,
+        dispatch_follow_up=lambda task_id, request, payload, binding: _task_turn_http_adapter().dispatch_follow_up(
+            task_id, request, payload, binding,
+        ),
     )
 
 
@@ -3540,12 +3605,22 @@ def _agent_run_task_turn(*args, runner=None, **values):
     continuation = values.get("continuation_context")
     if isinstance(continuation, dict):
         original_turn_id = continuation.get("original_turn_id")
+        trigger = continuation.get("business_event") or {}
         if isinstance(original_turn_id, str) and original_turn_id:
             parent = production_repo.agent_run_records.find_agent_run_by_idempotency_key(
                 f"assistant-turn:{original_turn_id}"
             )
             if parent is not None:
-                values["_agent_parent_run_id"] = parent.id
+                if (parent.workspace_id == values.get("workspace_id")
+                        and parent.creation_task_id == values.get("task_id")
+                        and parent.conversation_id == values.get("conversation_id")
+                        and parent.created_by == values.get("caller_user_id")
+                        and trigger.get("phase") != "input"
+                        and parent.state in {"running", "needs_confirmation"}):
+                    values["_agent_task_run_key"] = parent.idempotency_key
+                    values["_agent_confirmed"] = trigger.get("status") == "confirmed"
+                elif parent.workspace_id == values.get("workspace_id") and parent.created_by == values.get("caller_user_id"):
+                    values["_agent_parent_run_id"] = parent.id
     return run_with_agent_run(
         runner or run_task_turn,
         store=production_repo.agent_run_records,
@@ -3569,6 +3644,12 @@ def _agent_run_plan_turn(*args, **values):
 def _finalize_agent_run_for_turn(turn_id: str):
     store = production_repo.agent_run_records
     run = store.find_agent_run_by_idempotency_key(f"assistant-turn:{turn_id}")
+    goal = conversation_repo.get_task_goal(turn_id)
+    if run is None and goal and goal.get("current_turn_id") == turn_id:
+        original = store.find_agent_run_by_idempotency_key(f"assistant-turn:{goal['original_turn_id']}")
+        if original and (original.workspace_id, original.conversation_id, original.creation_task_id, original.created_by) == (
+                goal.get("workspace_id"), goal.get("conversation_id"), goal.get("task_id"), goal.get("member_id")):
+            run = original
     if run is None:
         logger.warning("assistant_agent_run_finalize_missing turn_id=%s", turn_id)
         return None
@@ -3576,6 +3657,15 @@ def _finalize_agent_run_for_turn(turn_id: str):
     if not turn:
         logger.warning("assistant_agent_run_finalize_turn_missing turn_id=%s run_id=%s", turn_id, run.id)
         return None
+    if run.state in {"succeeded", "failed", "cancelled"}:
+        return run
+    if turn["conversation_id"] != run.conversation_id:
+        return None
+    goal_turn_id = (goal or {}).get("current_turn_id")
+    if goal_turn_id and goal_turn_id != turn_id:
+        active = conversation_repo.get_turn(goal_turn_id)
+        if active and active["status"] == "running":
+            return run
     logger.info(
         "assistant_agent_run_finalize_start turn_id=%s run_id=%s run_state=%s turn_status=%s",
         turn_id, run.id, run.state, turn.get("status"),
@@ -3591,21 +3681,23 @@ def _finalize_agent_run_for_turn(turn_id: str):
         creation_task_id=run.creation_task_id,
         creation_request_id=run.creation_request_id,
         caller_user_id=run.created_by,
+        identity_key=run.idempotency_key,
     )
     bridge.ensure_started()
     result = turn.get("result") or {}
+    response = result.get("response") or {}
+    execution = response.get("execution_status") or {}
+    edit_request = response.get("edit_request") or {}
+    output_checkpoint = (goal or {}).get("completed_output_checkpoint") or {}
+    events = [event for event in turn.get("events", []) if event.get("type") == "business_result"
+              and event.get("task_id") == run.creation_task_id]
     actions = result.get("goal_business_actions") if isinstance(result, dict) else []
     actions = actions if isinstance(actions, list) else []
-    job_id = next(
-        (
-            str(item.get("id"))
-            for item in actions
-            if isinstance(item, dict)
-            and item.get("kind") in {"media_job", "execution_status"}
-            and item.get("id")
-        ),
-        None,
-    )
+    job_ids = {item["kind"]: str(item["id"]) for item in actions if isinstance(item, dict)
+               and item.get("kind") in {"execution_status", "media_job"} and item.get("id")}
+    job_id = (job_ids.get("execution_status") or (execution.get("job") or {}).get("id")
+              or output_checkpoint.get("job_id") or job_ids.get("media_job")
+              or (response.get("media_job") or {}).get("job_id") or run.current_job_id)
     job_status = None
     job_failure = None
     if job_id and run.creation_task_id:
@@ -3613,7 +3705,7 @@ def _finalize_agent_run_for_turn(turn_id: str):
             job = production_repo.job_records.get_job_run(run.workspace_id, job_id)
         except KeyError:
             job = None
-        if job is not None:
+        if job is not None and job.task_id == run.creation_task_id:
             job_status = job.status
             job_failure = job.failure_reason
             bridge.bind_business_facts(
@@ -3623,7 +3715,8 @@ def _finalize_agent_run_for_turn(turn_id: str):
                 job_queued_at=job.created_at,
                 job_started_at=job.started_at,
             )
-    timeline_version_id = None
+    timeline_version_id = run.current_timeline_version_id
+    committed = None
     if run.creation_task_id:
         try:
             task = production_repo.task_records.get_creation_task(run.workspace_id, run.creation_task_id)
@@ -3635,7 +3728,15 @@ def _finalize_agent_run_for_turn(turn_id: str):
             observed = (result.get("local_unchanged") or {}).get("timeline_version_id")
             timeline_version_id = committed or observed or task.current_timeline_version_id
             if committed:
-                bridge.bind_business_facts(timeline_version_id=committed)
+                try:
+                    saved = production_repo.timeline_records.get_timeline_version(run.workspace_id, committed)
+                except KeyError:
+                    committed = None
+                else:
+                    if saved.task_id != run.creation_task_id:
+                        committed = None
+                    else:
+                        bridge.bind_business_facts(timeline_version_id=committed)
     if turn["status"] == "stopped":
         return bridge.finish("cancelled", job_id=job_id, timeline_version_id=timeline_version_id)
     if turn["status"] == "failed":
@@ -3644,6 +3745,34 @@ def _finalize_agent_run_for_turn(turn_id: str):
         return bridge.finish("failed", failure=failure, job_id=job_id, timeline_version_id=timeline_version_id)
     if turn["status"] == "running":
         return run
+    creation_request = response.get("creation_request") or {}
+    if creation_request.get("status") in {"awaiting_confirmation", "awaiting_clarification"}:
+        return bridge.wait_for_user(reason="confirmation_required")
+    preview = (response.get("edit_preview") or {}).get("proposal") or {}
+    proposal_id = preview.get("id") or next((event.get("proposal_id") for event in reversed(events)
+                       if event.get("proposal_id")), None)
+    adopted = False
+    decision = next((event for event in reversed(events) if proposal_id and event.get("proposal_id") == proposal_id
+                     and event.get("phase") in {"apply", "decision"}), None)
+    if decision and decision.get("status") == "rejected":
+        return bridge.finish("cancelled", timeline_version_id=timeline_version_id)
+    if decision and decision.get("status") == "confirmed" and decision.get("operation_id"):
+        try:
+            operation = production_repo.edit_records.get_edit_operation(run.workspace_id, decision["operation_id"])
+            version = production_repo.timeline_records.get_timeline_version(run.workspace_id, operation.result_version_id)
+        except KeyError:
+            pass
+        else:
+            if (operation.status == "applied" and operation.proposal_id == proposal_id
+                    and operation.result_version_id == decision.get("result_version_id")
+                    and operation.task_id == version.task_id == run.creation_task_id):
+                committed = timeline_version_id = version.id
+                adopted = True
+    if not adopted and (response.get("edit_preview") or result.get("edit_preview") or (goal or {}).get("status") == "waiting_adoption"
+                          or run.state == "needs_confirmation"):
+        return bridge.wait_for_user(reason="confirmation_required", proposal_id=proposal_id)
+    if run.state == "needs_confirmation":
+        bridge.resume(reason="decision_received")
     if job_status in {"queued", "running", "interrupted"}:
         device_request_id = (
             production_repo.job_records.current_creation_job_request_id(run.workspace_id, job_id)
@@ -3658,6 +3787,52 @@ def _finalize_agent_run_for_turn(turn_id: str):
         return bridge.finish("failed", failure={"cause": job_failure or "job_failed"}, job_id=job_id, timeline_version_id=timeline_version_id)
     if job_status == "cancelled":
         return bridge.finish("cancelled", job_id=job_id, timeline_version_id=timeline_version_id)
+    if job_id and job_status is None:
+        return bridge.wait_for_resource(reason="verifying_original_request", job_id=job_id)
+    if edit_request.get("status") in {"unknown", "result_unknown"}:
+        return bridge.wait_for_resource(reason="verifying_original_request", job_id=job_id)
+    if edit_request.get("status") in {"rejected", "not_submitted", "server_error"} or (
+            isinstance(edit_request.get("result_status_code"), int) and edit_request["result_status_code"] >= 400):
+        return bridge.finish("failed", failure={"cause": "edit_not_completed"}, timeline_version_id=timeline_version_id)
+    expects_output = (bool(execution) or bool(output_checkpoint) or "execution_status" in job_ids
+        or result.get("execution_action") in {"start", "resume"} or bool(result.get("awaiting_device_for_edit"))
+        or bool((goal or {}).get("awaiting_device_for_edit")) or (goal or {}).get("waiting_reason") in {
+            "await_render_device_preparation", "await_explicit_render_after_device_refusal", "output_not_checked"})
+    if not expects_output and goal:
+        from app.assistant.adopted_source_delivery import adopted_source_delivery_receipt
+
+        delivery = adopted_source_delivery_receipt(production_repo, conversation_repo, goal)
+        expects_output = bool(delivery and delivery.get("delivery_intent") == "render_adopted")
+    if expects_output:
+        duration = (output_checkpoint.get("delivery_duration") or {}).get("status")
+        if duration and duration != "matched":
+            return bridge.wait_for_resource(reason="verifying_output", job_id=job_id)
+        rendered = output_checkpoint.get("timeline_version_id") if output_checkpoint.get("job_id") == job_id else None
+        if not rendered:
+            rendered = next((event.get("result_version_id") for event in reversed(events)
+                             if job_id and event.get("job_id") == job_id and event.get("phase") == "execution"
+                             and event.get("status") == "succeeded" and event.get("video_ready") is True), None)
+        if not rendered:
+            return bridge.wait_for_resource(reason="verifying_output", job_id=job_id)
+        try:
+            version = production_repo.timeline_records.get_timeline_version(run.workspace_id, rendered)
+            verified = version.task_id == run.creation_task_id and _creation_render_is_valid(
+                run.workspace_id, version.task_id, verify_media=True, timeline_version=version)
+        except (KeyError, HTTPException):
+            verified = False
+        if not verified:
+            return bridge.wait_for_resource(reason="verifying_output", job_id=job_id)
+        return bridge.finish("succeeded", job_id=job_id, timeline_version_id=rendered,
+                             output_refs=version.snapshot["output_refs"])
+    elif (edit_request or result.get("timeline_action")) and not committed:
+        return bridge.wait_for_resource(reason="verifying_saved_version", job_id=job_id)
+    if not committed and not response.get("edit_preview") and result.get("semantic_trim_without_proposal") is True:
+        return bridge.finish(
+            "failed",
+            failure={"cause": "semantic_trim_no_removable_ranges"},
+            job_id=job_id,
+            timeline_version_id=timeline_version_id,
+        )
     return bridge.finish("succeeded", job_id=job_id, timeline_version_id=timeline_version_id)
 
 
@@ -3729,10 +3904,21 @@ def _task_turn_http_adapter():
         read_segment=lambda ws, task_id, request_id, actor: _segment_production_use_case().read_request(ws, task_id, request_id, actor),
         read_restore=lambda ws, task_id, request_id, actor: _timeline_restore_use_case().read_request(ws, task_id, request_id, actor),
         generation_for=_script_generation_intent,
+        read_task_progress=_read_task_progress,
     )
 
 
 app.include_router(build_task_turn_router(_task_turn_http_adapter))
+from app.creation.skills.routes import build_semantic_trim_router
+app.include_router(build_semantic_trim_router(
+    repository_for=lambda: production_repo,
+    access_for=_exact_edit_access,
+    actor_for=lambda request, workspace_id, member_id: _request_permit_actor(request, workspace_id) if auth_context.enabled else CreationExecutionActor(workspace_id, member_id),
+    settings_for=lambda workspace_id: _workspace_settings_for(workspace_id),
+    exact_case_for=_exact_preview_use_case,
+    conversations_for=lambda: conversation_repo,
+    turn_settings_for=lambda goal: _task_turn_http_adapter()._goal_settings(goal),
+))
 
 
 def _task_turn_scope_use_case():
@@ -4517,8 +4703,14 @@ def _save_direct_metadata_edit(task_id, request, payload):
         return CreationTaskEditConfirmResponse.model_validate(result.value)
     except EditPreviewRejected as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except (ValueError, KeyError, OSError) as exc:
+    except PermissionError as exc:
+        if exc.errno is not None:
+            raise HTTPException(status_code=500, detail='保存修改时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail='保存修改时遇到存储异常，作品未改动。请检查磁盘空间和目录权限后重试。') from exc
 
 
 def _logical_montage_output_refs(plan: CreationTaskMontagePlan) -> list[str]:
@@ -6784,7 +6976,8 @@ def _task_business(*, generation_case=None):
         generation_case=generation_case, creator_memory=_creator_memory_facts,
         execution_status=_creation_execution_summary, media_binding=_media_result_binding(),
         read_script_sections=lambda task, script_id, **values:
-            production_repo.script_records.read_creation_task_script_sections(task.workspace_id, task.id, script_id, **values))
+            production_repo.script_records.read_creation_task_script_sections(task.workspace_id, task.id, script_id, **values),
+        semantic_trim_settings=lambda goal: _task_turn_http_adapter()._goal_settings(goal))
 
 
 def _submit_goal_observation(task,actor,values,origin,guard):
@@ -7108,10 +7301,11 @@ def _observe_assistant_job_result(turn_id, event):
     observed = _goal_service().observe_business_result(turn_id, event)
     # A submitted job can outlive the response. Only its own persisted result
     # can release that turn's wait, regardless of whether a follow-up is due.
-    if event.get("job_id") and event.get("status") in {"succeeded", "failed", "cancelled"}:
+    if (event.get("job_id") and event.get("status") in {"succeeded", "failed", "cancelled"}
+            or event.get("proposal_id") and event.get("status") in {"proposed", "confirmed", "rejected"}):
         run = production_repo.agent_run_records.find_agent_run_by_idempotency_key(f"assistant-turn:{turn_id}")
-        if (run and run.state == "waiting_resource" and run.creation_task_id == event.get("task_id")
-                and run.current_job_id == event["job_id"]):
+        if (run and run.state in {"running", "needs_confirmation"} and run.creation_task_id == event.get("task_id")
+                and (run.current_job_id == event.get("job_id") or event.get("proposal_id"))):
             _finalize_agent_run_for_turn(turn_id)
     return observed
 

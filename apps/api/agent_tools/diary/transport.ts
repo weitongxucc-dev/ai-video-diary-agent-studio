@@ -1,5 +1,6 @@
 import type {TaskVersion,ActionSource} from './contracts.ts';
 import {randomUUID} from 'node:crypto';
+import type {EventEmitter} from 'node:events';
 
 export type ScriptCandidateLocation = {
   candidate_section_index: number;
@@ -42,7 +43,7 @@ export function safeScriptCandidateLocation(value: any): ScriptCandidateLocation
 
 export type BusinessFailure = Record<string, string | number | boolean | null | ScriptReviewIssue[]> & {
   error: string; reason: string; repair_action: string;
-  stage: string; submission_effect: "not_submitted" | "rejected" | "unknown";
+  stage: string; submission_effect?: "not_submitted" | "rejected" | "unknown";
 };
 
 export function credentialSecrets(credentials: {authorization?: string; cookie?: string; localMemberToken?: string}): string[] {
@@ -278,6 +279,7 @@ function hostOperation(path: string, method: string, payload: any): {operation: 
       '/assistant/edit-capabilities': 'read_task_edit_capabilities',
       '/assistant/execution-capabilities': 'read_execution_capabilities',
       '/assistant/media-script-capabilities': 'read_media_script_capabilities',
+      '/skills/compact-speech-document': 'build_compact_speech_document',
       '/observations': 'read_task_observations',
       '/quality-check': 'read_task_quality_check',
     };
@@ -318,6 +320,7 @@ function hostOperation(path: string, method: string, payload: any): {operation: 
     return result('preview_edit_selection', {...args, proposal_id:decodeURIComponent(selection[1]), payload,
       draft_only:query.get('draft') === 'true'});
   if (search) return null;
+  if (suffix === '/skills/semantic-trim') return result('run_semantic_trim', {...args, payload});
   const discard = suffix.match(/^\/edits\/([^/]+)\/reject$/);
   if (discard) return result('discard_edit_proposal', {...args, proposal_id:decodeURIComponent(discard[1]), payload});
   if (suffix === '/timeline/undo' || suffix === '/timeline/redo') return result('restore_timeline',
@@ -397,6 +400,14 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
       if (reportFailure && error.businessFailure) onFailure?.(error.businessFailure);
       throw error;
     };
+    const serverError = (status: number): never => {
+      const reason = "这一步因服务异常中止。";
+      const repair_action = "请先查看作品中已保存的内容，再决定是否继续。";
+      const failure: BusinessFailure = {...locators, error: "server_error", stage: "business_request",
+        reason, repair_action, status_code: status};
+      (process as EventEmitter).emit("yaohe:business-server-error");
+      return reject(new BusinessRequestError(reason + repair_action, status, repair_action, undefined, failure));
+    };
     const notSubmitted = (error: string, reason: string, stage: string) => reject(new RequestNotSubmitted(reason,
       {...locators, error, reason, repair_action: "重新读取当前对象和原请求，处理阻断后再提交。", stage, submission_effect: "not_submitted"}));
     const taskRoot = `/api/creation-tasks/${encodeURIComponent(taskId || '')}`;
@@ -431,6 +442,10 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
         const current = await request(`/api/creation-tasks/${encodeURIComponent(taskId)}`, undefined, false);
         verifyTaskVersion(current);
       } catch (error) {
+        if (error instanceof BusinessRequestError && error.businessFailure?.error === "server_error") {
+          return reject(new BusinessRequestError(error.message, error.httpStatus, error.repairAction, undefined,
+            {...error.businessFailure, ...locators, stage:"task_version_preflight", submission_effect:"not_submitted"}));
+        }
         const original = error instanceof BusinessRequestError || error instanceof BusinessResultUnknown || error instanceof RequestNotSubmitted
           ? error.businessFailure : undefined;
         if (original) {
@@ -465,6 +480,7 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
         if (receipt.ok !== false || !receipt.failure || !Number.isInteger(receipt.failure.status_code))
           return unknown('business_host_response_unreadable', 'response_decode');
         status = receipt.failure.status_code;
+        if (status >= 500 && status < 600) return serverError(status);
         detail = receipt.failure;
       } else {
         const headers = new Headers(init?.headers);
@@ -478,6 +494,7 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
         let response: Response;
         try { response = await fetchRequest(`${apiBase}${path}`, {...init, headers, signal}); }
         catch { return unknown('business_connection_lost', 'connection'); }
+        if (response.status >= 500 && response.status < 600) return serverError(response.status);
         let body: any;
         try { body = await response.json(); }
         catch { return unknown('business_response_unreadable', 'response_decode'); }
@@ -488,8 +505,8 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
       {
         const scriptFailure = scriptDraftFailure(detail, secrets);
         const safe = safeBusinessFailure(detail, secrets);
-        const effect = safe.submission_effect ?? (status < 500 || scriptFailure ? "rejected" : "unknown");
-        const failure: BusinessFailure = {...locators, ...safe, error: safe.error || safe.code || `http_${status}`,
+        const effect = safe.submission_effect ?? "rejected";
+        const failure: BusinessFailure = {...locators, ...safe, error: safe.error || (typeof safe.code === "string" ? safe.code : `http_${status}`),
           stage: safe.stage || "business_request", submission_effect: effect,
           ...(scriptFailure ? {failure_category: scriptFailure.error === "script_review_invalid" ? "protocol_invalid" : "content_rejected"} : {}),
           reason: safe.reason || (scriptFailure?.error === "script_review_invalid" ? "核查报告无效，尚不能判定正文是否通过；本次送审稿未保存。"

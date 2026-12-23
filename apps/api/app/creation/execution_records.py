@@ -76,15 +76,20 @@ class ExecutionRecordStore:
         self._decode_reference_list = decode_reference_list
         self._decode_payload_object = decode_payload_object
 
-    def claim_edit_request(self, task, member_id, request_id, phase, inputs, *, write_guard=None):
+    @staticmethod
+    def edit_request_event_id(workspace_id: str, member_id: str, request_id, phase: str) -> str:
         identity = hashlib.sha256(json.dumps(
-            [task.workspace_id, member_id, str(request_id), phase], sort_keys=True,
+            [workspace_id, member_id, str(request_id), phase], sort_keys=True,
             ensure_ascii=False, separators=(",", ":"), default=str).encode()).hexdigest()
-        event_id = f"event_edit_request_{identity}"
+        return f"event_edit_request_{identity}"
+
+    def claim_edit_request(self, task, member_id, request_id, phase, inputs, *, write_guard=None, connection=None):
+        event_id = self.edit_request_event_id(task.workspace_id, member_id, request_id, phase)
         digest = hashlib.sha256(json.dumps([task.id, inputs], sort_keys=True,
             ensure_ascii=False, separators=(",", ":"), default=str).encode()).hexdigest()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with (self._connect() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
             if write_guard is not None:
                 write_guard(conn)
             row = conn.execute("SELECT payload_json FROM task_events WHERE id=?", (event_id,)).fetchone()
@@ -99,14 +104,14 @@ class ExecutionRecordStore:
                          "input_digest": digest, "inputs": inputs}, created_at=utc_now()), connection=conn)
         return event_id, True
 
-    def save_edit_request_result(self, task, event_id, *, status_code, response):
+    def save_edit_request_result(self, task, event_id, *, status_code, response, connection=None):
         return self.append_task_event(_TaskEvent(id=event_id + "_result", workspace_id=task.workspace_id,
             task_id=task.id, job_id=None, event_type="edit_request_result",
-            payload={"status_code": status_code, "response": response}, created_at=utc_now()))
+            payload={"status_code": status_code, "response": response}, created_at=utc_now()), connection=connection)
 
-    def read_edit_request_result(self, task, event_id):
+    def read_edit_request_result(self, task, event_id, *, connection=None):
         try:
-            event = self.get_task_event(task.workspace_id, event_id + "_result")
+            event = self.get_task_event(task.workspace_id, event_id + "_result", connection=connection)
         except KeyError:
             return None
         return event.payload
@@ -229,7 +234,8 @@ class ExecutionRecordStore:
                     if persisted != event:
                         raise ValueError("任务事件 ID 已存在，且领域字段不一致") from exc
                     return persisted
-                raise ValueError("任务事件 ID 已存在") from exc
+                # A rejected INSERT without a matching row is a storage failure.
+                raise
         return event if connection is not None else self.get_task_event(event.workspace_id, event.id)
 
     def get_task_event(self, workspace_id: str, event_id: str, *,

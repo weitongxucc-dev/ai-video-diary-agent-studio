@@ -14,7 +14,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
-from app.assistant.inputs import AssistantInputConflict
+from app.assistant.inputs import (
+    AssistantInputConflict, AssistantInputTurnEnded, answer_progress, is_progress_question, routed_input_locations,
+)
 from app.assistant.turn_attachments import PDF_KIND, VIDEO_KIND, attachment_items, reference_items, without_attachments
 from app.assistant.turn_pdf import MAX_PDF_BASE64, TurnPdfError, TurnPdfStore, TurnPdfUpload
 from app.assistant.turn_video import (
@@ -38,6 +40,7 @@ from app.schemas import (
     AssistantConversationUpdateRequest,
     CreationPlanPreviewRequest,
     CreationPlanPreviewResponse,
+    CreationTaskAssistantTurnRequest,
 )
 from app.assistant.trace import project_turn_trace, project_usage_ledger, safe_runtime_trace_events
 from app.assistant.projection import public_history_turn
@@ -62,6 +65,7 @@ class ConversationHTTPAdapter:
                  preflight,
                  render_plan,
                  turn_video_probe=None, video_runtime_for=None,
+                 read_task_progress=None, dispatch_follow_up=None,
                  ):
         self._conversations_for = conversations_for
         self._workspace_for = workspace_for
@@ -80,11 +84,17 @@ class ConversationHTTPAdapter:
         self._render_plan = render_plan
         self._turn_video_probe = turn_video_probe
         self._video_runtime_for = video_runtime_for
+        self._read_task_progress = read_task_progress
+        self._dispatch_follow_up = dispatch_follow_up
 
     def history(self, row: dict, request: Request) -> dict:
         turns = self._conversations_for().list_turns(row['id'])
+        routed_inputs = routed_input_locations(self._conversations_for(), row['id'], row['workspace_id'], row['member_id'])
         for index, turn in enumerate(turns):
             result = turn.get('result')
+            if locator := routed_inputs.get(turn['id']):
+                result = {**(result or {}), 'conversation_input': locator}
+                turn = turns[index] = {**turn, 'result': result}
             if turn_billing_failure(turn):
                 result = {**result, 'message': str(_fail(FAILURE_BILLING_REQUIRED))}
                 turn = turns[index] = {**turn, 'result': result}
@@ -430,30 +440,81 @@ class ConversationHTTPAdapter:
         workspace_id, member_id, conversation = self._owned_conversation(request, conversation_id)
         if self._clean_text(payload.message, workspace_id) != payload.message:
             raise HTTPException(status_code=422, detail='请勿在对话中粘贴密钥或口令。')
-        context = self._conversations_for().consumed_turn_request_context(str(payload.target_turn_id), conversation_id, workspace_id, member_id)
+        conversations = self._conversations_for()
+        target_id, input_id = str(payload.target_turn_id), str(payload.client_request_id)
+        context = conversations.consumed_turn_request_context(target_id, conversation_id, workspace_id, member_id)
         if not context:
             raise HTTPException(status_code=404, detail='目标轮次不存在或当前不可访问。')
-        previous = next((item for item in self._conversations_for().list_inputs(conversation_id, workspace_id, member_id) if item['input_id'] == str(payload.client_request_id)), None)
+        binding = dict(input_id=input_id, target_turn_id=target_id, message=payload.message, mode=payload.mode,
+                       expected_draft_version=payload.expected_draft_version,
+                       expected_reference_version=payload.expected_reference_version)
+        previous = next((item for item in conversations.list_inputs(conversation_id, workspace_id, member_id)
+                         if item['input_id'] == input_id), None)
         if previous is not None:
-            context = previous['request_context']
-        else:
-            if conversation['reference_version'] != payload.expected_reference_version:
-                raise HTTPException(status_code=409, detail='选中引用已变化，请重新读取后发送。')
-            if attachment_items(conversation['selected_reference']) or (
-                self._conversations_for().turn_attachment_sources(conversation_id, workspace_id, member_id)
-                .get(str(payload.target_turn_id))
-            ):
-                raise HTTPException(409, '含本地附件的首轮结束后，请另发一轮补充要求。草稿已保留。')
-            reference = self._validate_reference(request, conversation['selected_reference'])
-            context = self._input_context(request, context, reference)
-            context['expected_reference_version'] = payload.expected_reference_version
+            if any(previous[key] != value for key, value in binding.items()):
+                raise HTTPException(409, '这条消息的发送记录已用于其他内容。草稿已保留。')
+            return {'input': previous, 'draft_version': payload.expected_draft_version + 1}
+        if conversation['reference_version'] != payload.expected_reference_version:
+            raise HTTPException(status_code=409, detail='选中引用已变化，请重新读取后发送。')
+        task_id = conversation['scope_id'] if conversation['scope_kind'] == 'task' else None
+        if task_id and context.get('task_id') == task_id and is_progress_question(payload.message):
+            self._validate_scope(request, 'task', task_id)
+            try:
+                answer_progress(conversations, self._read_task_progress, request, conversation=conversation,
+                    task_id=task_id, request_id=input_id, message=payload.message, stage=context.get('stage', 'montage'),
+                    draft_version=payload.expected_draft_version, reference_version=payload.expected_reference_version,
+                    reference=conversation['selected_reference'], input_binding=binding)
+            except AssistantInputConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(404, '暂时无法打开这段对话。草稿已保留。') from exc
+            return self._input_response(conversations, conversation, input_id, payload.expected_draft_version)
+        if attachment_items(conversation['selected_reference']) or conversations.turn_attachment_sources(
+            conversation_id, workspace_id, member_id
+        ).get(target_id):
+            raise HTTPException(409, '请将补充要求和需要的资料一起发送。草稿已保留。')
+        if context.get('kind') == 'task_progress' and task_id:
+            context = {**context, 'kind': 'task'}
+        reference = self._validate_reference(request, conversation['selected_reference'])
+        context = self._input_context(request, context, reference)
+        context['expected_reference_version'] = payload.expected_reference_version
         try:
-            item, _created = self._conversations_for().enqueue_input(conversation_id, workspace_id, member_id, target_turn_id=str(payload.target_turn_id), client_request_id=str(payload.client_request_id), message=payload.message, mode=payload.mode, expected_draft_version=payload.expected_draft_version, expected_reference_version=payload.expected_reference_version, request_context=context)
+            item, _created = conversations.enqueue_input(conversation_id, workspace_id, member_id,
+                target_turn_id=target_id, client_request_id=input_id, message=payload.message, mode=payload.mode,
+                expected_draft_version=payload.expected_draft_version,
+                expected_reference_version=payload.expected_reference_version, request_context=context)
+        except AssistantInputTurnEnded as exc:
+            if self._dispatch_follow_up is None or not task_id or context.get('task_id') != task_id:
+                raise HTTPException(409, str(exc)) from exc
+            if len(payload.message) > 1000:
+                raise HTTPException(422, '请把补充要求缩短到 1000 字以内。草稿已保留。') from exc
+            follow_up = CreationTaskAssistantTurnRequest(
+                conversation_id=conversation_id, client_request_id=payload.client_request_id,
+                message=payload.message, expected_draft_version=payload.expected_draft_version,
+                expected_reference_version=payload.expected_reference_version,
+                context_stage=context['stage'], selected_object_refs=context['selected_object_refs'],
+                expected_timeline_version_id=context['expected_timeline_version_id'],
+                expected_timeline_sequence=context['expected_timeline_sequence'],
+                selected_profile_reference=context.get('profile_reference'),
+                selected_knowledge_reference=context.get('knowledge_reference'),
+                llm_connection=context.get('llm_connection'), local_only=context.get('local_only', False),
+                protect_manual_timeline_draft=context.get('protect_manual_timeline_draft', False),
+            )
+            self._dispatch_follow_up(task_id, request, follow_up, binding)
+            return self._input_response(conversations, conversation, input_id, payload.expected_draft_version)
         except AssistantInputConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='目标会话或轮次不存在。') from exc
         return {'input': item, 'draft_version': payload.expected_draft_version + 1}
+
+    @staticmethod
+    def _input_response(conversations, conversation, input_id, expected_draft_version):
+        items = conversations.list_inputs(conversation['id'], conversation['workspace_id'], conversation['member_id'])
+        item = next((item for item in items if item['input_id'] == input_id), None)
+        if item is None:
+            raise RuntimeError('Persisted assistant input receipt unavailable')
+        return {'input': item, 'draft_version': expected_draft_version + 1}
 
     def withdraw_input(self, conversation_id: str, input_id: str, request: Request):
         workspace_id, member_id, _row = self._owned_conversation(request, conversation_id)

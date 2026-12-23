@@ -220,7 +220,7 @@ def _rerender_edited_timeline(case, metadata, render, store, original_version, m
         assert case.scheduler._get(grant.request_id).state == 'done', case.repo.job_records.get_job_run('local', case.job.id).failure_reason
     completed = case.repo.job_records.get_job_run('local', case.job.id)
     assert completed.status == 'succeeded' and len(case.execution.jobs('local', case.task_id)) == 1
-    assert families == ['picture-fragment', 'picture-fragment', 'subtitle-sidecar', 'packet-copy', 'final-mux']
+    assert families == ['picture-fragment', 'picture-fragment', 'packet-copy', 'final-mux']
     assert case.generated == original_tts
     assert hashlib.sha256(store.resolve_file(original_ref).read_bytes()).hexdigest() == original_sha
     current = case.repo.task_records.get_creation_task('local', case.task_id)
@@ -452,7 +452,7 @@ def test_progressive_output_reuses_only_proven_inputs(tmp_path, monkeypatch, sin
     new = after.snapshot['audio_delivery']
     assert new['job_id'] == prior['job_id'] == job.id and after.parent_version_id == head.id
     new_requests = [r for k, r in requests().items() if k not in prior_requests]
-    expected = ['subtitle-sidecar','final-mux'] if single else ['picture-fragment','subtitle-sidecar','packet-copy','final-mux']
+    expected = ['picture-fragment','final-mux'] if single else ['picture-fragment','packet-copy','final-mux']
     assert [row['unit_key'].split(':')[1] for row in new_requests] == expected
     assert all(row['state'] == 'done' for row in new_requests)
     manifests = [case.repo.execution_records.get_task_event('local', data['manifest_event_id']).payload for data in (prior,new)]
@@ -461,10 +461,14 @@ def test_progressive_output_reuses_only_proven_inputs(tmp_path, monkeypatch, sin
     assert borrowed['origin_version_id'] == before.id
     assert borrowed['parent']['parent']['binding']['producer_request_id'] in prior_requests
     picture = case.repo.execution_records.get_task_event('local', new['picture_fragment_manifest_event_id']).payload
-    assert picture['units'][-1]['reuse']['origin_version_id'] == before.id
-    assert picture['units'][-1]['reuse']['producer_request_id'] in prior_requests
-    if not single:
-        assert 'reuse' not in picture['units'][0]
+    subtitle_unit = picture["sidecar"]["embedded_unit_id"]
+    if single:
+        assert picture["units"][0]["id"] == subtitle_unit
+        assert "reuse" not in picture["units"][0]
+    else:
+        assert "reuse" not in picture["units"][0]
+        assert picture["units"][-1]["reuse"]["origin_version_id"] == before.id
+        assert picture["units"][-1]["reuse"]["producer_request_id"] in prior_requests
     def ff(path, *args):
         return subprocess.check_output(['ffmpeg','-nostdin','-v','error','-i',str(path),*args,'pipe:1'], timeout=30)
     paths = [store.resolve_file(v.snapshot['output_refs'][0]) for v in (before,after)]
@@ -478,9 +482,11 @@ def test_progressive_output_reuses_only_proven_inputs(tmp_path, monkeypatch, sin
     assert ff(paths[0], '-map','0:a:0','-f','s16le') == ff(paths[1], '-map','0:a:0','-f','s16le')
     before_srt, after_srt = [store.resolve_file(v.snapshot['output_refs'][1]).read_text() for v in (before,after)]
     assert before_srt.replace('原开头字幕','新版开头字幕') == after_srt
-    sidecar = next(json.loads(row['resources_json']) for row in new_requests if ':subtitle-sidecar:' in row['unit_key'])
-    assert sidecar['source_bytes'] == len(after_srt.encode()) == sidecar['max_output_bytes']
-    assert set(sidecar['write_allocations'].values()) == {sidecar['max_output_bytes']}
+    producer = next(json.loads(row["resources_json"]) for row in new_requests
+        if row["unit_key"] == f"render:picture-fragment:v1:{subtitle_unit}")
+    assert producer["subtitle_sidecar_bytes"] == len(after_srt.encode())
+    assert producer["picture_video_output_bytes"] + producer["subtitle_sidecar_bytes"] == producer["max_output_bytes"]
+    assert producer["subtitle_sidecar_sha256"] == hashlib.sha256(after_srt.encode()).hexdigest()
     assert render.valid('local', case.task_id) and render.valid('local', case.task_id, timeline_version=before)
     if single:
         # A later consumer may read the latest adopted manifest, but follows
@@ -488,11 +494,11 @@ def test_progressive_output_reuses_only_proven_inputs(tmp_path, monkeypatch, sin
         with case.repo.execution_inputs.creation_execution_read() as conn:
             original_version_id, latest = leaf._previous(job, connection=conn)
             assert original_version_id == after.id
-            assert latest['units'][0]['reuse'] == picture['units'][0]['reuse']
+            assert latest['units'][0]['id'] == picture['units'][0]['id']
             assert delivery._previous_aac(job, manifests[1], connection=conn) == borrowed
     print(json.dumps({'job':job.id,'versions':[before.id, after.id],'new_requests':[
         {'id':r['id'], 'unit_key':r['unit_key']} for r in new_requests],
-        'leaf':picture['units'][-1]['reuse'], 'aac':borrowed['parent']['parent']['binding'],
+        'leaf':picture['units'][-1].get('reuse'), 'aac':borrowed['parent']['parent']['binding'],
         'outputs':[{'path':str(p), 'sha256':hashlib.sha256(Path(p).read_bytes()).hexdigest()} for p in paths]},
         ensure_ascii=False))
     case.scheduler.close()

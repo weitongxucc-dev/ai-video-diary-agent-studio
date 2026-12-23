@@ -77,6 +77,44 @@ function outputLimit(init) {
   return limits.length && limits.every(value => positiveInteger(value) !== null) ? Math.max(...limits) : null;
 }
 
+function promptSections(body) {
+  if (typeof body !== "string") return null;
+  let payload;
+  try { payload = JSON.parse(body); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+  const messages = payload?.messages ?? payload?.input ?? payload?.contents;
+  if (!Array.isArray(messages)) return null;
+  const size = value => Buffer.byteLength(JSON.stringify(value), "utf8");
+  const sections = {system:0, tools:0, history:0, tool_results:0, current_input:0};
+  for (const system of [payload.system, payload.instructions, payload.systemInstruction]) {
+    if (system != null) sections.system += size(system);
+  }
+  if (payload.tools != null) sections.tools = size(payload.tools);
+  const toolResult = message => ["tool", "function"].includes(message?.role)
+    || ["tool_result", "function_call_output"].includes(message?.type) || message?.functionResponse != null;
+  const current = messages.findLastIndex(message => message?.role === "user" && !toolResult(message)
+    && !(Array.isArray(message.content ?? message.parts) && (message.content ?? message.parts).every(toolResult)));
+  for (const [index, message] of messages.entries()) {
+    if (["system", "developer"].includes(message?.role)) sections.system += size(message);
+    else if (toolResult(message)) sections.tool_results += size(message);
+    else {
+      const section = index === current ? "current_input" : "history";
+      sections[section] += size(message);
+      const blocks = message?.content ?? message?.parts;
+      for (const block of Array.isArray(blocks) ? blocks : []) {
+        if (!toolResult(block)) continue;
+        const bytes = size(block);
+        sections[section] -= bytes;
+        sections.tool_results += bytes;
+      }
+    }
+  }
+  return sections;
+}
+
 // Instrument only this invocation's ModelRuntime. Each logical stream owns its
 // transport retries and final receipt, including parallel SDK summary calls.
 export function modelAttempts(invocationId, provider, publish = () => {}, connectionOrigin, reserve) {
@@ -119,7 +157,7 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
           anthropicStopped = false;
           current = {...identity, started_at_ms: now, status: "unknown",
             response_model: null, latency_ms: null, first_text_ms: null, provider_usage: null,
-            estimated_usd: null, http_status: null};
+            estimated_usd: null, http_status: null, prompt_sections_bytes: promptSections(init?.body)};
           rows.push(current);
           publish(current);
           const attempt = current;
@@ -128,6 +166,7 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
             // inside one transport call without another reservation.
             const response = await transport(request, reserve ? {...init, redirect: "error"} : init);
             attempt.http_status = response.status;
+            attempt.provider_request_id = response.headers.get("x-request-id") ?? response.headers.get("request-id");
             if (!response.ok) {
               retryAllowed = response.status === 429 || response.headers.get("x-should-retry") === "true";
               attempt.status = "failed";

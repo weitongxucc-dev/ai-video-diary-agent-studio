@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,10 +62,8 @@ def test_runtime_bridge_replays_tool_facts_and_usage_without_duplicates(tmp_path
     run = reopened.get_agent_run("workspace-a", finished.id)
     attempts = reopened.list_run_attempts("workspace-a", run.id)
     steps = reopened.list_agent_steps("workspace-a", attempts[0].id)
-    receipt_id = "agent_receipt_" + hashlib.sha256(
-        f"{attempts[0].id}:1:读取素材".encode()
-    ).hexdigest()[:28]
-    receipt = reopened.get_tool_receipt("workspace-a", receipt_id)
+    receipt, = [reopened.get_tool_receipt("workspace-a", step.tool_receipt_id)
+                for step in steps if step.tool_receipt_id]
     events = reopened.list_events("workspace-a", run.id)
 
     assert run.state == "succeeded"
@@ -91,7 +88,6 @@ def test_runtime_bridge_replays_tool_facts_and_usage_without_duplicates(tmp_path
         "tool.started",
         "tool.progress",
         "tool.completed",
-        "model.completed",
         "output.observed",
         "run.succeeded",
     ]
@@ -148,9 +144,7 @@ def test_run_with_agent_run_links_runtime_receipt_and_replays_same_run(tmp_path:
         "planning.started",
         "planning.completed",
         "run.started",
-        "model.requested",
         "output.observed",
-        "model.completed",
         "output.observed",
     ]
 
@@ -209,9 +203,9 @@ def test_planning_passes_keep_every_model_receipt_on_the_same_attempt(
     usage = {"input": 4, "output": 2, "cacheRead": 6, "totalTokens": 12}
     initial = [{"id": f"a298e097-1d38-462d-9b24-27d532446ff0:{index}", "provider": "deepseek",
                 "model": "deepseek-flash", "status": "succeeded", "usage_status": "known",
-                "provider_usage": usage} for index in range(1, 4)]
+                "provider_usage": usage, "started_at_ms": 1000 * index, "latency_ms": 20} for index in range(1, 4)]
     rejected = {"id": "bb5f4ac7-c4fd-4d81-9294-8d9ea33a7252:1", "provider": "deepseek",
-                "model": "deepseek-flash", "status": "failed", "usage_status": "unknown", "http_status": 402}
+                "model": "deepseek-flash", "status": "failed", "usage_status": "unknown", "http_status": 402, "started_at_ms": 5000}
 
     def run_pass(receipt, *, fail=False):
         def runner(*, on_event, **_kwargs):
@@ -229,7 +223,7 @@ def test_planning_passes_keep_every_model_receipt_on_the_same_attempt(
     projection = AgentRunProjection(store)
     first = projection.trajectory("workspace-a", run_id, viewer_user_id="member-a")
     assert first.diagnostics.model_request_count == 3
-    assert sum(event.event_type == "model.requested" for event in store.list_events("workspace-a", run_id)) == 1
+    assert sum(event.event_type == "model.requested" for event in store.list_events("workspace-a", run_id)) == 3
 
     receipt = {"model_attempts": [rejected], "usage_status": "unknown", "provider_usage": None}
     if second_pass_fails:
@@ -351,7 +345,7 @@ def test_automation_occurrence_uses_the_same_agent_run_facts(tmp_path: Path) -> 
     assert runs[0].source == "scheduled_task"
     assert runs[0].automation_id == "automation_1"
     assert runs[0].automation_run_id == "automation_run_1"
-    assert runs[0].state == "waiting_user"
+    assert runs[0].state == "needs_confirmation"
 
     runtime._sync_agent_run({**run, "state": "completed", "reason": "已完成"})
     finished = store.get_agent_run("workspace-a", runs[0].id)
@@ -414,8 +408,8 @@ def test_unknown_recovery_creates_a_new_attempt_on_the_same_run(tmp_path: Path) 
         message="生成视频",
         kind="creation",
     )
-    first.ensure_started()
-    first.finish("unknown", unknown_result={"reason": "executor_restarted"})
+    run, attempt = first.ensure_started()
+    repository.agent_run_records.transition_run_attempt(run.workspace_id, attempt.id, "unknown")
 
     recovered = AgentRunRuntimeBridge(
         repository.agent_run_records,
@@ -476,6 +470,34 @@ def test_continuation_run_can_link_to_parent_run_without_changing_runner_contrac
     assert child.trace_group_id != parent.trace_group_id
     assert observed[0]["type"] == "agent_run_attached"
     assert observed[1:] == [{"type": "text_end"}]
+
+
+def test_confirmation_resumes_same_task_run_and_a_new_input_gets_its_own(tmp_path, monkeypatch):
+    from app import main
+
+    repository = _repository(tmp_path)
+    monkeypatch.setattr(main, "production_repo", repository)
+    scope = {"workspace_id":"workspace-a", "conversation_id":"conversation-a", "task_id":"task-a",
+             "caller_user_id":"member-a"}
+    original = AgentRunRuntimeBridge(repository.agent_run_records, workspace_id="workspace-a",
+        turn_id="turn-original", message="剪去片头", kind="edit", conversation_id="conversation-a",
+        creation_task_id="task-a", caller_user_id="member-a").wait_for_user(reason="confirmation_required")
+
+    def runner(*, on_event, **_values):
+        on_event({"type":"text_end"})
+        return "已处理", {"kind":"runtime_receipt"}
+
+    _, continued = main._agent_run_task_turn(runner=runner, **scope, turn_id="turn-confirmed", message="采用剪辑",
+        continuation_context={"original_turn_id":"turn-original", "business_event":{"phase":"apply", "status":"confirmed"}})
+    store = repository.agent_run_records
+    assert continued["agent_run_id"] == original.id
+    assert store.get_agent_run("workspace-a", original.id).state == "running"
+    assert len(store.list_agent_runs("workspace-a")) == 1
+
+    _, started = main._agent_run_task_turn(runner=runner, **scope, turn_id="turn-new", message="制作另一版",
+        continuation_context={"original_turn_id":"turn-original", "business_event":{"phase":"input"}})
+    assert started["agent_run_id"] != original.id
+    assert len(store.list_agent_runs("workspace-a")) == 2
 
 
 def test_terminal_turn_finalization_is_idempotent_and_request_receipt_reads_completed_status(tmp_path: Path) -> None:
@@ -552,6 +574,9 @@ def test_finalizer_observation_records_turn_run_and_result_without_changing_stat
         creation_request_id=None,
         created_by="member-a",
         goal_summary="只回复 OK",
+        idempotency_key="assistant-turn:turn-1",
+        current_timeline_version_id=None,
+        current_job_id=None,
     )
 
     class Store:
@@ -560,9 +585,12 @@ def test_finalizer_observation_records_turn_run_and_result_without_changing_stat
             return run
 
     class Conversations:
+        def get_task_goal(self, _turn_id):
+            return None
+
         def get_turn(self, turn_id):
             assert turn_id == "turn-1"
-            return {"id": turn_id, "status": "completed", "user_message": "只回复 OK", "result": {}}
+            return {"id": turn_id, "conversation_id": "conversation-a", "status": "completed", "user_message": "只回复 OK", "result": {}}
 
     class Bridge:
         def __init__(self, *_args, **_kwargs):
@@ -635,7 +663,7 @@ def test_background_goal_finalizes_its_claim_after_the_turn_has_been_saved():
 def test_projected_job_rechecks_only_its_waiting_run_even_without_another_model_turn(monkeypatch):
     import app.main as main
 
-    run = SimpleNamespace(state="waiting_resource", creation_task_id="task", current_job_id="job")
+    run = SimpleNamespace(state="running", creation_task_id="task", current_job_id="job")
     records = SimpleNamespace(find_agent_run_by_idempotency_key=lambda key: (
         run if key == "assistant-turn:original" else None))
     monkeypatch.setattr(main, "production_repo", SimpleNamespace(agent_run_records=records))

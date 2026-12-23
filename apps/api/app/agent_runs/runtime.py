@@ -7,7 +7,7 @@ envelope described by ``docs/domain-model.md``.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import re
 from typing import Callable
@@ -26,6 +26,7 @@ from app.agent_runs.telemetry import (
     record_usage as record_telemetry_usage,
 )
 from app.assistant.model_usage import public_attempts
+from app.assistant.projection import HOST_FAILURE_MESSAGES
 from app.assistant.trace import append_runtime_receipt, runtime_receipt_fields
 from app.models import utc_now
 
@@ -108,6 +109,7 @@ class AgentRunRuntimeBridge:
         creation_task_id: str | None = None,
         creation_request_id: str | None = None,
         caller_user_id: str | None = None,
+        initial_timeline_version_id: str | None = None,
         identity_key: str | None = None,
         parent_run_id: str | None = None,
         telemetry: AgentTelemetry | None = None,
@@ -124,6 +126,7 @@ class AgentRunRuntimeBridge:
         self.creation_task_id = creation_task_id
         self.creation_request_id = creation_request_id
         self.caller_user_id = caller_user_id
+        self.initial_timeline_version_id = initial_timeline_version_id
         self.identity_key = identity_key or f"assistant-turn:{turn_id}"
         self.parent_run_id = parent_run_id
         self.telemetry = telemetry or get_default_telemetry()
@@ -136,7 +139,6 @@ class AgentRunRuntimeBridge:
         self._telemetry_models: dict[str, TelemetrySpanHandle] = {}
         self._telemetry_model_meta: dict[str, dict[str, object]] = {}
         self._telemetry_model_sequence = 0
-        self._model_completed_event_count = 0
         self._telemetry_jobs: dict[str, TelemetrySpanHandle] = {}
         self._telemetry_timelines: dict[str, TelemetrySpanHandle] = {}
         self._telemetry_wait_started_at: datetime | None = None
@@ -605,6 +607,7 @@ class AgentRunRuntimeBridge:
                     trace_group_id=self.trace_group_id,
                     created_by=self.caller_user_id or "assistant",
                     current_attempt_id=attempt_id,
+                    current_timeline_version_id=self.initial_timeline_version_id,
                     created_at=now,
                     updated_at=now,
                 )
@@ -625,10 +628,6 @@ class AgentRunRuntimeBridge:
                 self.store.create_run_attempt(attempt, connection=connection)
                 self._append_in_tx(connection, "run.created", "run.created", attempt=attempt,
                                    payload={"kind": run.kind, "source": run.source}, status="created")
-                run = self.store.transition_agent_run(
-                    self.workspace_id, run.id, "planning", stage="planning", now=now,
-                    connection=connection,
-                )
                 self._append_in_tx(connection, "planning.started", "planning.started", attempt=attempt,
                                    payload={"stage": "planning"}, status="started")
                 self._append_in_tx(connection, "planning.completed", "planning.completed", attempt=attempt,
@@ -680,18 +679,7 @@ class AgentRunRuntimeBridge:
                         connection=connection,
                     )
                     run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
-                if run.state in {"created", "planning", "interrupted", "unknown"}:
-                    now = utc_now()
-                    if run.state == "created":
-                        run = self.store.transition_agent_run(self.workspace_id, run.id, "planning", now=now, connection=connection)
-                    if run.state == "planning":
-                        run = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", progress=1, now=now, connection=connection)
-                    elif run.state in {"interrupted", "unknown"}:
-                        resumed = True
-                        run = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", now=now, connection=connection)
-                    if attempt.status != "running":
-                        attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=now, connection=connection)
-                elif attempt.status == "created":
+                if attempt.status == "created":
                     attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", connection=connection)
             if resumed:
                 attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
@@ -779,7 +767,7 @@ class AgentRunRuntimeBridge:
         _, attempt = self.ensure_started()
         tool_id = _safe_text(event.get("tool_id"), limit=80) or "unknown"
         label = _safe_text(event.get("label"), limit=120) or "助手操作"
-        identity = f"{attempt.id}:{tool_id}:{label}"
+        identity = f"{attempt.id}:{self.turn_id}:{tool_id}:{label}"
         step_id = f"agent_step_{_digest(identity)}"
         receipt_id = f"agent_receipt_{_digest(identity)}"
         try:
@@ -818,7 +806,7 @@ class AgentRunRuntimeBridge:
                 request_digest=_digest(identity),
                 status="started",
                 permission_scope={"scope": "workspace"},
-                idempotency_key=f"{self.run_key}:tool:{tool_id}:{label}",
+                idempotency_key=f"{self.turn_id}:tool:{tool_id}:{label}",
                 started_at=_event_time(event),
                 created_at=utc_now(),
             )
@@ -863,7 +851,7 @@ class AgentRunRuntimeBridge:
                 current_run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
                 current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
                 if current_run.state == "running":
-                    current_run = self.store.transition_agent_run(self.workspace_id, run.id, "waiting_user", stage="waiting", waiting_reason="confirmation_required", now=occurred_at, connection=connection)
+                    current_run = self.store.transition_agent_run(self.workspace_id, run.id, "needs_confirmation", stage="waiting", waiting_reason="confirmation_required", now=occurred_at, connection=connection)
                 if current_attempt.status == "running":
                     self.store.transition_run_attempt(self.workspace_id, attempt.id, "waiting", current_step_id=step.id, now=occurred_at, connection=connection)
                 if step.status not in _TERMINAL_STEP_STATES and step.status != "waiting":
@@ -880,14 +868,6 @@ class AgentRunRuntimeBridge:
             if kind == "tool_end":
                 step, receipt = self._tool_objects(connection, event)
                 self._telemetry_tool_start(event, step=step, receipt=receipt, occurred_at=receipt.started_at or occurred_at)
-                current_run = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
-                current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
-                if current_run.state == "waiting_user":
-                    current_run = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", now=occurred_at, connection=connection)
-                    if current_attempt.status == "waiting":
-                        current_attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=occurred_at, connection=connection)
-                    self._append_in_tx(connection, "run.resumed", f"run.resumed:{step.id}", attempt=current_attempt, step=step, payload={"reason": "decision_received"}, status="started", occurred_at=occurred_at)
-                    self._telemetry_wait_end(occurred_at)
                 ok = event.get("ok") is True
                 receipt_status = "succeeded" if ok else "failed" if event.get("ok") is False else "unknown"
                 step_status = "succeeded" if ok else "failed" if event.get("ok") is False else "unknown"
@@ -907,72 +887,8 @@ class AgentRunRuntimeBridge:
                     occurred_at=occurred_at,
                 )
                 return
-            if kind in {"turn_start", "model_start", "agent_start"}:
-                model_meta = self._telemetry_model_start(event, occurred_at=occurred_at)
-                request_key = (
-                    str(model_meta.get("request_id"))
-                    if model_meta
-                    else _safe_text(event.get("at") or event.get("timestamp") or "runtime", limit=80)
-                )
-                payload = {"stage": "model"}
-                refs = None
-                if model_meta:
-                    payload.update(
-                        {
-                            "request_kind": model_meta["request_kind"],
-                            "sequence": model_meta["sequence"],
-                        }
-                    )
-                    refs = self._telemetry_model_refs(model_meta)
-                self._append_in_tx(
-                    connection,
-                    "model.requested",
-                    f"model.requested:{request_key}",
-                    attempt=attempt,
-                    payload=payload,
-                    refs=refs,
-                    status="requested",
-                    occurred_at=occurred_at,
-                )
-                return
-            if kind in {"turn_end", "model_end", "agent_end"}:
-                model_meta = self._telemetry_model_end(event, occurred_at=occurred_at)
-                request_key = (
-                    str(model_meta.get("request_id"))
-                    if model_meta
-                    else _safe_text(
-                        event.get("request_id")
-                        or event.get("model_request_id")
-                        or event.get("at")
-                        or event.get("timestamp")
-                        or "runtime",
-                        limit=80,
-                    )
-                )
-                payload = {"status": "completed"}
-                refs = None
-                if model_meta:
-                    payload.update(
-                        {
-                            "request_kind": model_meta["request_kind"],
-                            "sequence": model_meta["sequence"],
-                        }
-                    )
-                    refs = self._telemetry_model_refs(model_meta)
-                self._append_in_tx(
-                    connection,
-                    "model.completed",
-                    f"model.completed:{request_key}",
-                    attempt=attempt,
-                    payload=payload,
-                    refs=refs,
-                    status="completed",
-                    occurred_at=occurred_at,
-                )
-                self._model_completed_event_count += 1
-                return
             if kind == "text_end":
-                self._append_in_tx(connection, "output.observed", "output.observed:text_end", attempt=attempt, payload={"kind": "assistant_text"}, status="observed", occurred_at=occurred_at)
+                self._append_in_tx(connection, "output.observed", f"output.observed:text_end:{self.turn_id}", attempt=attempt, payload={"kind": "assistant_text"}, status="observed", occurred_at=occurred_at)
                 self._telemetry_event(
                     "agent.output.observed",
                     attributes={"verification.status": "observed"},
@@ -1004,6 +920,31 @@ class AgentRunRuntimeBridge:
                     occurred_at=occurred_at,
                 )
 
+    def _record_model_observations(self, connection, attempt, previous, incoming):
+        recorded = {row["id"]: row for row in public_attempts((previous or {}).get("model_attempts"), legacy_ids=True)}
+        for row in public_attempts((incoming or {}).get("model_attempts"), legacy_ids=True):
+            identity = row["id"]
+            start_ms = row["started_at_ms"]
+            if start_ms is None or start_ms > 253402300799000:
+                continue
+            start = datetime.fromtimestamp(start_ms / 1000, tz=utc_now().tzinfo)
+            previous_row = recorded.get(identity)
+            event = {**row, "request_id": identity, "request_kind": "retry" if row["retry_of"] else "unspecified"}
+            if previous_row is None:
+                meta = self._telemetry_model_start(event, occurred_at=start)
+                refs = self._telemetry_model_refs(meta) if meta else {"model_request_id": identity}
+                self._append_in_tx(connection, "model.requested", f"model.requested:{identity}",
+                    attempt=attempt, refs=refs, payload={"status": "requested"}, status="requested", occurred_at=start)
+            latency = row["latency_ms"]
+            if (row["status"] == "unknown" or latency is None or start_ms + latency > 253402300799000
+                    or previous_row is not None and previous_row["status"] != "unknown"):
+                continue
+            end = start + timedelta(milliseconds=latency)
+            self._telemetry_model_end({**event, "ok": row["status"] == "succeeded"}, occurred_at=end)
+            self._append_in_tx(connection, "model.completed", f"model.completed:{identity}", attempt=attempt,
+                refs={"model_request_id": identity}, payload={"status": row["status"]},
+                status=row["status"], occurred_at=end)
+
     def record_runtime_result(self, result: object) -> None:
         run, attempt = self.ensure_started()
         preview = result[1] if isinstance(result, tuple) and len(result) > 1 else None
@@ -1023,16 +964,8 @@ class AgentRunRuntimeBridge:
                     self.store.transition_run_attempt(self.workspace_id, attempt.id,
                         current.status if terminal else "running", usage=merged,
                         now=utc_now(), connection=connection)
-            if self._model_completed_event_count == 0:
-                self._append_in_tx(
-                    connection,
-                    "model.completed",
-                    "model.completed:runtime-result",
-                    attempt=attempt,
-                    payload={"status": "returned", "usage_recorded": bool(usage)},
-                    status="completed",
-                )
-            self._append_in_tx(connection, "output.observed", "output.observed:runtime-result", attempt=attempt, payload={"kind": "assistant_result"}, status="observed")
+            self._record_model_observations(connection, attempt, current.usage, usage)
+            self._append_in_tx(connection, "output.observed", f"output.observed:runtime-result:{self.turn_id}", attempt=attempt, payload={"kind": "assistant_result"}, status="observed")
         if usage_delta:
             record_telemetry_usage(
                 self.telemetry,
@@ -1070,12 +1003,14 @@ class AgentRunRuntimeBridge:
             if current.state in _TERMINAL_RUN_STATES:
                 self.run, self.attempt = current, current_attempt
                 return current
-            if current.state in {"waiting_user", "waiting_resource", "interrupted", "unknown"}:
+            if current.state == "needs_confirmation" or current.sub_reason:
                 current = self.store.transition_agent_run(
                     self.workspace_id,
                     run.id,
                     "running",
                     stage="running",
+                    waiting_reason=None,
+                    unknown_result=None,
                     now=utc_now(),
                     connection=connection,
                 )
@@ -1105,7 +1040,8 @@ class AgentRunRuntimeBridge:
             )
             return current
 
-    def wait_for_user(self, *, reason: str, decision_request_id: str | None = None) -> AgentRun:
+    def wait_for_user(self, *, reason: str, decision_request_id: str | None = None,
+                      proposal_id: str | None = None) -> AgentRun:
         run, attempt = self.ensure_started()
         with self.store.transaction() as connection:
             current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
@@ -1118,7 +1054,7 @@ class AgentRunRuntimeBridge:
                 current = self.store.transition_agent_run(
                     self.workspace_id,
                     run.id,
-                    "waiting_user",
+                    "needs_confirmation",
                     stage="waiting",
                     waiting_reason=reason,
                     now=utc_now(),
@@ -1140,13 +1076,15 @@ class AgentRunRuntimeBridge:
                     decision_request_id=decision_request_id,
                     connection=connection,
                 )
+            decision_refs = {key: value for key, value in (
+                ("decision_request_id", decision_request_id), ("edit_proposal_id", proposal_id)) if value}
             self._append_in_tx(
                 connection,
                 "run.waiting",
-                f"run.waiting:user:{decision_request_id or reason}",
+                f"run.waiting:user:{decision_request_id or proposal_id or reason}",
                 attempt=current_attempt,
                 payload={"reason": reason},
-                refs={"decision_request_id": decision_request_id} if decision_request_id else None,
+                refs=decision_refs,
                 status="waiting",
             )
             self.run, self.attempt = current, current_attempt
@@ -1154,7 +1092,7 @@ class AgentRunRuntimeBridge:
             self._telemetry_wait_start(current.updated_at)
             self._telemetry_event(
                 "agent.decision.waiting",
-                attributes={"agent.status": "waiting", "agent.stage": "waiting_user"},
+                attributes={"agent.status": "waiting", "agent.stage": "needs_confirmation"},
                 refs=self._telemetry_refs(extra={"decision_request_id": decision_request_id} if decision_request_id else None),
             )
             return current
@@ -1177,12 +1115,12 @@ class AgentRunRuntimeBridge:
             current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
             if current.state in _TERMINAL_RUN_STATES:
                 return current
-            if current.state == "running":
+            if current.state == "running" and current.sub_reason != reason:
                 current = self.store.transition_agent_run(
                     self.workspace_id,
                     run.id,
-                    "waiting_resource",
-                    stage="waiting_resource",
+                    "running",
+                    stage="running",
                     waiting_reason=reason,
                     now=utc_now(),
                     connection=connection,
@@ -1244,6 +1182,8 @@ class AgentRunRuntimeBridge:
             return
         with self.store.transaction() as connection:
             current = self.store.get_agent_run(self.workspace_id, run.id, connection=connection)
+            if current.state in _TERMINAL_RUN_STATES:
+                return
             if job_id:
                 step_id = f"agent_step_job_{_digest(f'{run.id}:{job_id}')}"
                 try:
@@ -1380,9 +1320,11 @@ class AgentRunRuntimeBridge:
             self.attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
             self._telemetry_ensure_started()
 
-    def finish(self, status: str, *, failure: dict[str, object] | None = None, unknown_result: dict[str, object] | None = None, usage: dict[str, object] | None = None, job_id: str | None = None, timeline_version_id: str | None = None) -> AgentRun:
+    def finish(self, status: str, *, failure: dict[str, object] | None = None, usage: dict[str, object] | None = None,
+               job_id: str | None = None, timeline_version_id: str | None = None,
+               output_refs: list[str] | None = None) -> AgentRun:
         run, attempt = self.ensure_started()
-        target = {"succeeded": "succeeded", "failed": "failed", "cancelled": "cancelled", "unknown": "unknown"}.get(status)
+        target = status if status in _TERMINAL_RUN_STATES else None
         if target is None:
             raise ValueError(f"未知 AgentRun 结束状态 {status}")
         with self.store.transaction() as connection:
@@ -1391,13 +1333,18 @@ class AgentRunRuntimeBridge:
                 self.run = current
                 return current
             current_attempt = self.store.get_run_attempt(self.workspace_id, attempt.id, connection=connection)
-            if current.state in {"waiting_user", "waiting_resource"} and target != "cancelled":
-                current = self.store.transition_agent_run(self.workspace_id, run.id, "running", stage="running", now=utc_now(), connection=connection)
+            if current.state == "needs_confirmation" and target == "succeeded":
+                if current.kind != "automation":
+                    return current
+                # The automation owner supplies its persisted completion, following its own approval path.
+                current = self.store.transition_agent_run(self.workspace_id, run.id, "running",
+                    stage="running", now=utc_now(), connection=connection)
             if current_attempt.status == "waiting" and target != "cancelled":
                 current_attempt = self.store.transition_run_attempt(self.workspace_id, attempt.id, "running", now=utc_now(), connection=connection)
             attempt_updates = {"failure": failure} if failure is not None else {}
             usage_delta = None
             if usage is not None:
+                self._record_model_observations(connection, current_attempt, current_attempt.usage, usage)
                 attempt_updates["usage"], usage_delta = _merge_runtime_usage(current_attempt.usage, usage)
             current_attempt = self.store.transition_run_attempt(
                 self.workspace_id,
@@ -1407,21 +1354,23 @@ class AgentRunRuntimeBridge:
                 now=utc_now(),
                 connection=connection,
             ) if current_attempt.status != target else current_attempt
-            current = self.store.transition_agent_run(self.workspace_id, run.id, target, stage=target, progress=100 if target == "succeeded" else current.progress, failure=failure, unknown_result=unknown_result, now=utc_now(), connection=connection)
-            if job_id or timeline_version_id:
+            current = self.store.transition_agent_run(self.workspace_id, run.id, target, stage=target, progress=100 if target == "succeeded" else current.progress, failure=failure, now=utc_now(), connection=connection)
+            if job_id or timeline_version_id or output_refs:
                 link_updates = {}
                 if job_id:
                     link_updates["current_job_id"] = job_id
                 if timeline_version_id:
                     link_updates["current_timeline_version_id"] = timeline_version_id
+                if output_refs:
+                    link_updates["output_refs"] = output_refs
                 current = self.store.update_agent_run_links(
                     self.workspace_id,
                     run.id,
                     **link_updates,
                     connection=connection,
                 )
-            event_type = {"succeeded": "run.succeeded", "failed": "run.failed", "cancelled": "run.cancelled", "unknown": "run.failed"}[target]
-            self._append_in_tx(connection, event_type, f"run.terminal:{target}", attempt=current_attempt, payload={"state": target, **({"failure": failure} if failure else {}), **({"unknown": unknown_result} if unknown_result else {})}, status=target)
+            event_type = {"succeeded": "run.succeeded", "failed": "run.failed", "cancelled": "run.cancelled"}[target]
+            self._append_in_tx(connection, event_type, f"run.terminal:{target}", attempt=current_attempt, payload={"state": target, **({"failure": failure} if failure else {})}, status=target)
             self.run = current
             self.attempt = current_attempt
             if usage_delta is not None:
@@ -1438,7 +1387,7 @@ class AgentRunRuntimeBridge:
                 refs=self._telemetry_refs(),
                 occurred_at=current.finished_at,
             )
-            if target in {"failed", "cancelled", "unknown"}:
+            if target in {"failed", "cancelled"}:
                 self.telemetry.record_log(
                     "error" if target == "failed" else "warn",
                     f"agent.run.{target}",
@@ -1472,7 +1421,11 @@ def run_with_agent_run(
     turn_id = runner_kwargs.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id:
         return runner(*runner_args, **runner_kwargs)
-    parent_run_id = runner_kwargs.get("_agent_parent_run_id")
+    run_key = runner_kwargs.get("_agent_task_run_key")
+    task_version = runner_kwargs.get("task_version")
+    base_version = task_version.get("timeline_version_id") if isinstance(task_version, dict) else None
+    if base_version is None and local_execution:
+        base_version = getattr(runner_kwargs.get("task"), "current_timeline_version_id", None)
     message = str(runner_kwargs.get("message") or "")
     bridge = AgentRunRuntimeBridge(
         store,
@@ -1483,10 +1436,15 @@ def run_with_agent_run(
         conversation_id=str(runner_kwargs["conversation_id"]) if runner_kwargs.get("conversation_id") else None,
         creation_task_id=str(runner_kwargs["task_id"]) if runner_kwargs.get("task_id") else None,
         caller_user_id=str(runner_kwargs["caller_user_id"]) if runner_kwargs.get("caller_user_id") else None,
-        parent_run_id=str(parent_run_id) if parent_run_id else None,
+        initial_timeline_version_id=base_version if isinstance(base_version, str) else None,
+        identity_key=str(run_key) if run_key else None,
+        parent_run_id=str(runner_kwargs["_agent_parent_run_id"]) if runner_kwargs.get("_agent_parent_run_id") else None,
     )
     bridge.ensure_started()
+    if run_key and runner_kwargs.get("_agent_confirmed"):
+        bridge.resume(reason="decision_received")
     original = runner_kwargs.get("on_event")
+    host_failure = None
     if callable(original):
         original({
             "type": "agent_run_attached",
@@ -1495,11 +1453,16 @@ def run_with_agent_run(
         })
 
     def on_event(event: dict[str, object]) -> None:
+        nonlocal host_failure
+        if event.get("type") == "error" and event.get("host_failure") in {"server_error", "step_limit"}:
+            host_failure = event["host_failure"]
         bridge.observe(event)
         if callable(original):
             original(event)
 
     values = dict(runner_kwargs)
+    values.pop("_agent_task_run_key", None)
+    values.pop("_agent_confirmed", None)
     values.pop("_agent_parent_run_id", None)
     values["on_event"] = on_event
     try:
@@ -1510,10 +1473,18 @@ def run_with_agent_run(
             bridge.finish("cancelled")
         elif name == "AssistantUnavailable":
             usage = None if local_execution else _runtime_usage(getattr(exc, "runtime_receipt", None))
-            failure = assistant_run_failure(str(getattr(exc, "cause", "unknown")), getattr(exc, "budget_block_reason", None))
+            cause = host_failure or str(getattr(exc, "cause", "unknown"))
+            message = HOST_FAILURE_MESSAGES.get(cause) or {
+                "rate_limited": "文字服务暂时无法接收更多请求。请先查看已保存的内容，稍后继续。",
+                "timeout": "这次等待时间过长。请先查看已保存的内容，再决定是否继续。",
+                "bridge_timeout": "这次等待时间过长。请先查看已保存的内容，再决定是否继续。",
+            }.get(cause)
+            if message:
+                exc.args = (message,)
+            failure = assistant_run_failure(cause, getattr(exc, "budget_block_reason", None))
             bridge.finish("failed", failure=failure, usage=usage)
         else:
-            bridge.finish("unknown", unknown_result={"reason": "runtime_exception", "exception": name})
+            bridge.finish("failed", failure={"cause": "runtime_exception"})
         raise
     # A deterministic application call has no model response or provider usage.
     # Its actual version and terminal state are bound by turn finalization.

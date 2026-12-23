@@ -810,6 +810,7 @@ class TaskAssistantTurnUseCase:
         timeline_action = None
         media_authorization_refused = False
         awaiting_device_for_edit = False
+        semantic_trim_without_proposal = False
         media_job, edit_request, script_tool, segment_revision, timeline_restore = (None, None, None, None, None)
         if isinstance(preview, dict) and preview.get('kind') in {'execution_action', 'execution_result'} and (preview.get('applied_edit') is not None):
             edit_request = (yield ReadAppliedEdit(task_id, turn_id, preview['applied_edit']))
@@ -954,6 +955,9 @@ class TaskAssistantTurnUseCase:
                 raise TurnRejected(status_code=502, detail='没有返回可核验的当前编辑控制结果。')
             timeline_action = action
             edit_preview = None
+        elif isinstance(preview, dict) and preview.get('kind') == 'semantic_trim_without_proposal':
+            semantic_trim_without_proposal = True
+            edit_preview = None
         elif preview is not None:
             edit_preview = (yield ValidateEditPreview(preview))
             if edit_preview.proposal.task_id != task_id or edit_preview.proposal.workspace_id != workspace_id:
@@ -1037,11 +1041,13 @@ class TaskAssistantTurnUseCase:
             result['reference_edit_outcome'] = reference_outcome
         if reply_only and reply.strip() and not result['goal_business_actions']:
             result['reply_only'] = True
+        if semantic_trim_without_proposal:
+            result['semantic_trim_without_proposal'] = True
         result.update(runtime_receipt_fields(runtime_receipt))
         self._conversations_for().finish_turn(turn_id, 'completed', reply, result)
         # A complete local command was proved against the saved version above.
         # Never reinterpret it as an open goal if the head advances after finish_turn.
-        if local or media_authorization_refused or saved_with_authorization_block:
+        if local or media_authorization_refused or saved_with_authorization_block or semantic_trim_without_proposal:
             return response
         registered_goal = (yield RegisterGoal(turn_id))
         if registered_goal is not None:

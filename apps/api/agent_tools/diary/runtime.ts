@@ -22,6 +22,7 @@ import {registerPreviewJobReader} from './preview-job-reader.ts';
 import {registerMediaScriptTools} from './media-script-tools.ts';
 import {createTypedEditTools} from './typed-edit-tools.ts';
 import {registerDirectEdit} from './direct-edit-tools.ts';
+import {registerSemanticTrimTools} from './semantic-trim-tools.ts';
 import {registerReferenceRead} from './reference-reads.ts';
 import {registerTopicTools} from './topic-tools.ts';
 import {registerScriptTools} from './script-tools.ts';
@@ -116,9 +117,13 @@ export function createDiaryTools(environment: Record<string, string | undefined>
     registerSourceTasks(pi, {request, readActionSource, evidenceCuts, taskId, hasPreview, markPreview});
     registerTaskReads(pi, {request, taskId, readCurrentTaskFacts, readTaskEditCapabilities, markTaskRead, verifyTaskVersion});
     if (taskId) {
+      registerSemanticTrimTools(pi, {request, taskId, selectedTaskVersion, verifyTaskVersion, readActionSource,
+        typedRequestId, hasPreview, markPreview, hasCreationAction, hasEditControlWrite});
+    }
+    if (taskId) {
       registerDirectEdit(pi,{request,taskId,selectedTaskVersion,isTaskRead,readActionSource,typedRequestId,
         getEditCapabilities,getDeclaredCapabilities:()=>declarations.initialEditCapabilities,
-        hasCreationAction,hasEditControlWrite,markDirectEditAttempt,verifyDirectEdit});
+        hasPreview,hasCreationAction,hasEditControlWrite,markDirectEditAttempt,verifyDirectEdit});
       const typedEdits = createTypedEditTools({request, taskId, selectedTaskVersion, isTaskRead, readActionSource,
         typedRequestId, getEditCapabilities, getDeclaredCapabilities: () => declarations.initialEditCapabilities, hasCreationAction, hasEditControlWrite, markPreview});
       registerObservationTools(pi, {request, taskId, verifyTaskVersion, readActionSource, typedRequestId});

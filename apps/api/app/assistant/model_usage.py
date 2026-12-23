@@ -67,6 +67,14 @@ def measured_tokens(value):
     return None
 
 
+def _prompt_sections(value):
+    if not isinstance(value, dict):
+        return None
+    sections = {name: value[name] for name in ('system', 'tools', 'history', 'tool_results', 'current_input')
+                if _natural(value.get(name)) is not None}
+    return sections or None
+
+
 def public_attempts(raw, *, keep_evidence=False, legacy_ids=False):
     usage_fields = ('provider_usage', 'usage_status', 'estimated_usd')
     attempt_id = _model if legacy_ids else _attempt_id
@@ -132,6 +140,7 @@ def public_attempts(raw, *, keep_evidence=False, legacy_ids=False):
             'status': item.get('status') if item.get('status') in STATUSES else 'unknown',
             'usage_status': usage_status,
             'provider_usage': usage,
+            'prompt_sections_bytes': _prompt_sections(item.get('prompt_sections_bytes')),
             'estimated_usd': cost if type(cost) in (int, float) and math.isfinite(cost) and cost > 0 else None,
             'http_status': status if type(status) is int and 100 <= status <= 599 else None,
             **{key: _natural(item.get(key)) for key in ('started_at_ms', 'first_text_ms', 'latency_ms')}}

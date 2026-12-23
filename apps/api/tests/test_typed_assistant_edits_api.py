@@ -1557,10 +1557,10 @@ def test_linked_speed_direct_and_natural_consumers_call_real_application(linked_
     state = linked_speed_http_state
     calls = []
     preview = LinkedTimelineEditUseCase.preview
-    def observed(self, command):
+    def observed(self, command, *, connection=None):
         assert self.repository is state.repo
         calls.append(command)
-        return preview(self, command)
+        return preview(self, command, connection=connection)
     monkeypatch.setattr(LinkedTimelineEditUseCase, 'preview', observed)
     monkeypatch.setattr(ExactPreviewUseCase, 'submit_preview', staticmethod(lambda *args: pytest.fail('direct cannot reenter preview facade')))
     monkeypatch.setattr(TaskEditConfirmationHttpAdapter, 'confirm', lambda *args: pytest.fail('direct cannot reenter confirm facade'))
@@ -1623,10 +1623,10 @@ def test_linked_clip_direct_and_natural_use_single_application(linked_speed_http
     state = linked_speed_http_state
     calls = []
     preview = LinkedTimelineEditUseCase.preview
-    def observed(self, command):
+    def observed(self, command, *, connection=None):
         assert self.repository is state.repo and self.montage_edits.repository is state.repo
         calls.append(command)
-        return preview(self, command)
+        return preview(self, command, connection=connection)
     monkeypatch.setattr(LinkedTimelineEditUseCase, 'preview', observed)
     natural = state.client.post(state.url + '/edits/preview', json={'raw_command': command,
         'context_stage': 'montage', 'selected_object_refs': ['clip:clip']})
@@ -1878,10 +1878,10 @@ def test_subtitle_direct_and_natural_consumers_use_real_family(subtitle_http_sta
     state = subtitle_http_state
     calls = []
     prepare = SubtitleEditUseCase.prepare_preview
-    def observed(self, command):
+    def observed(self, command, *, connection=None):
         assert self.repository is self.montage_edits.repository is state.repo
         calls.append(command)
-        return prepare(self, command)
+        return prepare(self, command, connection=connection)
     monkeypatch.setattr(SubtitleEditUseCase, 'prepare_preview', observed)
     monkeypatch.setattr(PicturePreviewRenderer, 'publish_picture', staticmethod(lambda *args, **kwargs: pytest.fail('draft preview must not generate media')))
     natural = state.client.post(state.url + '/edits/preview?draft=true', json={

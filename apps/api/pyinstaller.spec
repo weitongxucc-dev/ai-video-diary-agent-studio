@@ -8,7 +8,7 @@ Build::
 Output:  dist/api-server  (single-file executable)
 
 Size optimisations:
-  * Exclude CPython test suite, tkinter, unittest, numpy, pillow, ruff
+* Exclude CPython test suite, tkinter, unittest, numpy, Playwright and ruff
   * Exclude pip, setuptools, coverage, pydoc, doctest, bz2, lzma
   * Exclude distutils, concurrent.futures.process (not used at runtime)
   * UPX-compress the final binary
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_submodules
 
 # ── Paths ────────────────────────────────────────────────────────────────────
 _SPEC_DIR = Path(SPECPATH)  # type: ignore[name-defined]  # noqa: F821
@@ -87,12 +87,8 @@ _HIDDEN_IMPORTS = sorted(
     )
 )
 
-# Playwright locates its Node driver relative to its installed package and
-# imports implementation modules dynamically; collect its runtime payload as
-# well as hidden imports so the approved browser path survives the API bundle.
-_PLAYWRIGHT_DATAS, _PLAYWRIGHT_BINARIES, _PLAYWRIGHT_HIDDEN = collect_all("playwright")
 # FontTools imports OpenType tables by tag, including cmap for font coverage.
-_HIDDEN_IMPORTS = sorted(set(_HIDDEN_IMPORTS + _PLAYWRIGHT_HIDDEN + collect_submodules("fontTools.ttLib.tables")))
+_HIDDEN_IMPORTS = sorted(set(_HIDDEN_IMPORTS + collect_submodules("fontTools.ttLib.tables")))
 
 # ── Excludes: trim large, unused packages ────────────────────────────────────
 _EXCLUDES: list[str] = [
@@ -109,7 +105,8 @@ _EXCLUDES: list[str] = [
     "numpy._core",
     "numpy.lib",
     "numpy.random",
-    "pillow",
+    "playwright",
+    # Pillow itself is used by subtitle, image and overlay rendering.
     "PIL.ImageQt",
     "PIL.ImageTk",
     "ruff",
@@ -133,8 +130,8 @@ _EXCLUDE_BINARIES: list[str] = [
 a = Analysis(  # type: ignore[name-defined]  # noqa: F821
     [str(_ENTRY)],
     pathex=[str(_SPEC_DIR), str(_REPO_ROOT)],
-    binaries=_PLAYWRIGHT_BINARIES,
-    datas=[(src, dest) for src, dest in _ASSET_DIRS] + _PLAYWRIGHT_DATAS,
+    binaries=[],
+    datas=_ASSET_DIRS,
     hiddenimports=_HIDDEN_IMPORTS,
     hookspath=[],
     hooksconfig={},
@@ -150,10 +147,10 @@ def _filter_binaries(pyi_analysis: Any, excludes: list[str]) -> Any:
     import fnmatch
 
     filtered = []
-    for src_path, name, info in pyi_analysis.binaries:
-        if any(fnmatch.fnmatch(name, pat) for pat in excludes):
+    for name, src_path, info in pyi_analysis.binaries:
+        if any(fnmatch.fnmatch(Path(name).name, pat) for pat in excludes):
             continue
-        filtered.append((src_path, name, info))
+        filtered.append((name, src_path, info))
     pyi_analysis.binaries = filtered
     return pyi_analysis
 

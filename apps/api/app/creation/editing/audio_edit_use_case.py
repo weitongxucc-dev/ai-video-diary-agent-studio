@@ -56,9 +56,18 @@ class AudioEditUseCase:
             return payload.get('operation_type') == 'EditAudioTimeline'
         if operation == 'command_edit_preview':
             refs = payload.get('selected_object_refs', [])
+            command = payload.get('raw_command')
             return (len(refs) == 1 and refs[0].startswith('audio:') or
-                payload.get('context_stage') in {'montage','review'} and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?', payload.get('raw_command','').strip()) is not None)
+                payload.get('context_stage') in {'montage','review'} and isinstance(command, str)
+                and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?', command.strip()) is not None)
         return False
+
+    @staticmethod
+    def _required_command(payload):
+        command = payload.get('raw_command')
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError('缺少原始修改要求，请重新输入后发送。')
+        return command.strip()
 
     def edit_from_arguments(self, task, operation, arguments):
         payload = arguments['payload']
@@ -69,7 +78,7 @@ class AudioEditUseCase:
             return AudioEditRequest(base_version_id=task.current_timeline_version_id,
                 action=edit['action'],target_id=edit['target_id'],values=edit['values'])
         plan = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(task.workspace_id,task.id))
-        return compile_audio_command(payload['raw_command'].strip(),payload['selected_object_refs'][0].removeprefix('audio:'),
+        return compile_audio_command(self._required_command(payload),payload['selected_object_refs'][0].removeprefix('audio:'),
             effective_audio_timeline(plan),task.current_timeline_version_id,payload.get('playhead_ms'))
 
     @staticmethod
@@ -259,7 +268,7 @@ class AudioEditUseCase:
         if source is not None:
             source={**source,'media_job_id':job.id,'actor_identity':actor.identity_payload()}
         draft=arguments.get('_draft',False)
-        if operation=='command_edit_preview' and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?',arguments['payload']['raw_command'].strip()):
+        if operation=='command_edit_preview' and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?',self._required_command(arguments['payload'])):
             result=self.original_clip(job.workspace_id,job.task_id,arguments['payload'],actor,draft_only=draft,
                 context=context,job=job,event=event,source=source)
         else:
@@ -283,7 +292,7 @@ class AudioEditUseCase:
         plan=creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id,task_id))
         before=effective_audio_timeline(plan)
         graphs=[before]
-        original=(operation=='command_edit_preview' and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?',arguments['payload']['raw_command'].strip()) is not None)
+        original=(operation=='command_edit_preview' and re.fullmatch(r'(?:提取|添加|保留)(?:(?:当前|这个|所选)镜头的?)?原声[。！]?',self._required_command(arguments['payload'])) is not None)
         recording_edit = False
         if not original:
             edit=self.edit_from_arguments(task,operation,arguments)

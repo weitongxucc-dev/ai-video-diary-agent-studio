@@ -3,7 +3,9 @@ name: source-speech
 description: 原声口播、访谈或现场视频的证据读取、冗余取舍、声画字幕联动精剪及局部检查。
 ---
 
-先读 read_current_task、read_task_object 及 read_task_edit_capabilities，核对镜头、音轨、字幕、图层与基础版本。已有作品沿原任务；尚无任务可在授权内 create_source_task。保留现场原声不要求重写文案、合成配音或重新制作口型。
+用户委托把当前原声口播精简到目标时长时，直接调用 run_semantic_trim，填目标毫秒。它按当前作品准备待审片提案，返回删段原文、中文理由及预计保留时长。按结果说明取舍和实际时长，引导用户审片、确认采用。原声、同步和剪口听感以实际试听为准。仅需查看完整口播时调用 build_compact_speech_document。
+
+用户指定局部剪口或需要复核某句时，读取当前任务、实际镜头和音轨。已有作品沿原任务；尚无任务可在授权内 create_source_task。保留现场原声无需重写文案、合成配音或重新制作口型。
 
 从镜头的 asset_id 或真实检索候选调用 read_material_evidence。先读 segments：人工描述和 corrected_transcript 是已存纠正，视觉 facts/OCR 是有限采样，用户背景不是系统观察。再按疑点的源区间读 speech/words，并用 expected_updated_at 固定后续窗口。has_more 或 truncated_fields 表示还没读全。blocked、failed、未记录和没有音轨分别表达；转写不是实际听感。
 
@@ -13,7 +15,7 @@ description: 原声口播、访谈或现场视频的证据读取、冗余取舍�
 
 源时间转时间线：timeline = clip.timeline_start + (source - clip.source_start) / clip.playback_rate；先确认该源区间确实由当前镜头使用，同一原片多次使用要分别定位。音频毫秒、镜头秒和整条时间线毫秒不得混用。例如 source_start=40、timeline_start=10、rate=2 时，源42秒映射到时间线11秒；不是42秒。
 
-在最新基础版本用 apply_typed_edit 的 RemoveTimelineRanges 提交 range_edit：removed_ranges_ms 为按起点排序、不重叠的当前时间线毫秒区间，reason 记录取舍证据。一个命令联动画面、声音、字幕、图层和后续时间，不必逐词拆成一串独立删除。不删除全部，不改锁定对象。若用户要先看方案，用 preview_typed_edit 并沿原提案采用。仅改字幕不等于声音已剪掉。
+用户明确要求删除已核实的局部范围时，在当前版本用 apply_typed_edit 的 RemoveTimelineRanges 提交 range_edit。removed_ranges_ms 为按起点排序、不重叠的当前时间线毫秒区间，reason 记录取舍证据。一个命令联动画面、声音、字幕、图层和后续时间，不必逐词拆成一串独立删除。不删除全部，不改锁定对象。若用户要先看方案，用 preview_typed_edit 并沿原提案采用。仅改字幕不等于声音已剪掉。
 
 回读原请求、真实采用版本和源映射，确认没有吞掉要保留的事实。明确要求试听、预览或继续制作时沿现有媒体工具执行；可用的原生工作目录与 bash 可测局部波形/音量或生成片段，声明并登记输出后才称候选。read_task_observations / observe_task_output 只证明其实际模态和采样覆盖，未包含的听感/连续口型不宣称通过。
 

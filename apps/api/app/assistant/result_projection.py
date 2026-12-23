@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from app.assistant.projection import PublicReasoningFilter, _business_event_lines, media_processing_state_message
 from app.assistant.business_failure import _safe_business_failure
 from app.assistant.catalogue import SCRIPT_WINDOW_TOOL_OPERATIONS
@@ -192,6 +193,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
     output = json.dumps(result, ensure_ascii=False)
     preview = None
     referenced_preview_id = None
+    semantic_trim_without_proposal = False
     media_job = None
     submitted_media_jobs = set()
     observation_readbacks = {}
@@ -356,7 +358,7 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
             elif event.get("isError") is False and details.get("incomplete_calls") is False and details.get("business_receipts"):
                 unresolved_syntax_error = False
         if event.get("type") == "tool_execution_end" and event.get("toolName") in {
-            "preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request", "preview_creation_plan", "prepare_creation_window", "preview_script_draft",
+            "run_semantic_trim", "preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request", "preview_creation_plan", "prepare_creation_window", "preview_script_draft",
             "preview_edit_selection", "discard_edit_proposal", "undo_last_edit", "redo_last_edit",
             "generate_creation_task_topics", "adopt_creation_task_topic", "read_creation_execution", *action_tools,
             "read_selected_material", "update_selected_material_tags",
@@ -448,6 +450,10 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
                     script_result = details.get("preview")
             if not event.get("isError"):
                 details = (event.get("result") or {}).get("details") or {}
+                if event.get("toolName") == "run_semantic_trim":
+                    semantic_trim_without_proposal = details.get("kind") == "semantic_trim_review"
+                    if details.get("kind") == "edit_preview":
+                        kind = "edit_preview"
                 if event.get("toolName") in {"preview_typed_edit", "preview_referenced_text_overlay", "read_task_media_job", "read_typed_edit_request", "preview_media_script", "preview_media_script_tool", "read_media_script_request", "observe_task_output", "read_task_observation_request"}:
                     kind = "edit_preview"
                 if kind == "edit_preview" and details.get("kind") == "task_media_job":
@@ -700,12 +706,39 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         # the Pi session as evidence and does not define confirmation effects.
         proposal = preview["proposal"]
         operation_type = proposal["operation"]["operation_type"]
-        lines = [
-            proposal["summary"],
-            "待确认，尚未应用修改。",
-            f"修改前：{proposal['preview']['before']['detail']}",
-            f"修改后：{proposal['preview']['after']['detail']}",
-        ]
+        trim = preview.get("semantic_trim") if operation_type == "RemoveTimelineRanges" else None
+        if trim:
+            from app.creation.skills.semantic_trim import clip_speech_text, sanitize_trim_text
+
+            orig_ms = trim.get("original_duration_ms")
+            ret_ms = trim.get("retained_duration_ms")
+            target_ms = trim.get("target_duration_ms")
+            if isinstance(orig_ms, int) and isinstance(ret_ms, int):
+                lines = [f"已准备口播精剪，预计从 {orig_ms / 1000:g} 秒缩短到 "
+                         f"{ret_ms / 1000:g} 秒。"]
+                if trim.get("within_target_range") is False and isinstance(target_ms, int):
+                    lines.append(f"目标是 {target_ms / 1000:g} 秒，当前方案与目标时长仍有差距。")
+            else:
+                lines = ["已准备口播精剪方案，详细时长请以工作台预览卡为准。"]
+            summary_text = sanitize_trim_text(trim.get("retained_summary"), limit=120)
+            if summary_text:
+                lines.append(f"保留内容包括{summary_text}。")
+            deleted_lines = [
+                f"- 删除「{clip_speech_text(section['text'], limit=80, fallback='该句段')}」，"
+                f"{sanitize_trim_text(section['reason'], limit=64, fallback='去除重复或冗余表达')}。"
+                for cut in (trim.get("deleted") or []) for section in (cut.get("sections") or [])
+            ]
+            if deleted_lines:
+                lines.extend(deleted_lines)
+            elif fallback_reason := sanitize_trim_text(trim.get("deleted_reason"), limit=160):
+                lines.append(f"删减说明：{fallback_reason}。")
+        else:
+            lines = [
+                proposal["summary"],
+                "待确认，尚未应用修改。",
+                f"修改前：{proposal['preview']['before']['detail']}",
+                f"修改后：{proposal['preview']['after']['detail']}",
+            ]
         if operation_type == "ChangeCrop":
             lines.append("水平/垂直百分比表示裁剪窗口位置，不是画面宽度或面积比例。")
         lines.extend(proposal["external_effects"])
@@ -715,6 +748,9 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         if referenced_preview_id and proposal.get("id") == referenced_preview_id and answer:
             lines.extend(["", "资料判断（助手说明）", answer])
         answer = "\n".join(lines)
+    if semantic_trim_without_proposal and preview is None and media_job is None and settled:
+        answer = '这次没有可提交的精剪方案。现有建议无法在保留原声句段和完整切口的前提下删减。'
+        result["semantic_trim_without_proposal"] = True
     if kind == "edit_preview" and material_write_result is not None:
         tags = "、".join(material_write_result["user_tags"]) or "暂无"
         object_label = "所选镜头对应的素材片段" if material_write_result["scope"] == "segment" else "所选素材"
@@ -812,6 +848,8 @@ def read_sdk_result(output: str, kind: str = "edit_preview") -> tuple[str, dict 
         if (failure := getattr(exc, "business_failure", None)):
             exc.settled_device_refusal = _settled_device_refusal(result, failure)
         raise
+    if result.get("semantic_trim_without_proposal") is True and preview is None:
+        preview = {"kind": "semantic_trim_without_proposal", "semantic_trim_without_proposal": True}
     if runtime:
         preview = {**(preview or {"kind": "runtime_receipt"}), **runtime}
     return answer, preview

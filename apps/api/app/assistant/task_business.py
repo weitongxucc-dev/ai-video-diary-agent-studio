@@ -107,7 +107,7 @@ class TaskBusiness:
     def __init__(self, production, conversations, authorizations, *, runtime, execution,
                  workspace_facts, script_context, script_case, script_facts, generate_topics, topic_facts,
                  edit_capabilities, script_capabilities, tool_capabilities, material_facts,
-                 observation_facts, observe_output, request_result, media_result, record_adoption, segments=None,native_case=None,timeline_restores=None,exact_case_for=None,media_jobs_list=None,execution_capabilities=None,read_script_sections=None,device_preparation=None,generation_case=None,creator_memory=None,execution_status=None,quality=None,media_binding=None,edit_controls=None,resource_audio_for=None,candidate_query=None,read_knowledge_reference=None):
+                 observation_facts, observe_output, request_result, media_result, record_adoption, segments=None,native_case=None,timeline_restores=None,exact_case_for=None,media_jobs_list=None,execution_capabilities=None,read_script_sections=None,device_preparation=None,generation_case=None,creator_memory=None,execution_status=None,quality=None,media_binding=None,edit_controls=None,resource_audio_for=None,candidate_query=None,read_knowledge_reference=None,semantic_trim_settings=None):
         self.production,self.conversations,self.authorizations=production,conversations,authorizations
         self.runtime,self.execution=runtime,execution
         self.workspace_facts,self.script_context,self.script_case=workspace_facts,script_context,script_case
@@ -134,6 +134,7 @@ class TaskBusiness:
         self.resource_audio_for=resource_audio_for
         self.candidate_query=candidate_query
         self.read_knowledge_reference = read_knowledge_reference
+        self.semantic_trim_settings = semantic_trim_settings
 
     def invoke_native(self, operation, arguments, *, call_id,tool_call_id,source_binding,cancel_event,deadline_monotonic, invocation: TaskInvocation):
         """Same task authorization, with the native owner as sole execution writer."""
@@ -321,7 +322,10 @@ class TaskBusiness:
             return self.check(binding,cancel_event,deadline_monotonic,connection=conn,
             check_version=check_version or operation=='continue_task_quality_check')
         invocation.owner_entered=True
-        value=self.execute(operation,arguments,actor,task,goal,{**origin,'assistant_turn_id':binding['turn_id']},sealed,guard)
+        origin = {**origin, 'assistant_turn_id': binding['turn_id']}
+        if operation == 'run_semantic_trim':
+            return self._run_semantic_trim(task, actor, goal, origin, arguments['payload'], guard, deadline_monotonic)
+        value=self.execute(operation,arguments,actor,task,goal,origin,sealed,guard)
         if is_script_generation(binding):
             self.check(binding,cancel_event,deadline_monotonic,check_version=False)
         return value
@@ -451,10 +455,12 @@ class TaskBusiness:
             if event.get('phase') != 'execution' or event.get('job_id') != preview['job_id']:
                 raise TaskBusinessRejected('成片回读必须属于原制作结果', kind='conflict')
             return self.finish(claim, reply, original_execution_id=event['job_id'], runtime_receipt=runtime_receipt)
+        if isinstance(preview, dict) and preview.get('kind') == 'semantic_trim_without_proposal':
+            return self.finish(claim, reply, semantic_trim_without_proposal=True, runtime_receipt=runtime_receipt)
         return self.finish(claim, reply, runtime_receipt=runtime_receipt)
 
     def finish(self, claim, reply, *, script_window_request=None, quality_continuation=None, reported_media=None,
-               original_execution_id=None, runtime_receipt=None):
+               original_execution_id=None, semantic_trim_without_proposal=False, runtime_receipt=None):
         """Project real host receipts; a model's proposed result is never adopted here."""
         goal=self.conversations.get_task_goal(claim['turn_id'])
         if (goal is None or goal['current_turn_id']!=claim['turn_id'] or goal['status']!='running'
@@ -565,6 +571,8 @@ class TaskBusiness:
             'input_id':goal.get('source_input_id'),'input_turn_id':goal.get('source_input_turn_id')}
         from fastapi.encoders import jsonable_encoder
         result = {'kind':'task_turn','response':response,'goal_business_actions':proofs}
+        if semantic_trim_without_proposal:
+            result['semantic_trim_without_proposal'] = True
         from app.assistant.trace import runtime_receipt_fields
         result.update(runtime_receipt_fields(runtime_receipt))
         self.conversations.finish_turn(claim['turn_id'],'completed',reply,
@@ -621,6 +629,9 @@ class TaskBusiness:
                 raise TaskBusinessRejected('画面决定不属于原目标来源')
             return self.execution.read_visual_decision(ws,task_id,args['job_id'],args['section_id'],actor,
                 offset=args.get('offset',0),limit=args.get('limit',8))
+        if operation == 'build_compact_speech_document':
+            from app.creation.skills.semantic_trim import read_speech_facts
+            return read_speech_facts(self.production, task, actor.user_id or actor.member_id).response()
         if operation in {'apply_task_edit','preview_task_edit'}:
             from app.schemas import CreationTaskExactEditRequest
             payload=CreationTaskExactEditRequest.model_validate({**args['payload'], 'assistant_turn_id':origin['assistant_turn_id']})
@@ -946,6 +957,39 @@ class TaskBusiness:
         if operation=='read_task_media_job':
             return self.media_result(task,actor,args['job_id'])
         raise TaskBusinessRejected('该操作未被授权用于原目标后台接续')
+
+    def _run_semantic_trim(self, task, actor, goal, origin, payload, guard, deadline):
+        from app.assistant.failures import AssistantUnavailable
+        from app.creation.skills.semantic_trim import TrimRequest, run_semantic_trim, select_deletions
+
+        if origin.get('context', {}).get('protect_manual_timeline_draft'):
+            raise EditPreviewRejected(409, MANUAL_TIMELINE_DRAFT_PENDING_REASON)
+        request = TrimRequest.model_validate(payload)
+        member = actor.user_id or actor.member_id
+        identity = {'member_id': member, 'local_diagnostic': False}
+        scope = (task.workspace_id, member, goal['conversation_id'], origin['assistant_turn_id'])
+        instruction = origin['raw_command']
+
+        def select(document):
+            if self.semantic_trim_settings is None:
+                raise EditPreviewRejected(503, '暂时无法使用对话中的文字服务，作品未改动。请稍后再试。')
+            try:
+                settings = self.semantic_trim_settings(goal)
+            except AssistantUnavailable as exc:
+                raise EditPreviewRejected(409, str(exc)) from exc
+            guard(None)
+            return select_deletions(settings, document, request.target_duration_ms, instruction, request.request_id,
+                conversations=self.conversations, scope=scope, timeout=min(10, max(0.1, deadline - time.monotonic())))
+
+        def submit(edit, verify_evidence, on_commit=None):
+            result = self.exact_case_for(write_guard=verify_evidence).submit_preview(self.runtime, actor, task, edit,
+                identity=identity, origin=origin, draft_only=True, project_media=None, on_commit=on_commit)
+            if result.status_code >= 400:
+                raise EditPreviewRejected(result.status_code, result.value.get('detail', result.value))
+            return result.value
+
+        return run_semantic_trim(self.production, task, member, request, instruction=instruction,
+            select=select, submit=submit, write_guard=guard, origin=origin)
 
     def _resource_audio_call(self, action, *args, **kwargs):
         from app.creation.audio_ingress_use_case import AudioIngressRejected

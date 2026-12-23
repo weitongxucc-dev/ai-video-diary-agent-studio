@@ -55,7 +55,7 @@ def captured_runtime(monkeypatch, tmp_path):
         ]), stderr="")
 
     monkeypatch.setattr(pi, "_run_pi_streaming", capture)
-    return Settings(model_root_path=str(tmp_path)), calls
+    return Settings(model_root_path=str(tmp_path), llm_goal_budget=None), calls
 
 
 def envelope(text):

@@ -266,9 +266,12 @@ class StoryboardRegeneration:
             if shifted.cues != original.cues and shifted.status == 'valid':
                 from app.creation.editing.metadata_use_case import execution_subtitle_track
                 from app.subtitle_tracks import render_srt
+                input_refs = [f'timeline:{base.id}']
+                if candidate.narration_audio_path and candidate.narration_audio_path.strip():
+                    input_refs.append(candidate.narration_audio_path)
                 artifact_ref, transform_id = metadata.publish_subtitle_text(workspace_id=job.workspace_id,
                     task_id=task.id, proposal_id=proposal_id, kind='subtitle_retime',
-                    input_refs=[f'timeline:{base.id}', candidate.narration_audio_path],
+                    input_refs=input_refs,
                     content=render_srt(execution_subtitle_track(shifted)), engine='timeline-clock-v1',
                     parameters={'language': shifted.language, 'operation': 'RegenerateStoryboard'})
                 shifted = replace(shifted, artifact_ref=artifact_ref, transform_id=transform_id)

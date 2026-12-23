@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from copy import deepcopy
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 from uuid import uuid4
 import hashlib
@@ -30,7 +31,8 @@ from app.schemas import EXACT_MONTAGE_REQUIRED_FIELDS, CreationTaskMontageClipUp
 from app.production import TimelineVersionConflict
 
 from app.creation.contracts import (EditCommand, EditIntent, EditProposal, SubtitleTrack,
-    SubtitleCue, JobRun, ArtifactRecord, TransformRun, DependencyEdge, TimelineVersion, TaskEvent)
+    SubtitleCue, JobRun, ArtifactRecord, TransformRun, DependencyEdge, TimelineVersion, TaskEvent,
+    validate_logical_reference)
 from app.creation.transactions import (clone_subtitle_track, clone_cover_asset,
     prepare_change_set, commit_direct_change, commit_change_set)
 from app.creation.editing.metadata import (check_command, prepare_subtitle_display_command,
@@ -201,7 +203,7 @@ class MetadataEditUseCase:
             actor=CreationExecutionActor.from_event(proposal.workspace_id,source['actor_identity'])
             self.validate_origin(source,actor,connection=connection)
 
-    def prepare_material_scope(self, task, before, after, identity, *, connection):
+    def prepare_material_scope(self, task, before, after, identity, *, connection, prepared_material=None):
         previous = {clip.asset_id for clip in before.clips if not clip.person_render_id}
         candidate = {clip.asset_id for clip in after.clips if not clip.person_render_id}
         plans = self.repository.plan_records
@@ -215,6 +217,8 @@ class MetadataEditUseCase:
         if introduced:
             if identity is None:
                 raise PermissionError('资源替换缺少原可信编辑身份，未采用')
+            if prepared_material is not None and prepared_material[0] == introduced:
+                return prepared_material[1]
             if connection is not None and connection.in_transaction:
                 raise PermissionError('资源替换须在写事务外完成权限准备，未采用')
             return self.task_authorizations.prepare_material_edit(task, identity, introduced)
@@ -224,7 +228,7 @@ class MetadataEditUseCase:
                 'reason_code':None if status=='valid' else 'task_authorization_'+status,'device_admission':'not_checked'}
         return unchanged
 
-    def confirm(self, task, proposal, *, identity, reader_identity, source):
+    def confirm(self, task, proposal, *, identity, reader_identity, source, connection=None):
         workspace_id, task_id = task.workspace_id, task.id
         operation_type = proposal.operation.get('operation_type')
         operation_payload = proposal.operation.get('payload')
@@ -321,17 +325,17 @@ class MetadataEditUseCase:
         if operation_type == 'ChangeCanvas' and isinstance(operation_payload, dict):
             if task.current_timeline_version_id != operation_payload.get('base_version_id'):
                 raise canvas_version_changed()
-            base = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id)
+            base = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id, connection=connection)
             montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id))
             montage.aspect_ratio = operation_payload['aspect_ratio']
             if operation_payload.get('fit_mode'):
                 for clip in montage.clips:
                     clip.fit_mode = operation_payload['fit_mode']
             version_id = f'timeline_{uuid4().hex}'
-            tracks = [clone_subtitle_track(track, timeline_version_id=version_id) for track in self.current_subtitle_tracks(workspace_id, task, current_version=base, montage=montage)]
+            tracks = [clone_subtitle_track(track, timeline_version_id=version_id) for track in self.current_subtitle_tracks(workspace_id, task, current_version=base, montage=montage, connection=connection)]
             prepare_changed_montage(montage, message='画幅已修改，请重新渲染；封面需从新成片重新生成。')
             try:
-                return self.persist_subtitle_edit(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base, result_version_id=version_id, operation_type=operation_type, operation_payload=operation_payload, subtitle_tracks=tracks, cover_asset=None, updated_plan=montage)
+                return self.persist_subtitle_edit(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base, result_version_id=version_id, operation_type=operation_type, operation_payload=operation_payload, subtitle_tracks=tracks, cover_asset=None, updated_plan=montage, connection=connection)
             except ValueError as exc:
                 raise EditPreviewRejected(status_code=409, detail=str(exc)) from exc
         raise EditPreviewRejected(status_code=409, detail='unsupported metadata confirmation operation')
@@ -389,13 +393,14 @@ class MetadataEditUseCase:
         return segments
 
 
-    def ensure_montage_base(self, workspace_id: str, task: CreationTask, plan: CreationTaskMontagePlan, *, source=None, verify_inputs=None) -> TimelineVersion:
+    def ensure_montage_base(self, workspace_id: str, task: CreationTask, plan: CreationTaskMontagePlan, *, source=None, verify_inputs=None, connection=None) -> TimelineVersion:
         if task.current_timeline_version_id:
-            current = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id)
+            current = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id, connection=connection)
             if isinstance(current.snapshot.get('montage'), dict):
                 return current
-        with self.repository._connect() as conn:
-            conn.execute('BEGIN IMMEDIATE')
+        with (self.repository.connection_factory() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute('BEGIN IMMEDIATE')
             if self.write_guard is not None:
                 self.write_guard(conn)
             current_task=self.repository.task_records.get_creation_task(workspace_id,task.id,connection=conn)
@@ -433,13 +438,13 @@ class MetadataEditUseCase:
             self.repository.timeline_records.create_timeline_version(version,connection=conn,expected_current_version_id=expected)
         return self.repository.timeline_records.get_timeline_version(workspace_id,version.id)
 
-    def begin(self, task, member_id, request_id, inputs, *, phase="preview"):
+    def begin(self, task, member_id, request_id, inputs, *, phase="preview", connection=None):
         if request_id is None:
             return None, None
-        event_id, fresh = self.repository.execution_records.claim_edit_request(task, member_id, request_id, phase, inputs, write_guard=self.write_guard)
+        event_id, fresh = self.repository.execution_records.claim_edit_request(task, member_id, request_id, phase, inputs, write_guard=self.write_guard, connection=connection)
         if fresh:
             return event_id, None
-        recorded = self.repository.execution_records.read_edit_request_result(task, event_id)
+        recorded = self.repository.execution_records.read_edit_request_result(task, event_id, connection=connection)
         if recorded is not None:
             return event_id, MetadataEditReplay(recorded)
         # Recover an applied direct command whose projection was interrupted.
@@ -465,7 +470,7 @@ class MetadataEditUseCase:
         if event_id is not None:
             self.repository.execution_records.save_edit_request_result(task, event_id, status_code=status_code, response=response)
 
-    def save(self, task, command, *, audio_edit=None, audio_actor=None, connection=None):
+    def save(self, task, command, *, audio_edit=None, audio_actor=None, connection=None, on_publish=None, prepared_material=None):
         if command.base_version_id is None:
             raise EditConflict('先保留当前故事板并建立可撤销版本')
         check_command(task, command)
@@ -479,7 +484,7 @@ class MetadataEditUseCase:
         edited_tracks = None
         result_version_id, narration_segments = None, None
         if command.operation_type == 'UpdateSubtitleCue':
-            (intent, proposal), changed, edited_tracks, result_version_id, narration_segments = self.subtitle_text_change(task, plan, base, command)
+            (intent, proposal), changed, edited_tracks, result_version_id, narration_segments = self.subtitle_text_change(task, plan, base, command, connection=connection, on_publish=on_publish)
         elif command.operation_type == 'ConfigureSubtitleTrack':
             tracks = self.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=plan)
             (intent, proposal), changed, edited_tracks = prepare_subtitle_display_command(task, plan, tracks, command)
@@ -508,9 +513,10 @@ class MetadataEditUseCase:
             base_version=base, updated_plan=changed, operation_type=command.operation_type,
             operation_payload=proposal.operation['payload'], direct_command=command, direct_intent=intent,
             edited_subtitle_tracks=edited_tracks, direct_source_verifier=verifier,
-            result_version_id=result_version_id, narration_segments=narration_segments, connection=connection)
+            result_version_id=result_version_id, narration_segments=narration_segments, connection=connection,
+            on_publish=on_publish, prepared_material=prepared_material)
 
-    def subtitle_text_change(self, task, plan, base, command):
+    def subtitle_text_change(self, task, plan, base, command, *, connection=None, on_publish=None):
         tracks = self.current_subtitle_tracks(task.workspace_id, task, current_version=base, montage=plan)
         cue_id = command.values['cue_id']
         track = next((item for item in tracks if any(cue.id == cue_id for cue in item.cues)), None)
@@ -538,7 +544,7 @@ class MetadataEditUseCase:
             proposal_id=pair[1].id, kind='subtitle_cue_update',
             input_refs=[source.artifact_ref or f'subtitle-track:{source.id}'],
             content=render_srt(execution_subtitle_track(provisional)), engine='subtitle-srt/v1',
-            parameters={'track_id': source.id, 'cue_id': cue_id})
+            parameters={'track_id': source.id, 'cue_id': cue_id}, connection=connection, on_publish=on_publish)
         changed_track = clone_subtitle_track(edited, timeline_version_id=result_version_id,
             artifact_ref=reference, transform_id=transform)
         retained = [item for item in linked if item.id != source.id]
@@ -617,10 +623,14 @@ class MetadataEditUseCase:
         except KeyError:
             return None
 
-    def publish_subtitle_text(self, *, workspace_id: str, task_id: str, proposal_id: str, kind: str, input_refs: list[str], content: str, engine: str, parameters: dict[str, object]):
+    def publish_subtitle_text(self, *, workspace_id: str, task_id: str, proposal_id: str, kind: str, input_refs: list[str], content: str, engine: str, parameters: dict[str, object], connection=None, on_publish=None):
+        for reference in input_refs:
+            if not isinstance(reference, str):
+                raise ValueError('字幕来源引用必须为非空文字')
+            validate_logical_reference(reference, '字幕来源引用')
         input_digest = hashlib.sha256(json.dumps({'inputs': input_refs, 'content': content, 'parameters': parameters}, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
-        job = self.repository.job_records.create_job_run(JobRun(id=f'job_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, kind=kind, idempotency_key=f'{kind}:{proposal_id}:{input_digest}', input_digest=input_digest))
-        running = self.repository.job_records.claim_job_run(workspace_id, job.id)
+        job = self.repository.job_records.create_job_run(JobRun(id=f'job_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, kind=kind, idempotency_key=f'{kind}:{proposal_id}:{input_digest}', input_digest=input_digest), connection=connection)
+        running = self.repository.job_records.claim_job_run(workspace_id, job.id, connection=connection)
         logical_ref = f'artifacts/{task_id}/{job.id}/subtitles.srt'
         staging_root = Path(self.output_root).expanduser() / '.job-staging'
         staging_root.mkdir(parents=True, exist_ok=True)
@@ -629,13 +639,17 @@ class MetadataEditUseCase:
                 staged = Path(staging) / 'subtitles.srt'
                 staged.write_text(content, encoding='utf-8')
                 publication = self.artifact_store.publish_file(logical_ref, staged)
-            artifact = self.repository.execution_records.create_artifact_record(ArtifactRecord(id=f'artifact_{job.id}_subtitles', workspace_id=workspace_id, task_id=task_id, kind='subtitle_track', logical_ref=publication.logical_ref, sha256=publication.sha256, size_bytes=publication.size_bytes, producer_job_id=job.id, input_refs=input_refs))
-            transform = self.repository.lineage_records.create_transform_run(TransformRun(id=f'transform_{job.id}', workspace_id=workspace_id, task_id=task_id, job_id=job.id, transform_type=kind, input_digest=input_digest, input_refs=input_refs, output_refs=[artifact.logical_ref], engine=engine, parameters=parameters, status='succeeded', started_at=running.started_at or utc_now(), finished_at=utc_now()))
+                if on_publish is not None:
+                    on_publish(self.artifact_store.resolve_file(publication.logical_ref))
+            artifact = self.repository.execution_records.create_artifact_record(ArtifactRecord(id=f'artifact_{job.id}_subtitles', workspace_id=workspace_id, task_id=task_id, kind='subtitle_track', logical_ref=publication.logical_ref, sha256=publication.sha256, size_bytes=publication.size_bytes, producer_job_id=job.id, input_refs=input_refs), connection=connection)
+            transform = self.repository.lineage_records.create_transform_run(TransformRun(id=f'transform_{job.id}', workspace_id=workspace_id, task_id=task_id, job_id=job.id, transform_type=kind, input_digest=input_digest, input_refs=input_refs, output_refs=[artifact.logical_ref], engine=engine, parameters=parameters, status='succeeded', started_at=running.started_at or utc_now(), finished_at=utc_now()), connection=connection)
             for upstream in input_refs:
-                self.repository.lineage_records.create_dependency_edge(DependencyEdge(id=f'edge_{job.id}_{hashlib.sha256(upstream.encode()).hexdigest()[:20]}', workspace_id=workspace_id, task_id=task_id, upstream_ref=upstream, downstream_ref=artifact.logical_ref, created_by_transform_id=transform.id))
-            self.repository.job_records.finish_job_run(workspace_id, job.id, status='succeeded', output_refs=[artifact.logical_ref])
+                self.repository.lineage_records.create_dependency_edge(DependencyEdge(id=f'edge_{job.id}_{hashlib.sha256(upstream.encode()).hexdigest()[:20]}', workspace_id=workspace_id, task_id=task_id, upstream_ref=upstream, downstream_ref=artifact.logical_ref, created_by_transform_id=transform.id), connection=connection)
+            self.repository.job_records.finish_job_run(workspace_id, job.id, status='succeeded', output_refs=[artifact.logical_ref], connection=connection)
             return (artifact.logical_ref, transform.id)
         except Exception as exc:
+            if connection is not None:
+                raise
             try:
                 self.repository.job_records.finish_job_run(workspace_id, job.id, status='failed', failure_reason=str(exc) or type(exc).__name__, impact='没有保存新的字幕轨，当前版本保持不变。', repair_action='检查字幕内容与本机产物目录后重试。')
             except (KeyError, ValueError):
@@ -668,17 +682,17 @@ class MetadataEditUseCase:
     def persist_subtitle_edit(self, *, workspace_id: str, task, proposal, base_version,
             result_version_id: str, operation_type: str, operation_payload: dict, subtitle_tracks,
             cover_asset=None, updated_plan=None, snapshot_source=None, narration_segments=None,
-            narration_artifact=None, verify_sources=None, actor_identity=None) -> MetadataEditResult:
+            narration_artifact=None, verify_sources=None, actor_identity=None, connection=None) -> MetadataEditResult:
         montage_payload = creation_task_montage_plan_to_payload(updated_plan) if updated_plan is not None else None
         change = prepare_change_set(proposal=proposal, base_version=base_version,
             operation_type=operation_type, operation_payload=operation_payload, result_version_id=result_version_id,
             montage_plan_id=updated_plan.id if updated_plan is not None else None, montage_payload=montage_payload,
             subtitle_tracks=subtitle_tracks, cover_asset=cover_asset, snapshot_source=snapshot_source,
             narration_segments=narration_segments, narration_artifact=narration_artifact,
-            source_subtitle_tracks=self.current_subtitle_tracks(workspace_id, task, current_version=base_version))
+            source_subtitle_tracks=self.current_subtitle_tracks(workspace_id, task, current_version=base_version, connection=connection))
         authorization_write=self.prepare_material_scope(task,
             creation_task_montage_plan_from_payload(base_version.snapshot['montage']),
-            updated_plan or creation_task_montage_plan_from_payload(base_version.snapshot['montage']),actor_identity,connection=None)
+            updated_plan or creation_task_montage_plan_from_payload(base_version.snapshot['montage']),actor_identity,connection=connection)
         readiness={}
         def verify_commit(conn):
             if self.write_guard is not None:
@@ -690,22 +704,28 @@ class MetadataEditUseCase:
             self.repository.execution_records.append_task_event(TaskEvent(f'event_{change.operation.id}_execution_readiness',workspace_id,
                 task.id,None,'edit_execution_readiness',{'operation_id':change.operation.id,**readiness}),connection=conn)
         try:
-            _proposal, persisted_operation, _version, current_task = commit_change_set(self.repository, change,verify_sources=verify_commit)
+            _proposal, persisted_operation, _version, current_task = commit_change_set(self.repository, change, connection=connection, verify_sources=verify_commit)
         except ValueError as exc:
             if operation_type == 'ChangeCanvas' and isinstance(exc, TimelineVersionConflict):
                 raise canvas_version_changed() from exc
             raise EditConflict(str(exc)) from exc
+        return self.result_for(task, persisted_operation, connection=connection)
+
+    def result_for(self, task, operation, *, connection=None):
+        workspace_id = task.workspace_id
         persisted_plan = creation_task_montage_plan_from_payload(
-            self.repository.get_creation_task_montage_plan(workspace_id, task.id)
+            self.repository.get_creation_task_montage_plan(workspace_id, task.id, connection=connection)
         )
+        current_task = self.repository.task_records.get_creation_task(workspace_id, task.id, connection=connection)
+        readiness = self.repository.edit_execution_readiness(workspace_id, task.id, operation.id, connection=connection)
         narration = (
-            self.repository.narration_artifacts.get_narration_artifact(workspace_id, current_task.narration_cache_key)
+            self.repository.narration_artifacts.get_narration_artifact(workspace_id, current_task.narration_cache_key, connection=connection)
             if current_task.narration_cache_key
             else None
         )
-        return MetadataEditResult(persisted_operation, persisted_plan, current_task, narration,execution_readiness=readiness)
+        return MetadataEditResult(operation, persisted_plan, current_task, narration, execution_readiness=readiness)
 
-    def persist_montage_edit(self, *, workspace_id: str, task: CreationTask, proposal: EditProposal, base_version: TimelineVersion, updated_plan: CreationTaskMontagePlan, operation_type: str, operation_payload: dict[str, object], narration_segments: list[NarrationSegment] | None=None, narration_artifact: NarrationArtifactRecord | None=None, subtitle_source_version: TimelineVersion | None=None, edited_subtitle_tracks: list[SubtitleTrack] | None=None, connection=None, direct_command=None, direct_intent=None, direct_source_verifier=None, proposal_source_command=None, proposal_source_verifier=None, result_version_id=None, verify_sources=None, actor_identity=None, narration_replacement=None, narration_snapshot=None):
+    def persist_montage_edit(self, *, workspace_id: str, task: CreationTask, proposal: EditProposal, base_version: TimelineVersion, updated_plan: CreationTaskMontagePlan, operation_type: str, operation_payload: dict[str, object], narration_segments: list[NarrationSegment] | None=None, narration_artifact: NarrationArtifactRecord | None=None, subtitle_source_version: TimelineVersion | None=None, edited_subtitle_tracks: list[SubtitleTrack] | None=None, connection=None, direct_command=None, direct_intent=None, direct_source_verifier=None, proposal_source_command=None, proposal_source_verifier=None, result_version_id=None, verify_sources=None, actor_identity=None, narration_replacement=None, narration_snapshot=None, on_publish=None, prepared_material=None):
         try:
             if any(clip.transition_in_seconds for clip in updated_plan.clips):
                 track_picture_spans(updated_plan)
@@ -744,7 +764,7 @@ class MetadataEditUseCase:
                 linked = sum(changed_tracks) > 1
             if blocker := edit_scope_blocker(edit_source, linked=linked):
                 raise EditConflict(blocker)
-        authorization_write = self.prepare_material_scope(task, material_before, updated_plan, identity, connection=connection)
+        authorization_write = self.prepare_material_scope(task, material_before, updated_plan, identity, connection=connection, prepared_material=prepared_material)
         carried_tracks = [clone_subtitle_track(track, timeline_version_id=result_version_id) for track in (edited_subtitle_tracks if edited_subtitle_tracks is not None else self.current_subtitle_tracks(workspace_id, task, current_version=source_version, montage=source_plan, connection=connection))]
         audio_edit = operation_payload.get('edit') if operation_type == 'EditAudioTimeline' else None
         if isinstance(audio_edit, dict) and audio_edit.get('action') == 'replace_narration':
@@ -762,7 +782,13 @@ class MetadataEditUseCase:
                         continue
                     if operation_type in PLAYHEAD_OPERATIONS and track.status != 'valid':
                         continue
-                    artifact_ref, transform_id = self.publish_subtitle_text(workspace_id=workspace_id, task_id=task.id, proposal_id=proposal.id, kind='subtitle_compound' if operation_type == 'EditCompoundTimeline' else 'subtitle_retime', input_refs=[f'timeline:{source_version.id}', updated_plan.narration_audio_path, *([operation_payload['source_audio_ref']] if operation_type == 'AlignSubtitleTiming' else [])], content=render_srt(execution_subtitle_track(track)), engine='subtitle-srt/v1' if operation_type in {'EditCompoundTimeline', 'AlignSubtitleTiming'} else 'timeline-clock-v1', parameters={'language': track.language, 'operation': operation_type})
+                    input_refs = [f'timeline:{source_version.id}']
+                    if updated_plan.narration_audio_path and updated_plan.narration_audio_path.strip():
+                        input_refs.append(updated_plan.narration_audio_path)
+                    if operation_type == 'AlignSubtitleTiming':
+                        input_refs.append(operation_payload['source_audio_ref'])
+                    artifact_ref, transform_id = self.publish_subtitle_text(workspace_id=workspace_id, task_id=task.id, proposal_id=proposal.id, kind='subtitle_compound' if operation_type == 'EditCompoundTimeline' else 'subtitle_retime', input_refs=input_refs, content=render_srt(execution_subtitle_track(track)), engine='subtitle-srt/v1' if operation_type in {'EditCompoundTimeline', 'AlignSubtitleTiming'} else 'timeline-clock-v1', parameters={'language': track.language, 'operation': operation_type},
+                        connection=connection if on_publish is not None else None, on_publish=on_publish)
                     carried_tracks[index] = clone_subtitle_track(track, timeline_version_id=result_version_id, artifact_ref=artifact_ref, transform_id=transform_id)
             except (OSError, ValueError) as exc:
                 raise EditConflict(f'字幕重定时未保存，当前版本保持不变：{exc}') from exc
@@ -876,14 +902,14 @@ class MetadataEditUseCase:
         return (intent, proposal)
 
 
-    def preview_canvas(self, workspace_id, task_id, payload, *, identity, source, draft_only, execution):
+    def preview_canvas(self, workspace_id, task_id, payload, *, identity, source, draft_only, execution, connection=None):
         if payload.aspect_ratio is None or payload.model_fields_set - {'operation_type', 'aspect_ratio', 'fit_mode'}:
             raise EditPreviewRejected(status_code=422, detail='画幅修改需要9:16、16:9或1:1，可同时指定填充或适应')
         task = self.task_or_missing(workspace_id, task_id)
         if source is not None and task.current_timeline_version_id != source['expected_timeline_version_id']:
             raise canvas_version_changed()
-        montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id))
-        base = self.ensure_montage_base(workspace_id, task, montage, source=source)
+        montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id, connection=connection))
+        base = self.ensure_montage_base(workspace_id, task, montage, source=source, connection=connection)
         if any((clip.locked for clip in montage.clips)):
             raise EditPreviewRejected(status_code=422, detail='改变画幅会影响所有镜头，请先解锁镜头')
         if montage.aspect_ratio == payload.aspect_ratio and (payload.fit_mode is None or all((clip.fit_mode == payload.fit_mode for clip in montage.clips))):
@@ -908,12 +934,12 @@ class MetadataEditUseCase:
             raise EditPreviewRejected(status_code=403, detail=str(exc)) from exc
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise EditPreviewRejected(status_code=422, detail=str(exc) if isinstance(exc, ValueError) else '画幅预览失败，请检查素材与本机FFmpeg') from exc
-        if self.repository.task_records.get_creation_task(workspace_id, task_id).current_timeline_version_id != base.id:
+        if self.repository.task_records.get_creation_task(workspace_id, task_id, connection=connection).current_timeline_version_id != base.id:
             raise canvas_version_changed()
         now = utc_now()
-        intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=f'画幅改为{payload.aspect_ratio}', context_stage='montage', selected_object_refs=[], playhead_ms=None, intent_type='canvas', scope={'kind': 'timeline'}, constraints={'preserve_narration': True}, confidence=1, status='interpreted', created_at=now), source=source)
-        cover = self.cover_asset_for_version(workspace_id, task_id, base)
-        proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=f'整片改为{payload.aspect_ratio}；配音、字幕文字和时轴不变。', target_refs=[f'timeline:{base.id}'], operation={'operation_type': 'ChangeCanvas', 'payload': {'base_version_id': base.id, 'aspect_ratio': payload.aspect_ratio, 'fit_mode': payload.fit_mode}}, invalidated_refs=[*logical_montage_output_refs(montage), *([cover.artifact_ref] if cover and cover.artifact_ref else [])], preview={**{side: {'ref': f'timeline:{base.id}', 'label': label, 'detail': '草稿参数已计算；应用时保存新版本，不自动生成媒体。'} for side, label in (('before', '当前草稿'), ('after', '修改后草稿'))}, **{side: {'ref': record.logical_ref, 'label': ratio, 'detail': '第一镜头最多5秒的静音画面预览；字幕将按新画幅重新排版。', 'video_url': f'/api/creation-tasks/{task_id}/visual/artifacts/{record.id}'} for side, ratio, record in zip(('before', 'after'), (montage.aspect_ratio, payload.aspect_ratio), records)}}, external_effects=['影响所有镜头，封面需重新生成；撤销可恢复。', '适应模式完整保留画面，可能留黑边；填充模式按裁切位置裁掉超出部分。'], status='proposed', created_at=now, updated_at=now))
+        intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=f'画幅改为{payload.aspect_ratio}', context_stage='montage', selected_object_refs=[], playhead_ms=None, intent_type='canvas', scope={'kind': 'timeline'}, constraints={'preserve_narration': True}, confidence=1, status='interpreted', created_at=now), source=source, connection=connection)
+        cover = self.cover_asset_for_version(workspace_id, task_id, base, connection=connection)
+        proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=f'整片改为{payload.aspect_ratio}；配音、字幕文字和时轴不变。', target_refs=[f'timeline:{base.id}'], operation={'operation_type': 'ChangeCanvas', 'payload': {'base_version_id': base.id, 'aspect_ratio': payload.aspect_ratio, 'fit_mode': payload.fit_mode}}, invalidated_refs=[*logical_montage_output_refs(montage), *([cover.artifact_ref] if cover and cover.artifact_ref else [])], preview={**{side: {'ref': f'timeline:{base.id}', 'label': label, 'detail': '草稿参数已计算；应用时保存新版本，不自动生成媒体。'} for side, label in (('before', '当前草稿'), ('after', '修改后草稿'))}, **{side: {'ref': record.logical_ref, 'label': ratio, 'detail': '第一镜头最多5秒的静音画面预览；字幕将按新画幅重新排版。', 'video_url': f'/api/creation-tasks/{task_id}/visual/artifacts/{record.id}'} for side, ratio, record in zip(('before', 'after'), (montage.aspect_ratio, payload.aspect_ratio), records)}}, external_effects=['影响所有镜头，封面需重新生成；撤销可恢复。', '适应模式完整保留画面，可能留黑边；填充模式按裁切位置裁掉超出部分。'], status='proposed', created_at=now, updated_at=now), connection=connection)
         return (intent, proposal)
 
 

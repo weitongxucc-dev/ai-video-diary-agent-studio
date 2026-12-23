@@ -14,6 +14,7 @@ const labels: Record<string, string> = {
   planning: "正在准备",
   running: "正在处理",
   retrying: "正在重试",
+  needs_confirmation: "等你决定",
   waiting_user: "等你决定",
   waiting_resource: "等待资源",
   interrupted: "等待恢复",
