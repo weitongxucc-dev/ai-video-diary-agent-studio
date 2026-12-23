@@ -34,7 +34,7 @@ import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStorybo
 import { completedLocalEditReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
-import { assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
+import { assistantRunningTurn, assistantLatestWorkTurn, assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
 import { AssistantAgentRunStatusSlot } from "./AssistantAgentRunStatusSlot";
 
 const commandDescriptions: Record<string, { title: string; description: string; icon: typeof Plus }> = {
@@ -456,7 +456,7 @@ export function AssistantConversationHeaderActions({ state, conversationScopeLab
   state: Conversation; conversationScopeLabel: string; materialScope?: boolean; showTitle?: boolean; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void; children?: ReactNode; legacyHistory?: ReactNode;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
-  const running = state.conversation?.turns.at(-1)?.status === "running";
+  const running = Boolean(assistantRunningTurn(state.conversation));
   const disabled = state.loading || busy || running;
 
   const scopeLabel = state.conversation?.scope_kind === "task"
@@ -1000,7 +1000,7 @@ export function AssistantConversationPanel({
   const conversation = state.conversation;
   const model = useTaskLlmConnection(conversation, taskModel, state.refresh, taskModelMember);
   const conversationId = conversation?.id;
-  const latestTurn = conversation?.turns.at(-1);
+  const latestTurn = assistantLatestWorkTurn(conversation);
   const agentRunId = assistantTurnAgentRunId(latestTurn);
   const [agentRunTrajectory, setAgentRunTrajectory] = useState<AgentRunTrajectory | null>(null);
   useEffect(() => {
@@ -1055,8 +1055,9 @@ export function AssistantConversationPanel({
       expanded.set(key, open);
     },
   };
-  const currentRunning = conversation?.turns.at(-1)?.status === "running";
-  const lastTurnId = conversation?.turns.at(-1)?.id;
+  const runningTurn = assistantRunningTurn(conversation);
+  const currentRunning = Boolean(runningTurn);
+  const lastTurnId = runningTurn?.id;
   const stopping = Boolean(lastTurnId && stoppingTurn === lastTurnId);
   async function stopCurrentTurn() {
     if (!lastTurnId || stopping) return;
@@ -1104,7 +1105,7 @@ export function AssistantConversationPanel({
   }
   const pendingInputs = [...inputs.values()].filter(({ item }) => item.status === "accepted" || item.status === "consumed");
   const goalProgress = assistantConversationGoal(conversation);
-  const attachmentTurnRunning = currentRunning && Boolean(turns.at(-1)?.turn_pdf || turns.at(-1)?.turn_video
+  const attachmentTurnRunning = currentRunning && Boolean(runningTurn?.turn_pdf || runningTurn?.turn_video
     || selection?.items.some(item => item.kind === "turn_pdf" || item.kind === "turn_video"));
   const acceptsQueuedInput = (currentRunning && !attachmentTurnRunning) || Boolean(conversation?.scope_kind === "task" && goalProgress
     && ["running","waiting_result","waiting_adoption","waiting_identity","waiting_unknown"].includes(goalProgress.goal.status));
@@ -1142,7 +1143,7 @@ export function AssistantConversationPanel({
     : !input.trim() ? "先填写对话要求"
       : !isLocalCommand && staleTimelineReference ? "引用来自较早的作品版本，请移除或重新引用"
       : attachmentTurnRunning ? "含本地附件的首轮结束后，可另发要求"
-      : acceptsQueuedInput ? "要求将持久保存，等待 Agent 处理；已提交动作不会追改"
+      : acceptsQueuedInput ? "可在这里追加要求。已提交的修改需要另行调整"
         : busy ? "本轮正在处理，请稍后再发送"
           : isLocalCommand ? capabilityRead.status === "unavailable" ? "请重新读取可用命令"
             : !capabilities ? "正在读取可用命令" : "Enter 执行本地会话操作；无效命令不会发送给模型"

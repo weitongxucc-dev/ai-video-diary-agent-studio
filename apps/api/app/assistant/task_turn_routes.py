@@ -22,6 +22,7 @@ from app.assistant.turn_control import AssistantProcessReleaseError
 from app.assistant.task_business_adapter import TaskBusinessAdapter
 from app.creation.native_task_operations import NativeOperationHandler
 from app.assistant.input_delivery import AssistantInputDelivery
+from app.assistant.inputs import AssistantInputConflict, answer_progress, is_progress_question
 from app.assistant.projection import _safe_compaction_event
 from app.assistant.result_projection import (
     resolve_quality_continuation, resolve_segment_revision, resolve_timeline_restore,
@@ -45,7 +46,7 @@ def task_access_unavailable_detail():
 
 
 class TaskTurnHTTPAdapter:
-    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, exact_case_for, stopped, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for, agent_run_finalize=None):
+    def __init__(self, *, conversations_for, window_case_for, workspace_for, read_task, read_task_record, read_caller, content_visible, read_member, conversation_owner, member_scope, clean_text, safe_text, validate_reference, profile_snapshot, knowledge_snapshot, access_task, read_subtitles, resolve_scope, read_timeline, timeline_for_task, clip_material, material_snapshot, settings_for, connection_access, continuation_access, selected_settings_for, read_goal_plan, goal_shutting_down, runtime_for, local_token, request_actor, require_actor, native_handler, run_task, exact_case_for, stopped, register_control, forget_control, stop_control, stream_for, applied_edit, storyboard, script_tool, related_media, edit_request, media_binding, completed_media, read_media, read_script, bound_execution, bind_observation, bind_execution, read_proposal, read_intent, render_edit_preview, read_event, list_events, goal_for, bind_goal_scope, wake, read_quality, read_window, read_segment, read_restore, generation_for, agent_run_finalize=None, read_task_progress=None):
         self._conversations_for = conversations_for
         self._window_case_for = window_case_for
         self._workspace_for = workspace_for
@@ -112,6 +113,7 @@ class TaskTurnHTTPAdapter:
         self._read_restore = read_restore
         self._generation_for = generation_for
         self._agent_run_finalize = agent_run_finalize
+        self._read_task_progress = read_task_progress
 
     def case(self):
         return task.TaskAssistantTurnUseCase(conversations_for=self._conversations_for,
@@ -146,7 +148,45 @@ class TaskTurnHTTPAdapter:
                            claimed_turn_id=claim["turn_id"])
 
     def execute(self, task_id, request, payload, on_event=None):
+        if is_progress_question(payload.message) and not getattr(request.state, 'direct_turn_admission', None):
+            return self._answer_progress(task_id, request, payload, on_event)
         return self._drive(self.case().turn(self.command(task_id, payload)), request, on_event=on_event)
+
+    def dispatch_follow_up(self, task_id, request, payload, binding):
+        request.state.conversation_input = binding
+        try:
+            return self.execute(task_id, request, payload)
+        finally:
+            del request.state.conversation_input
+
+    def _answer_progress(self, task_id, request, payload, on_event):
+        workspace_id, member_id, conversation = self._conversation_owner(request, str(payload.conversation_id))
+        if conversation['scope_kind'] != 'task' or conversation['scope_id'] != task_id:
+            raise HTTPException(404, '暂时无法打开这个作品。')
+        work = self._read_task(workspace_id, task_id)
+        if not self._content_visible(request, workspace_id, work.visibility, work.owner_user_id):
+            raise HTTPException(404, '暂时无法打开这个作品。')
+        message = payload.message.strip()
+        if self._clean_text(message, workspace_id) != message:
+            raise HTTPException(422, '请勿在对话中粘贴密钥或口令。')
+        reference_version = payload.expected_reference_version
+        if reference_version is None and conversation['selected_reference'] is None:
+            reference_version = conversation['reference_version']
+        try:
+            turn_id, reply = answer_progress(self._conversations_for(), self._read_task_progress, request,
+                conversation=conversation, task_id=task_id, request_id=str(payload.client_request_id),
+                message=message, stage=payload.context_stage, draft_version=payload.expected_draft_version,
+                reference_version=reference_version, reference=conversation['selected_reference'])
+        except AssistantInputConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, '暂时无法打开这段对话。草稿已保留。') from exc
+        draft_version = payload.expected_draft_version + 1
+        if on_event is not None:
+            on_event({'type': 'turn_started', 'turn_id': turn_id, 'turn_state': 'completed',
+                      'draft_version': draft_version})
+        return CreationTaskAssistantTurnResponse(reply=reply, provider='local', model='作品进度',
+            turn_id=turn_id, draft_version=draft_version)
 
     def finish(self, task_id, request, payload, turn_id, reply, preview, trusted_stage):
         return self._drive(self.case().finish(task_id, payload, turn_id, reply, preview, trusted_stage), request)
@@ -154,6 +194,9 @@ class TaskTurnHTTPAdapter:
     def begin(self, request, conversation_id, scope_kind, scope_id, message, client_request_id,
               expected_draft_version, request_context, on_event, *, expected_reference_version=None,
               authorize_replay=None):
+        binding = getattr(request.state, 'conversation_input', None)
+        if binding is not None:
+            request_context = {**request_context, 'conversation_input': binding}
         return self._drive(self._admission().begin(conversation_id, scope_kind, scope_id, message,
             client_request_id, expected_draft_version, request_context,
             expected_reference_version=expected_reference_version, authorize_replay=authorize_replay,

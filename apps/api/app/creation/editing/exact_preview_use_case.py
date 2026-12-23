@@ -2,14 +2,17 @@
 from app.creation.plan_contracts import creation_plan_payload
 from collections import Counter
 import json
-from app.assistant_goal_continuation import GoalResultProjection
+import sqlite3
+from app.assistant_goal_continuation import GoalProjectionRejected, GoalResultProjection
 from dataclasses import asdict, dataclass, replace
-from contextlib import nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from uuid import uuid4
+
+from pydantic import ValidationError
 
 from app.audio_timeline import AudioEditRequest, apply_montage_audio_edit
 from app.creation.clip_preview import ClipPreviewCommand, ClipPreviewConflict, ClipPreviewUnavailable, needs_full_visual_preview
-from app.creation.contracts import EditIntent, EditProposal, TaskEvent
+from app.creation.contracts import EditIntent, EditOperation, EditProposal, TaskEvent
 from app.creation.editing.audio_edit_use_case import AudioEditRejected
 from app.creation.execution_control import ExecutionControlRejected
 from app.media.picture_preview import PicturePreviewRejected
@@ -232,11 +235,12 @@ class ExactPreviewUseCase:
         return {**source,'assistant_turn_id':str(payload.assistant_turn_id),
             **{key:origin[key] for key in ('conversation_id','raw_command','input_id','input_turn_id') if key in origin}}
 
-    def _seal_request_origin(self, task, event_id, source, actor):
+    def _seal_request_origin(self, task, event_id, source, actor, *, connection=None):
         if event_id is None:
             return
-        with self.repository._connect() as conn:
-            conn.execute('BEGIN IMMEDIATE')
+        with (self.repository.connection_factory() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute('BEGIN IMMEDIATE')
             if self.metadata.write_guard is not None:
                 self.metadata.write_guard(conn)
             claim=self.repository.execution_records.get_task_event(task.workspace_id,event_id,connection=conn)
@@ -579,24 +583,24 @@ class ExactPreviewUseCase:
         return (intent, proposal)
 
 
-    def preview_legacy(self, workspace_id, task_id, payload, *, source):
+    def preview_legacy(self, workspace_id, task_id, payload, *, source, connection=None):
         task = self.metadata.task_or_missing(workspace_id, task_id)
         if payload.operation_type not in {'UpdateSubtitleCue', 'ConfigureSubtitleTrack', 'GenerateCoverFromFrame'}:
             raise EditPreviewRejected(status_code=422, detail='该精确操作尚未迁移到预览确认入口')
         try:
-            montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id))
+            montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id, connection=connection))
         except KeyError as exc:
             raise EditPreviewRejected(status_code=404, detail='creation task montage plan not found') from exc
-        base_version = self.metadata.ensure_montage_base(workspace_id, task, montage, source=source)
-        task = self.repository.task_records.get_creation_task(workspace_id, task_id)
-        tracks = self.metadata.current_subtitle_tracks(workspace_id, task, current_version=base_version, montage=montage)
+        base_version = self.metadata.ensure_montage_base(workspace_id, task, montage, source=source, connection=connection)
+        task = self.repository.task_records.get_creation_task(workspace_id, task_id, connection=connection)
+        tracks = self.metadata.current_subtitle_tracks(workspace_id, task, current_version=base_version, montage=montage, connection=connection)
         now = utc_now()
         if payload.operation_type == 'GenerateCoverFromFrame':
             summary, target_refs, operation_payload, preview, effects = self.metadata.cover_description(montage, base_version, payload)
         else:
             summary, target_refs, operation_payload, preview, effects = self.subtitles.legacy_description(task, montage, base_version, tracks, payload, self.translation_provider)
-        intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=f'精确操作：{summary}', context_stage='review' if task.stage == 'review' else 'montage', selected_object_refs=target_refs, playhead_ms=round((payload.frame_time_seconds or 0) * 1000) if payload.operation_type == 'GenerateCoverFromFrame' else None, intent_type='exact_subtitle_cover_edit', scope={'kind': payload.operation_type}, constraints={'preserve_narration': True, 'preserve_clips': True}, confidence=1.0, status='interpreted', created_at=now), source=source)
-        proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=summary, target_refs=target_refs, operation={'operation_type': payload.operation_type, 'payload': operation_payload}, invalidated_refs=logical_montage_output_refs(montage) if payload.operation_type != 'GenerateCoverFromFrame' else [], preview=preview, external_effects=effects, created_at=now, updated_at=now))
+        intent = self.repository.edit_records.create_edit_intent(EditIntent(id=f'intent_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, raw_command=f'精确操作：{summary}', context_stage='review' if task.stage == 'review' else 'montage', selected_object_refs=target_refs, playhead_ms=round((payload.frame_time_seconds or 0) * 1000) if payload.operation_type == 'GenerateCoverFromFrame' else None, intent_type='exact_subtitle_cover_edit', scope={'kind': payload.operation_type}, constraints={'preserve_narration': True, 'preserve_clips': True}, confidence=1.0, status='interpreted', created_at=now), source=source, connection=connection)
+        proposal = self.repository.edit_records.create_edit_proposal(EditProposal(id=f'proposal_{uuid4().hex}', workspace_id=workspace_id, task_id=task_id, intent_id=intent.id, summary=summary, target_refs=target_refs, operation={'operation_type': payload.operation_type, 'payload': operation_payload}, invalidated_refs=logical_montage_output_refs(montage) if payload.operation_type != 'GenerateCoverFromFrame' else [], preview=preview, external_effects=effects, created_at=now, updated_at=now), connection=connection)
         return (intent, proposal)
 
     def prepare_source(self, workspace_id, task_id, arguments, actor):
@@ -780,91 +784,177 @@ class ExactPreviewUseCase:
         raise EditPreviewRejected(409, '此操作不能直接保存，请使用对应预览与采用入口')
 
     def apply(self, task, actor, payload, *, identity, origin=None, expected_input_id=None):
-        from app.schemas import EXACT_EDIT_FIELDS, EXACT_MONTAGE_REQUIRED_FIELDS
-        from app.creation.editing.subtitle_use_case import is_subtitle_edit, SubtitleNoChange, SubtitleTargetMissing, SubtitlePreviewFailed
+        if payload.operation_type in {
+            'ChangePersonSegment', 'RegeneratePersonRender', 'RegenerateNarrationSegment', 'GenerateCoverFromFrame',
+        }:
+            raise EditPreviewRejected(409, '请先预览这项修改，确认满意后再采用。')
+
+        prepared_material = self._prepare_apply_material(task, identity, payload)
+
+        with ExitStack() as rollback_files:
+            def track_publication(path):
+                rollback_files.callback(path.unlink, missing_ok=True)
+
+            with closing(self.repository.connection_factory()) as conn, conn:
+                conn.execute('BEGIN IMMEDIATE')
+                result = self._apply_in_transaction(task, actor, payload, identity=identity, origin=origin,
+                    expected_input_id=expected_input_id, connection=conn, on_publish=track_publication,
+                    prepared_material=prepared_material)
+            if isinstance(result, EditPreviewRejected):
+                raise result
+            rollback_files.pop_all()
+        return result
+
+    def _prepare_apply_material(self, task, identity, payload):
+        if (payload.operation_type not in {'ReplaceClip', 'InsertClip', 'InsertClipAtPlayhead', 'OverwriteClipAtPlayhead'}
+                or not payload.asset_id or not task.montage_plan_id or self.metadata.task_authorizations is None):
+            return None
+        if payload.request_id is not None:
+            try:
+                GoalResultProjection(self.repository, self.conversations).request_claim(
+                    task, identity['member_id'], str(payload.request_id), 'apply')
+            except GoalProjectionRejected as exc:
+                if exc.status_code != 404:
+                    raise
+            else:
+                return None
+        montage = creation_task_montage_plan_from_payload(
+            self.repository.get_creation_task_montage_plan(task.workspace_id, task.id))
+        introduced = {payload.asset_id} - {clip.asset_id for clip in montage.clips if not clip.person_render_id}
+        if introduced:
+            return introduced, self.metadata.task_authorizations.prepare_material_edit(task, identity, introduced)
+        return None
+
+    def _apply_in_transaction(self, task, actor, payload, *, identity, origin, expected_input_id,
+                              connection, on_publish, prepared_material):
+        from app.creation.editing.subtitle_use_case import SubtitleNoChange, SubtitleTargetMissing, SubtitlePreviewFailed
+
         inputs = payload.model_dump(mode='json', exclude_unset=True)
         event_id, replay = self.metadata.begin(task, identity['member_id'], payload.request_id,
-            inputs, phase='apply')
+            inputs, phase='apply', connection=connection)
         if replay is not None:
-            self._verify_request_replay(task,event_id,actor,payload,origin,expected_input_id)
+            self._verify_request_replay(task, event_id, actor, payload, origin, expected_input_id)
             status, value = self.edit_result(replay)
             result = ExactEditResult(status, value, replay.recorded_projection is None)
-            return self._record(task,event_id,result) if replay.recorded_projection is None else result
+            if replay.recorded_projection is None:
+                self.repository.execution_records.save_edit_request_result(task, event_id,
+                    status_code=status, response=value, connection=connection)
+            return result
+        if event_id is not None:
+            provenance = self._request_origin(task, payload, identity, actor, origin, expected_input_id)
+            self._seal_request_origin(task, event_id, provenance, actor, connection=connection)
+        connection.execute('SAVEPOINT exact_apply')
         try:
-            if event_id is not None:
-                provenance=self._request_origin(task,payload,identity,actor,origin,expected_input_id)
-                self._seal_request_origin(task,event_id,provenance,actor)
             payload, source = self._source(task, payload, identity, actor, origin, expected_input_id)
-            if source and source.get('protect_manual_timeline_draft'):
-                raise EditPreviewRejected(409, {'error': 'manual_timeline_draft_pending', 'reason': MANUAL_TIMELINE_DRAFT_PENDING_REASON,
-                                               'submission_effect': 'not_submitted'})
-            if (payload.operation_type == 'UpdateSubtitleCue' and payload.track_id is None
-                    and (payload.start_seconds is not None or payload.end_seconds is not None)):
-                raise EditPreviewRejected(422, {'error': 'subtitle_cue_rejected',
-                    'reason': '修改字幕时码须指定当前字幕轨。', 'submission_effect': 'not_submitted'})
-            if (payload.operation_type in PICTURE_METADATA_OPERATIONS | CLIP_METADATA_OPERATIONS
-                    or payload.operation_type == 'EditAudioTimeline'
-                    or payload.operation_type == 'ConfigureSubtitleTrack' and payload.subtitle_display is not None
-                    or payload.operation_type == 'UpdateSubtitleCue' and payload.track_id is None):
-                values = payload.action_values()
-                values.pop('operation_type')
-                required = ({'cue_id', 'text'} if payload.operation_type == 'UpdateSubtitleCue' else
-                    EXACT_MONTAGE_REQUIRED_FIELDS.get(payload.operation_type, set()) | ({'clip_id'} if payload.operation_type in CLIP_METADATA_OPERATIONS else set()))
-                if set(values) - EXACT_EDIT_FIELDS[payload.operation_type] or any(values.get(key) is None for key in required):
-                    raise EditPreviewRejected(422, '精确编辑包含其他操作字段或缺少必要字段')
-                values['base_version_id'] = source['expected_timeline_version_id'] if source else task.current_timeline_version_id
-                command = metadata_edit_command(task, identity, payload.operation_type, values, source=source)
-                audio_edit = self.audio_request(payload, command.base_version_id) if payload.operation_type == 'EditAudioTimeline' else None
-                outcome = self.metadata.save(task, command, audio_edit=audio_edit, audio_actor=actor)
-            elif payload.operation_type == 'AddFirstSubtitleCue':
-                values = payload.action_values()
-                values.pop('operation_type')
-                if (source is None or not source.get('request_id') or not source.get('expected_timeline_version_id')
-                        or any(values.get(key) is None for key in EXACT_EDIT_FIELDS[payload.operation_type])):
-                    raise EditPreviewRejected(422, '请明确填写首条字幕，并绑定当前版本和保存请求')
-                command = metadata_edit_command(task, identity, payload.operation_type,
-                    {**values, 'base_version_id': source['expected_timeline_version_id']}, source=source)
-                outcome = self.subtitles.add_first_cue(task, command)
-            elif payload.operation_type in LINKED_EDIT_OPERATIONS:
-                task, values = self.prepare_linked(task.workspace_id, task.id, payload)
-                command = self.linked_command(task, identity, payload.operation_type,
-                    {'base_version_id': task.current_timeline_version_id, **values}, source=source, reader_identity=identity)
-                outcome = self.linked.apply(command)
-            elif is_subtitle_edit(payload.operation_type, payload.model_dump(exclude_unset=True)):
-                command = metadata_edit_command(task, identity, payload.operation_type,
-                    {'base_version_id': task.current_timeline_version_id, **subtitle_values(payload)}, source=source)
-                outcome = self.subtitles.apply(command)
-            else:
-                _intent, proposal = self.preview(task.workspace_id,task.id,payload,identity=identity,
-                    actor=actor,source=source,draft_only=True,execution=None,reader_identity=identity)
-                outcome = self.confirm(task,proposal,identity=identity,reader_identity=identity,actor=actor,source=source)
-            if isinstance(outcome,ExactEditResult):
-                result=outcome
-            else:
-                status, value = self.edit_result(outcome)
-                result = ExactEditResult(status, value, not isinstance(outcome, MetadataEditReplay))
-        except (EditPreviewRejected,AudioEditRejected,PicturePreviewRejected,ExecutionControlRejected) as exc:
-            if refusal := _media_root_refusal(exc):
-                raise self._failure(task, event_id, exc.status_code, refusal) from exc
-            self.record_request_result(task, event_id, status_code=exc.status_code, response={'detail': exc.detail})
-            raise
+            result = self._apply_change(task, actor, payload, identity=identity, source=source,
+                connection=connection, on_publish=on_publish, prepared_material=prepared_material)
+        except (EditPreviewRejected, AudioEditRejected, PicturePreviewRejected, ExecutionControlRejected) as exc:
+            return self._rolled_back_apply(task, event_id, connection, exc.status_code,
+                _media_root_refusal(exc) or exc.detail, exc)
         except SubtitleNoChange as exc:
-            raise self._failure(task, event_id, exc.details['status_code'], {k:v for k,v in exc.details.items() if k != 'status_code'}) from exc
+            return self._rolled_back_apply(task, event_id, connection, exc.details['status_code'],
+                {key: value for key, value in exc.details.items() if key != 'status_code'}, exc)
         except (SubtitleTargetMissing, InsertMaterialMissing) as exc:
-            raise self._failure(task, event_id, 404, exc.args[0]) from exc
+            return self._rolled_back_apply(task, event_id, connection, 404, exc.args[0], exc)
         except LinkedEditInputError as exc:
-            raise self._failure(task, event_id, 422, str(exc)) from exc
+            return self._rolled_back_apply(task, event_id, connection, 422, str(exc), exc)
         except InsertSourceRangeError as exc:
-            raise self._failure(task, event_id, 400, str(exc)) from exc
+            return self._rolled_back_apply(task, event_id, connection, 400, str(exc), exc)
         except SubtitlePreviewFailed as exc:
-            raise self._failure(task, event_id, 422, str(exc.original)) from exc
+            return self._rolled_back_apply(task, event_id, connection, 422, str(exc.original), exc)
         except PermissionError as exc:
-            raise self._failure(task, event_id, 403, str(exc)) from exc
+            return self._rolled_back_apply(task, event_id, connection, 403, str(exc), exc)
+        except ValidationError as exc:
+            return self._rolled_back_apply(task, event_id, connection, 409,
+                '当前作品缺少可用于这项修改的信息。请查看作品后再保存。', exc)
         except (ValueError, KeyError, OSError) as exc:
             if refusal := _media_root_refusal(exc):
-                raise self._failure(task, event_id, 422, refusal) from exc
-            raise self._failure(task, event_id, 409, str(exc)) from exc
-        return self._record(task, event_id, result)
+                return self._rolled_back_apply(task, event_id, connection, 422, refusal, exc)
+            return self._rolled_back_apply(task, event_id, connection, 409, str(exc), exc)
+        connection.execute('RELEASE exact_apply')
+        if event_id is not None:
+            self.repository.execution_records.save_edit_request_result(task, event_id,
+                status_code=result.status_code, response=result.value, connection=connection)
+        return result
+
+    def _rolled_back_apply(self, task, event_id, connection, status, detail, cause):
+        storage_error = cause
+        while storage_error is not None:
+            if isinstance(storage_error, sqlite3.Error):
+                raise storage_error
+            storage_error = storage_error.__cause__
+        connection.execute('ROLLBACK TO exact_apply')
+        connection.execute('RELEASE exact_apply')
+        if event_id is not None:
+            self.repository.execution_records.save_edit_request_result(task, event_id,
+                status_code=status, response={'detail': detail}, connection=connection)
+        rejected = EditPreviewRejected(status, detail)
+        rejected.__cause__ = cause
+        return rejected
+
+    def _apply_change(self, task, actor, payload, *, identity, source, connection, on_publish, prepared_material):
+        from app.schemas import EXACT_EDIT_FIELDS, EXACT_MONTAGE_REQUIRED_FIELDS
+        from app.creation.editing.subtitle_use_case import is_subtitle_edit
+
+        if source and source.get('protect_manual_timeline_draft'):
+            raise EditPreviewRejected(409, {'error': 'manual_timeline_draft_pending', 'reason': MANUAL_TIMELINE_DRAFT_PENDING_REASON,
+                                           'submission_effect': 'not_submitted'})
+        if (payload.operation_type == 'UpdateSubtitleCue' and payload.track_id is None
+                and (payload.start_seconds is not None or payload.end_seconds is not None)):
+            raise EditPreviewRejected(422, {'error': 'subtitle_cue_rejected',
+                'reason': '修改字幕时码须指定当前字幕轨。', 'submission_effect': 'not_submitted'})
+        if (payload.operation_type in PICTURE_METADATA_OPERATIONS | CLIP_METADATA_OPERATIONS
+                or payload.operation_type == 'EditAudioTimeline'
+                or payload.operation_type == 'ConfigureSubtitleTrack' and payload.subtitle_display is not None
+                or payload.operation_type == 'UpdateSubtitleCue' and payload.track_id is None):
+            values = payload.action_values()
+            values.pop('operation_type')
+            required = ({'cue_id', 'text'} if payload.operation_type == 'UpdateSubtitleCue' else
+                EXACT_MONTAGE_REQUIRED_FIELDS.get(payload.operation_type, set()) | ({'clip_id'} if payload.operation_type in CLIP_METADATA_OPERATIONS else set()))
+            if set(values) - EXACT_EDIT_FIELDS[payload.operation_type] or any(values.get(key) is None for key in required):
+                raise EditPreviewRejected(422, '精确编辑包含其他操作字段或缺少必要字段')
+            values['base_version_id'] = source['expected_timeline_version_id'] if source else task.current_timeline_version_id
+            command = metadata_edit_command(task, identity, payload.operation_type, values, source=source)
+            audio_edit = self.audio_request(payload, command.base_version_id) if payload.operation_type == 'EditAudioTimeline' else None
+            outcome = self.metadata.save(task, command, audio_edit=audio_edit, audio_actor=actor,
+                connection=connection, on_publish=on_publish, prepared_material=prepared_material)
+        elif payload.operation_type == 'AddFirstSubtitleCue':
+            values = payload.action_values()
+            values.pop('operation_type')
+            if (source is None or not source.get('request_id') or not source.get('expected_timeline_version_id')
+                    or any(values.get(key) is None for key in EXACT_EDIT_FIELDS[payload.operation_type])):
+                raise EditPreviewRejected(422, '请明确填写首条字幕，并绑定当前版本和保存请求')
+            command = metadata_edit_command(task, identity, payload.operation_type,
+                {**values, 'base_version_id': source['expected_timeline_version_id']}, source=source)
+            outcome = self.subtitles.add_first_cue(task, command, connection=connection, on_publish=on_publish)
+        elif payload.operation_type in LINKED_EDIT_OPERATIONS:
+            task, values = self.prepare_linked(task.workspace_id, task.id, payload)
+            command = self.linked_command(task, identity, payload.operation_type,
+                {'base_version_id': task.current_timeline_version_id, **values}, source=source, reader_identity=identity)
+            outcome = self.linked.apply(command, connection=connection, on_publish=on_publish,
+                prepared_material=prepared_material)
+        elif is_subtitle_edit(payload.operation_type, payload.model_dump(exclude_unset=True)):
+            command = metadata_edit_command(task, identity, payload.operation_type,
+                {'base_version_id': task.current_timeline_version_id, **subtitle_values(payload)}, source=source)
+            outcome = self.subtitles.apply(command, connection=connection, on_publish=on_publish)
+        elif payload.operation_type == 'ChangeCanvas':
+            _intent, proposal = self.metadata.preview_canvas(task.workspace_id, task.id, payload,
+                identity=identity, source=source, draft_only=True, execution=None, connection=connection)
+            task = self.repository.task_records.get_creation_task(task.workspace_id, task.id, connection=connection)
+            outcome = self.metadata.confirm(task, proposal, identity=identity, reader_identity=identity,
+                source=source, connection=connection)
+        else:
+            _intent, proposal = self.preview_legacy(task.workspace_id, task.id, payload,
+                source=source, connection=connection)
+            task = self.repository.task_records.get_creation_task(task.workspace_id, task.id, connection=connection)
+            outcome = self.subtitles.confirm_legacy(task, proposal, translation_provider=self.translation_provider,
+                connection=connection, on_publish=on_publish)
+        if isinstance(outcome, EditOperation):
+            outcome = self.metadata.result_for(task, outcome, connection=connection)
+        if isinstance(outcome, ExactEditResult):
+            return outcome
+        status, value = self.edit_result(outcome)
+        return ExactEditResult(status, value, not isinstance(outcome, MetadataEditReplay))
 
     def submit_preview(self, runtime_for, actor, task, payload, *, identity, project_media, origin=None, expected_input_id=None, draft_only=False):
         event_id = None

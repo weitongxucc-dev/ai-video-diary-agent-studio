@@ -73,7 +73,7 @@ class SubtitleEditUseCase:
         self.repository = repository
         self.montage_edits = montage_edits
 
-    def add_first_cue(self, task, command: EditCommand):
+    def add_first_cue(self, task, command: EditCommand, *, connection=None, on_publish=None):
         check_command(task, command)
         workspace_id, task_id = command.workspace_id, command.task_id
         base = self.repository.timeline_records.get_timeline_version(workspace_id, command.base_version_id)
@@ -118,7 +118,8 @@ class SubtitleEditUseCase:
         reference, transform = self.montage_edits.publish_subtitle_text(
             workspace_id=workspace_id, task_id=task_id, proposal_id=proposal.id,
             kind='subtitle_cue_add', input_refs=[f'timeline:{base.id}'],
-            content=content, engine='subtitle-srt/v1', parameters={'language': track.language})
+            content=content, engine='subtitle-srt/v1', parameters={'language': track.language},
+            connection=connection, on_publish=on_publish)
         track = replace(track, artifact_ref=reference, transform_id=transform)
         verifier = EditSourceVerifier(self.repository, identity=command.actor_identity)
         command = verifier.bind_affected(command, montage, montage)
@@ -128,22 +129,23 @@ class SubtitleEditUseCase:
                 workspace_id=workspace_id, task=task, proposal=proposal, base_version=base,
                 updated_plan=montage, operation_type=command.operation_type, operation_payload=operation_payload,
                 edited_subtitle_tracks=[track], direct_command=command, direct_intent=intent,
-                direct_source_verifier=verifier, result_version_id=version_id)
+                direct_source_verifier=verifier, result_version_id=version_id, connection=connection,
+                on_publish=on_publish)
         except EditConflict as exc:
             if not isinstance(exc.__cause__, TimelineVersionConflict):
                 raise
             raise first_subtitle_rejected(409, '时间线已变化，请重新读取当前作品') from exc
 
-    def prepare_preview(self, command: EditCommand) -> PreparedSubtitleEdit:
+    def prepare_preview(self, command: EditCommand, *, connection=None) -> PreparedSubtitleEdit:
         if not is_subtitle_edit(command.operation_type, command.values):
             raise ValueError('提案不是纯字幕编辑')
-        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id)
-        montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(command.workspace_id, task.id))
-        base = self.montage_edits.ensure_montage_base(command.workspace_id, task, montage, source=command.source)
-        task = self.repository.task_records.get_creation_task(command.workspace_id, task.id)
+        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id, connection=connection)
+        montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(command.workspace_id, task.id, connection=connection))
+        base = self.montage_edits.ensure_montage_base(command.workspace_id, task, montage, source=command.source, connection=connection)
+        task = self.repository.task_records.get_creation_task(command.workspace_id, task.id, connection=connection)
         command_base = command.base_version_id if command.base_version_id is not None else base.id
         command = replace(command, base_version_id=command_base, values={**command.values, 'base_version_id': command_base})
-        tracks = self.montage_edits.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=montage)
+        tracks = self.montage_edits.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=montage, connection=connection)
         style_change = None
         if command.operation_type in SUBTITLE_CONTENT_OPERATIONS:
             change, intent, proposal = prepare_subtitle_content_proposal(task, montage, tracks, command,
@@ -164,20 +166,20 @@ class SubtitleEditUseCase:
             intent, proposal = self._prepare_cue(task, montage, base, tracks, command)
         return PreparedSubtitleEdit(task, base, montage, intent, proposal, style_change)
 
-    def save_preview(self, prepared: PreparedSubtitleEdit):
+    def save_preview(self, prepared: PreparedSubtitleEdit, *, connection=None):
         if prepared.proposal.operation['operation_type'] == 'UpdateSubtitleCue':
             # This original exact-cue inlet registers intent then proposal separately.
-            intent = self.repository.edit_records.create_edit_intent(prepared.intent, source=prepared.intent.constraints.get('request_source'))
-            proposal = self.repository.edit_records.create_edit_proposal(prepared.proposal)
+            intent = self.repository.edit_records.create_edit_intent(prepared.intent, source=prepared.intent.constraints.get('request_source'), connection=connection)
+            proposal = self.repository.edit_records.create_edit_proposal(prepared.proposal, connection=connection)
             return intent, proposal
         return self.repository.edit_adoption.save_clip_preview_proposal(prepared.intent, prepared.proposal,
-            expected_version_id=prepared.base.id)
+            expected_version_id=prepared.base.id, connection=connection)
 
-    def _binding(self, command, proposal_id):
-        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id)
+    def _binding(self, command, proposal_id, *, connection=None):
+        task = self.repository.task_records.get_creation_task(command.workspace_id, command.task_id, connection=connection)
         check_command(task, EditCommand(command.workspace_id, command.task_id, command.actor_identity,
             task.current_timeline_version_id, 'Subtitle', {}))
-        proposal = self.repository.edit_records.get_edit_proposal(command.workspace_id, proposal_id)
+        proposal = self.repository.edit_records.get_edit_proposal(command.workspace_id, proposal_id, connection=connection)
         if proposal.task_id != command.task_id:
             raise KeyError(proposal_id)
         operation, payload = proposal.operation.get('operation_type'), proposal.operation.get('payload')
@@ -185,7 +187,7 @@ class SubtitleEditUseCase:
             raise EditConflict('提案不是纯字幕编辑')
         if operation != command.operation_type or payload != command.values:
             raise EditConflict('原字幕提案输入已变化')
-        source = self.repository.edit_records.get_edit_intent(command.workspace_id, proposal.intent_id).constraints.get('request_source')
+        source = self.repository.edit_records.get_edit_intent(command.workspace_id, proposal.intent_id, connection=connection).constraints.get('request_source')
         if source != command.source:
             raise EditConflict('原提案来源已变化')
         member = command.actor_identity.get('user_id') or command.actor_identity['member_id']
@@ -193,36 +195,36 @@ class SubtitleEditUseCase:
             raise PermissionError('提案不属于当前请求成员')
         return task, proposal
 
-    def confirm_legacy(self, task, proposal, *, translation_provider):
+    def confirm_legacy(self, task, proposal, *, translation_provider, connection=None, on_publish=None):
         workspace_id, task_id = task.workspace_id, task.id
         operation_type = proposal.operation.get('operation_type')
         operation_payload = proposal.operation.get('payload')
         if operation_type == 'AlignSubtitleTiming' and isinstance(operation_payload, dict):
             if task.current_timeline_version_id != operation_payload['base_version_id']:
                 raise EditPreviewRejected(status_code=409, detail='时间线已变化，请重新校准字幕')
-            montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id))
-            base = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id)
-            tracks = self.montage_edits.current_subtitle_tracks(workspace_id, task, current_version=base, montage=montage)
+            montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task_id, connection=connection))
+            base = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id, connection=connection)
+            tracks = self.montage_edits.current_subtitle_tracks(workspace_id, task, current_version=base, montage=montage, connection=connection)
             track = next((item for item in tracks if item.id == operation_payload['track_id']), None)
             if track is None:
                 raise EditPreviewRejected(status_code=409, detail='字幕轨已变化，请重新校准')
             changed = apply_aligned_timings(track, operation_payload['timings'], montage.duration_seconds)
             changed_tracks = synchronize_translated_subtitles(tracks, changed, montage.duration_seconds) if operation_payload.get('include_translation') else [changed if item.id == track.id else item for item in tracks]
             prepare_changed_montage(montage, message='字幕时间已校准，可重新渲染；撤销恢复原时间。')
-            return self._persist_legacy_montage(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base, updated_plan=montage, operation_type='AlignSubtitleTiming', operation_payload=operation_payload, edited_subtitle_tracks=changed_tracks)
+            return self._persist_legacy_montage(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base, updated_plan=montage, operation_type='AlignSubtitleTiming', operation_payload=operation_payload, edited_subtitle_tracks=changed_tracks, connection=connection, on_publish=on_publish)
         if operation_type == 'ConfigureSubtitleTrack' and isinstance(operation_payload, dict) and ('subtitle_display' in operation_payload):
             if task.current_timeline_version_id != operation_payload.get('base_version_id'):
                 raise EditPreviewRejected(status_code=409, detail='creation task edit proposal is stale')
-            base_version = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id)
-            montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id))
-            tracks = self.montage_edits.current_subtitle_tracks(workspace_id, task, current_version=base_version, montage=montage)
+            base_version = self.repository.timeline_records.get_timeline_version(workspace_id, task.current_timeline_version_id, connection=connection)
+            montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id, connection=connection))
+            tracks = self.montage_edits.current_subtitle_tracks(workspace_id, task, current_version=base_version, montage=montage, connection=connection)
             selection = subtitle_display_selection(tracks, operation_payload['subtitle_display'])
             version_id = f'timeline_{uuid4().hex}'
             updated_tracks = [clone_subtitle_track(track, timeline_version_id=version_id, style={**track.style, 'enabled': selection[track.id]}) for track in tracks]
             cover = self.montage_edits.cover_asset_for_version(workspace_id, task.id, base_version)
             prepare_changed_montage(montage, message='字幕显示已更新，请重新渲染成片。')
             try:
-                return self.montage_edits.persist_subtitle_edit(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base_version, result_version_id=version_id, operation_type=operation_type, operation_payload=operation_payload, subtitle_tracks=updated_tracks, cover_asset=clone_cover_asset(cover, timeline_version_id=version_id) if cover else None, updated_plan=montage)
+                return self.montage_edits.persist_subtitle_edit(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base_version, result_version_id=version_id, operation_type=operation_type, operation_payload=operation_payload, subtitle_tracks=updated_tracks, cover_asset=clone_cover_asset(cover, timeline_version_id=version_id) if cover else None, updated_plan=montage, connection=connection)
             except ValueError as exc:
                 raise EditPreviewRejected(status_code=409, detail=str(exc)) from exc
         if operation_type == 'ConfigureSubtitleTrack' and isinstance(operation_payload, dict):
@@ -232,19 +234,19 @@ class SubtitleEditUseCase:
                 raise EditPreviewRejected(status_code=409, detail='invalid subtitle track configuration')
             if task.current_timeline_version_id != base_version_id:
                 raise EditPreviewRejected(status_code=409, detail='creation task edit proposal is stale')
-            base_version = self.repository.timeline_records.get_timeline_version(workspace_id, base_version_id)
+            base_version = self.repository.timeline_records.get_timeline_version(workspace_id, base_version_id, connection=connection)
             try:
-                montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id))
+                montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id, connection=connection))
             except KeyError as exc:
                 raise EditPreviewRejected(status_code=409, detail='subtitle edit base no longer exists') from exc
-            current_tracks = self.montage_edits.current_subtitle_tracks(workspace_id, task, current_version=base_version, montage=montage)
+            current_tracks = self.montage_edits.current_subtitle_tracks(workspace_id, task, current_version=base_version, montage=montage, connection=connection)
             source = next((track for track in current_tracks if track.id == source_track_id), None)
             if source is None or source.language != 'zh-CN' or source.status != 'valid':
                 raise EditPreviewRejected(status_code=409, detail='subtitle source track has changed')
             result_version_id = f'timeline_{uuid4().hex}'
             service = SubtitleTranslationService(translation_provider(workspace_id, observed=False))
             execution = service.translate_zh_to_en(execution_subtitle_track(source), translated_track_id=f'subtitle_{result_version_id}_en-us', timeline_version_id=result_version_id)
-            self.repository.execution_records.append_task_event(TaskEvent(id=f'event_{execution.execution_id}', workspace_id=workspace_id, task_id=task.id, job_id=None, event_type='subtitle_translation_returned', payload={'proposal_id': proposal.id, 'source_track_id': source.id, 'provider_name': execution.provider_name, 'model_id': execution.model_id, 'status': execution.status, 'failure_code': execution.failure_code, 'failure_reason': execution.failure_reason, 'impact': execution.impact, 'repair_action': execution.repair_action, 'retryable': execution.retryable}))
+            self.repository.execution_records.append_task_event(TaskEvent(id=f'event_{execution.execution_id}', workspace_id=workspace_id, task_id=task.id, job_id=None, event_type='subtitle_translation_returned', payload={'proposal_id': proposal.id, 'source_track_id': source.id, 'provider_name': execution.provider_name, 'model_id': execution.model_id, 'status': execution.status, 'failure_code': execution.failure_code, 'failure_reason': execution.failure_reason, 'impact': execution.impact, 'repair_action': execution.repair_action, 'retryable': execution.retryable}), connection=connection)
             if execution.status != 'succeeded' or execution.translated_track is None:
                 raise subtitle_translation_rejected(503,
                     error=execution.failure_code or 'subtitle_translation_failed',
@@ -253,7 +255,7 @@ class SubtitleEditUseCase:
                     repair_action=execution.repair_action or '检查文字模型后重试。',
                     retryable=bool(execution.retryable))
             try:
-                english_ref, transform_id = self.montage_edits.publish_subtitle_text(workspace_id=workspace_id, task_id=task.id, proposal_id=proposal.id, kind='subtitle_translation', input_refs=[source.artifact_ref or f'subtitle-track:{source.id}'], content=render_srt(execution.translated_track), engine=f'{execution.provider_name}:{execution.model_id}', parameters={'prompt_schema_version': execution.prompt_schema_version, 'provider_execution_id': execution.provider_execution_id, 'source_track_id': source.id, 'target_language': 'en-US'})
+                english_ref, transform_id = self.montage_edits.publish_subtitle_text(workspace_id=workspace_id, task_id=task.id, proposal_id=proposal.id, kind='subtitle_translation', input_refs=[source.artifact_ref or f'subtitle-track:{source.id}'], content=render_srt(execution.translated_track), engine=f'{execution.provider_name}:{execution.model_id}', parameters={'prompt_schema_version': execution.prompt_schema_version, 'provider_execution_id': execution.provider_execution_id, 'source_track_id': source.id, 'target_language': 'en-US'}, connection=connection, on_publish=on_publish)
             except (OSError, ValueError) as exc:
                 raise subtitle_translation_rejected(503, error='subtitle_artifact_failed',
                     reason='英文字幕已返回，但未能保存为可信字幕产物。', impact='当前时间线和成片保持不变。',
@@ -265,7 +267,7 @@ class SubtitleEditUseCase:
             carried_cover = clone_cover_asset(current_cover, timeline_version_id=result_version_id) if current_cover is not None else None
             montage, _ = prepare_changed_montage(montage, message='中英字幕已生成并保持原时间轴；请重新渲染以写入成片。')
             try:
-                return self.montage_edits.persist_subtitle_edit(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base_version, result_version_id=result_version_id, operation_type='ConfigureSubtitleTrack', operation_payload=dict(operation_payload), subtitle_tracks=[chinese_track, english_track], cover_asset=carried_cover, updated_plan=montage)
+                return self.montage_edits.persist_subtitle_edit(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base_version, result_version_id=result_version_id, operation_type='ConfigureSubtitleTrack', operation_payload=dict(operation_payload), subtitle_tracks=[chinese_track, english_track], cover_asset=carried_cover, updated_plan=montage, connection=connection)
             except ValueError as exc:
                 raise EditPreviewRejected(status_code=409, detail=str(exc)) from exc
         if operation_type == 'UpdateSubtitleCue' and isinstance(operation_payload, dict):
@@ -277,9 +279,9 @@ class SubtitleEditUseCase:
                 raise EditPreviewRejected(status_code=409, detail='invalid subtitle edit operation')
             if task.current_timeline_version_id != base_version_id:
                 raise EditPreviewRejected(status_code=409, detail='creation task edit proposal is stale')
-            base_version = self.repository.timeline_records.get_timeline_version(workspace_id, base_version_id)
+            base_version = self.repository.timeline_records.get_timeline_version(workspace_id, base_version_id, connection=connection)
             try:
-                montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id))
+                montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(workspace_id, task.id, connection=connection))
                 cue = next((item for item in montage.cues if item.id == cue_id))
             except (KeyError, StopIteration) as exc:
                 raise EditPreviewRejected(status_code=409, detail='subtitle edit base no longer exists') from exc
@@ -289,17 +291,19 @@ class SubtitleEditUseCase:
             refresh_montage_review_state(montage)
             montage, _ = prepare_changed_montage(montage, message='字幕已修改；配音和镜头保持不变，可以重新渲染。')
             narration_segments = self.repository.narration_records.list_narration_segments(workspace_id, task.id, task.confirmed_script_id) if task.confirmed_script_id else []
-            return self._persist_legacy_montage(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base_version, updated_plan=montage, operation_type='UpdateSubtitleCue', operation_payload=dict(operation_payload), narration_segments=narration_segments)
+            return self._persist_legacy_montage(workspace_id=workspace_id, task=task, proposal=proposal, base_version=base_version, updated_plan=montage, operation_type='UpdateSubtitleCue', operation_payload=dict(operation_payload), narration_segments=narration_segments,
+                connection=connection, on_publish=on_publish)
         raise EditPreviewRejected(status_code=409, detail='unsupported legacy subtitle confirmation operation')
 
     def _persist_legacy_montage(self, *, workspace_id, task, proposal, base_version,
             updated_plan, operation_type, operation_payload, edited_subtitle_tracks=None,
-            narration_segments=None):
+            narration_segments=None, connection=None, on_publish=None):
         try:
             return self.montage_edits.persist_montage_edit(workspace_id=workspace_id, task=task,
                 proposal=proposal, base_version=base_version, updated_plan=updated_plan,
                 operation_type=operation_type, operation_payload=operation_payload,
-                edited_subtitle_tracks=edited_subtitle_tracks, narration_segments=narration_segments)
+                edited_subtitle_tracks=edited_subtitle_tracks, narration_segments=narration_segments,
+                connection=connection, on_publish=on_publish)
         except (LegacyMontageReference, InvalidMontage):
             raise
         except PermissionError as exc:
@@ -318,8 +322,8 @@ class SubtitleEditUseCase:
         montage = creation_task_montage_plan_from_payload(version.snapshot['montage'])
         return MetadataEditResult(operation, montage, task, None)
 
-    def confirm(self, command: EditCommand, proposal_id):
-        task, proposal = self._binding(command, proposal_id)
+    def confirm(self, command: EditCommand, proposal_id, *, connection=None, on_publish=None):
+        task, proposal = self._binding(command, proposal_id, connection=connection)
         if proposal.status != 'proposed':
             raise EditConflict('creation task edit proposal is not confirmable')
         operation_type, operation_payload = proposal.operation['operation_type'], proposal.operation['payload']
@@ -333,11 +337,11 @@ class SubtitleEditUseCase:
                 else '字幕版本已变化，请重新预览修改')
             raise EditConflict(message)
         if command.source is not None:
-            EditSourceVerifier(self.repository, identity=command.actor_identity).verify(command, None)
+            EditSourceVerifier(self.repository, identity=command.actor_identity).verify(command, connection)
         check_command(task, command)
-        base = self.repository.timeline_records.get_timeline_version(command.workspace_id, task.current_timeline_version_id)
-        montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(command.workspace_id, task.id))
-        tracks = self.montage_edits.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=montage)
+        base = self.repository.timeline_records.get_timeline_version(command.workspace_id, task.current_timeline_version_id, connection=connection)
+        montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(command.workspace_id, task.id, connection=connection))
+        tracks = self.montage_edits.current_subtitle_tracks(command.workspace_id, task, current_version=base, montage=montage, connection=connection)
         version_id = f'timeline_{uuid4().hex}'
         if operation_type in SUBTITLE_CONTENT_OPERATIONS:
             montage, content = apply_subtitle_content_command(task, montage, tracks, command)
@@ -350,7 +354,7 @@ class SubtitleEditUseCase:
                         task_id=task.id, proposal_id=proposal.id, kind='subtitle_text_edit',
                         input_refs=[original.artifact_ref or f'subtitle-track:{original.id}'],
                         content=render_srt(execution_subtitle_track(changed)), engine='local-subtitle-edit/v1',
-                        parameters={'track_id': original.id, 'changes': changes})
+                        parameters={'track_id': original.id, 'changes': changes}, connection=connection, on_publish=on_publish)
                     published_tracks.append(clone_subtitle_track(changed, timeline_version_id=version_id,
                         artifact_ref=subtitle_ref, transform_id=transform_id))
             retained = [clone_subtitle_track(other, timeline_version_id=version_id) for other in content.retained_tracks]
@@ -361,25 +365,27 @@ class SubtitleEditUseCase:
             updated_tracks = [clone_subtitle_track(track, timeline_version_id=version_id) for track in calculated]
             message = '字幕样式已保存；重新渲染后写入成片。'
         else:
-            montage, updated_tracks = self._apply_cue(command, task, proposal, montage, tracks, version_id)
+            montage, updated_tracks = self._apply_cue(command, task, proposal, montage, tracks, version_id,
+                connection=connection, on_publish=on_publish)
             message = '字幕已修改；请重新渲染以写入成片。'
-        cover = self.montage_edits.cover_asset_for_version(command.workspace_id, task.id, base)
+        cover = self.montage_edits.cover_asset_for_version(command.workspace_id, task.id, base, connection=connection)
         prepare_changed_montage(montage, message=message)
         return self.montage_edits.persist_subtitle_edit(workspace_id=command.workspace_id, task=task, proposal=proposal,
             base_version=base, result_version_id=version_id, operation_type=operation_type,
             operation_payload=operation_payload, subtitle_tracks=updated_tracks,
-            cover_asset=clone_cover_asset(cover, timeline_version_id=version_id) if cover else None, updated_plan=montage)
+            cover_asset=clone_cover_asset(cover, timeline_version_id=version_id) if cover else None, updated_plan=montage, connection=connection)
 
-    def apply(self, command: EditCommand):
+    def apply(self, command: EditCommand, *, connection=None, on_publish=None):
         try:
-            prepared = self.prepare_preview(command)
-            _intent, proposal = self.save_preview(prepared)
+            prepared = self.prepare_preview(command, connection=connection)
+            _intent, proposal = self.save_preview(prepared, connection=connection)
         except (PermissionError, EditConflict, SubtitleTargetMissing):
             raise
         except (ValueError, OSError) as exc:
             raise SubtitlePreviewFailed(exc) from exc
         payload = proposal.operation['payload']
-        return self.confirm(replace(command, base_version_id=payload['base_version_id'], values=payload), proposal.id)
+        return self.confirm(replace(command, base_version_id=payload['base_version_id'], values=payload), proposal.id,
+            connection=connection, on_publish=on_publish)
 
     def _prepare_cue(self, task, montage, base_version, tracks, command):
         values = command.values
@@ -472,7 +478,7 @@ class SubtitleEditUseCase:
             created_at=now, updated_at=now)
         return intent, proposal
 
-    def _apply_cue(self, command, task, proposal, montage, current_tracks, result_version_id):
+    def _apply_cue(self, command, task, proposal, montage, current_tracks, result_version_id, *, connection=None, on_publish=None):
         operation_payload = command.values
         operation_payload['track_id']
         cue_id, text = operation_payload['cue_id'], operation_payload['text']
@@ -485,7 +491,7 @@ class SubtitleEditUseCase:
             task_id=task.id, proposal_id=proposal.id, kind='subtitle_cue_update',
             input_refs=[track.artifact_ref or f'subtitle-track:{track.id}'],
             content=render_srt(execution_subtitle_track(provisional)), engine='subtitle-srt/v1',
-            parameters={'track_id': track.id, 'cue_id': cue.id})
+            parameters={'track_id': track.id, 'cue_id': cue.id}, connection=connection, on_publish=on_publish)
         changed_track = clone_subtitle_track(track, timeline_version_id=result_version_id,
             cues=updated_cues, style=dict(updated_style), artifact_ref=subtitle_ref, transform_id=transform_id)
         retained = []
@@ -499,7 +505,8 @@ class SubtitleEditUseCase:
                     task_id=task.id, proposal_id=proposal.id, kind='subtitle_linked_timing_update',
                     input_refs=[previous.artifact_ref or f'subtitle-track:{previous.id}'],
                     content=render_srt(execution_subtitle_track(item)), engine='subtitle-srt/v1',
-                    parameters={'track_id': item.id, 'source_track_id': track.id, 'cue_id': cue.id})
+                    parameters={'track_id': item.id, 'source_track_id': track.id, 'cue_id': cue.id},
+                    connection=connection, on_publish=on_publish)
                 retained.append(clone_subtitle_track(item, timeline_version_id=result_version_id,
                     artifact_ref=linked_ref, transform_id=linked_transform_id))
             else:
