@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, CircleAlert } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { Button } from "../ui/button";
 import { buttonClassName } from "../ui/button-styles";
 import { cardText } from "./card-fields";
@@ -21,7 +21,7 @@ const interruptionReasons: Readonly<Record<string, string>> = {
   runtime_missing: "这台设备暂时无法启动对话服务。",
 };
 
-type FailureAction = {label: string; run: () => void; working?: boolean};
+type FailureAction = {label: string; run: (trigger: HTMLButtonElement) => void; working?: boolean; opensDialog?: boolean};
 type FailureCardData = {
   kind: "failure" | "unknown" | "budget" | "service" | "stopped";
   title: string;
@@ -43,12 +43,12 @@ export function failureCardData({ message, cause, knownReason, budgetReason, unk
   message?: unknown; cause?: unknown; knownReason?: string | null; budgetReason?: string | null;
   unknown?: boolean; stopped?: boolean; retained?: string;
 }): FailureCardData {
-  if (unknown) return {kind: "unknown", title: "结果待确认", reason: "还不能确认这次操作是否完成。请先查原请求。", retained: budgetReason ?? retained};
+  if (unknown) return {kind: "unknown", title: "结果待确认", reason: knownReason ?? "目前还不能确认这次操作是否完成。", retained: budgetReason ?? undefined};
   if (budgetReason) return {kind: "budget", title: "付费步骤已暂停", reason: budgetReason, retained, settings: "/settings?section=runtime"};
   const reason = publicFailureReason(message);
   if (typeof cause === "string" && Object.hasOwn(serviceReasons, cause)) {
     return {kind: "service", title: cause === "model_billing_required" || cause === "quota_exhausted" ? "服务费用需核对" : "对话服务未接通",
-      reason: reason ?? serviceReasons[cause as keyof typeof serviceReasons], retained, settings: "/settings?section=model"};
+      reason: knownReason ?? reason ?? serviceReasons[cause as keyof typeof serviceReasons], retained, settings: "/settings?section=model"};
   }
   if (stopped) return {kind: "stopped", title: "本轮已停止", reason: knownReason ?? "没有继续处理这条要求。", retained};
   if (typeof cause === "string" && Object.hasOwn(interruptionReasons, cause)) {
@@ -73,15 +73,15 @@ export function AssistantFailureCard({ data, original, restore, action }: {
 
   return <section className="assistant-card assistant-failure-card" data-assistant-card="failure" aria-label={data.title}>
     <div className="assistant-card-heading" role={data.kind === "unknown" || data.kind === "stopped" ? "status" : "alert"}>
-      <CircleAlert aria-hidden="true"/><div><h3>{data.title}</h3><p>{data.reason}</p></div>
+      <p>{data.reason}</p>
     </div>
     {data.retained ? <p className="assistant-card-meta">{data.retained}</p> : null}
     {data.settings || action || original ? <div className="assistant-card-actions">
       {data.settings ? <Link className={buttonClassName({variant: "default", className: "assistant-card-primary"})}
         href={data.settings}>{data.kind === "budget" ? "查看费用设置" : "前往服务设置"}<ArrowUpRight aria-hidden="true"/></Link> : action ?
-        <Button type="button" className="assistant-card-primary" aria-busy={action.working}
-          onClick={action.run}>{action.label}</Button> : null}
-      {original ? <Button type="button" variant={hasPrimary ? "ghost" : "default"} onClick={recover}
+        <Button type="button" className="assistant-card-primary" aria-busy={action.working} disabled={action.working}
+          aria-haspopup={action.opensDialog ? "dialog" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</Button> : null}
+      {original && !hasPrimary ? <Button type="button" variant={hasPrimary ? "ghost" : "default"} onClick={recover}
         className={hasPrimary ? "assistant-card-secondary" : "assistant-card-primary"}
         aria-expanded={canRestore ? undefined : showOriginal}>
         {canRestore ? "恢复到输入框" : showOriginal ? "收起原要求" : "查看原要求"}

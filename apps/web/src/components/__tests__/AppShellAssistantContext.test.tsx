@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AnchorHTMLAttributes, ImgHTMLAttributes } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreationTask } from "@/lib/types";
@@ -34,6 +34,19 @@ describe("shell default assistant context plumbing", () => {
     render(<AppShell><p>page</p></AppShell>);
     await waitFor(() => expect(fixtures.composer).toHaveBeenLastCalledWith(expect.objectContaining({ task, pageContext: { pathname: fixtures.pathname } })));
   });
+  it("reopens a work conversation from the work area before a timeline exists", () => {
+    fixtures.pathname = "/tasks/task-fixture";
+    render(<AppShell conversationActions={<span>当前作品</span>} conversation={<textarea defaultValue="保留的草稿"/>}><p>作品内容</p></AppShell>);
+    const draft = screen.getByRole("textbox");
+    expect(screen.queryByText("当前作品")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name: "收起对话栏"}));
+    const restore = screen.getByRole("button", {name: "展开对话栏"});
+    expect(restore.closest("main")).toBeInTheDocument();
+    fireEvent.click(restore);
+    expect(screen.getByRole("textbox")).toBe(draft);
+    expect(draft).toHaveValue("保留的草稿");
+  });
+
   it("keeps an existing page-owned conversation consumer", () => {
     render(<AppShell conversation={<p>existing conversation consumer</p>}><p>page</p></AppShell>);
     expect(screen.getByText("existing conversation consumer")).toBeInTheDocument();

@@ -21,7 +21,6 @@ export function editExecutionReadinessMessage(readiness: unknown) {
                 return '保存时未能确认制作权限。继续制作前，请核对作品权限。';
         }
     }
-    if (readiness.status === 'authorization_ready') return '保存时已确认制作权限，尚未检查电脑是否能开始制作。';
     return null;
 }
 const previousReadinessReasons = new Map([

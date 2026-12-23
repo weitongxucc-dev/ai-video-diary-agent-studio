@@ -42,7 +42,7 @@ const minimax: LlmConnection = {
 beforeEach(() => {
   localStorage.clear();
   mocks.member = "member-a";
-  mocks.list.mockReset().mockResolvedValue({items: [unconfigured, minimax]});
+  mocks.list.mockReset().mockResolvedValue({items: [unconfigured, {...minimax, configured:true}]});
   mocks.read.mockReset();
 });
 
@@ -52,13 +52,13 @@ it("keeps a first click made as soon as a newly identified member sees the picke
   function View() {
     const model = useTaskLlmConnection(task, true, async () => task);
     useLayoutEffect(() => {
-      if (model.scope) screen.getByRole("button", { name: "本轮模型：默认模型" }).click();
+      if (model.scope) screen.getByRole("button", { name: "本轮模型：默认连接" }).click();
     }, [model.scope]);
     return <TaskLlmConnectionPicker model={model} disabled={false} allowOverride />;
   }
   render(<View/>);
-  expect(await screen.findByRole("button", {name:/MiniMax.*发送时核对/})).toBeEnabled();
-  expect(screen.getByRole("button", {name:"本轮模型：默认模型"})).toHaveAttribute("aria-expanded", "true");
+  expect(await screen.findByRole("button", {name:"MiniMax"})).toBeEnabled();
+  expect(screen.getByRole("button", {name:"本轮模型：默认连接"})).toHaveAttribute("aria-expanded", "true");
 });
 
 it("reads the catalog only on request, preserves a choice across a failed read, and requires an explicit default", async () => {
@@ -67,28 +67,29 @@ it("reads the catalog only on request, preserves a choice across a failed read, 
     return <TaskLlmConnectionPicker model={model} disabled={false} allowOverride />;
   }
   render(<View/>);
-  const trigger = await screen.findByRole("button",{name:"本轮模型：默认模型"});
+  const trigger = await screen.findByRole("button",{name:"本轮模型：默认连接"});
   expect(mocks.list).not.toHaveBeenCalled();
   fireEvent.click(trigger);
-  expect(await screen.findByRole("button",{name:/DeepSeek.*尚未连接/})).toBeDisabled();
-  const needsCheck=screen.getByRole("button",{name:/MiniMax.*发送时核对/});
-  expect(needsCheck).toBeEnabled();
-  fireEvent.click(needsCheck);
+  const available = await screen.findByRole("button",{name:"MiniMax"});
+  expect(screen.queryByRole("button",{name:/DeepSeek/})).toBeNull();
+  expect(screen.getByRole("link",{name:/Kimi.*待配置/})).toHaveAttribute("href", "/settings?section=model");
+  expect(available).toBeEnabled();
+  fireEvent.click(available);
   const selected = screen.getByRole("button",{name:"本轮模型：MiniMax"});
   mocks.list.mockRejectedValueOnce(new Error("offline"));
   fireEvent.click(selected);
   expect(selected).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(selected);
   expect(await screen.findByRole("button",{name:"重新读取连接"})).toBeVisible();
-  expect(screen.getByRole("button",{name:/MiniMax.*发送时核对/})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"MiniMax"})).toBeDisabled();
   expect(selected).toBeVisible();
   expect(screen.queryByRole("combobox",{name:"本轮思考强度"})).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"默认模型"}));
-  expect(screen.getByRole("button",{name:"本轮模型：默认模型"})).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:/^默认连接/}));
+  expect(screen.getByRole("button",{name:"本轮模型：默认连接"})).toBeVisible();
 });
 
 it("shows only advertised supported levels and clears the strength when switching connections", async () => {
-  const first = {...minimax, thinking_levels: ["high", "off", "future-level", "off"]};
+  const first = {...minimax, configured:true, thinking_levels: ["high", "off", "future-level", "off"]};
   const second = {...deepseek, thinking_levels: ["medium"]};
   mocks.list.mockResolvedValue({items: [first, second]});
   function View() {
@@ -99,9 +100,9 @@ it("shows only advertised supported levels and clears the strength when switchin
     </>;
   }
   render(<View/>);
-  fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
+  fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
   expect(screen.queryByRole("combobox",{name:"本轮思考强度"})).not.toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button",{name:/MiniMax.*发送时核对/}));
+  fireEvent.click(await screen.findByRole("button",{name:"MiniMax"}));
   const chosen = () => JSON.parse(screen.getByLabelText("待发送连接").textContent!);
   const strengths = screen.getByRole("combobox",{name:"本轮思考强度"});
   expect(Array.from((strengths as HTMLSelectElement).options, option => [option.value, option.label]))

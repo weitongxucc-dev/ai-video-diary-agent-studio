@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Scissors } from "lucide-react";
+import { Check } from "lucide-react";
 import { Button } from "../ui/button";
 import { cardIdentity, cardText, record } from "./card-fields";
 
@@ -60,10 +60,10 @@ export function AssistantProposalCard({ data, onReview, onResult, busy = false }
   }
   const reasons = data.reasons;
   return <section className="assistant-card assistant-proposal-card" data-assistant-card="proposal" aria-label="待确认的修改方案">
-    <div className="assistant-card-heading"><Scissors aria-hidden="true"/><div><h3>修改方案待确认</h3>{data.summary ? <p>{data.summary}</p> : null}</div></div>
+    <p>{data.summary || "修改方案已准备好，可以查看并决定是否采用。"}</p>
     {data.duration || data.count ? <dl className="assistant-proposal-facts">
       {data.duration ? <div><dt>预计时长</dt><dd>{data.duration}</dd></div> : null}
-      {data.count ? <div><dt>删减段数</dt><dd>{data.count} 段</dd></div> : null}
+      {data.count ? <div><dt>删</dt><dd>{data.count} 段</dd></div> : null}
     </dl> : null}
     {reasons.length ? <ul aria-label="删减理由">{reasons.slice(0, 3).map((reason, index) => <li key={index}>{reason}</li>)}</ul> : null}
     {reasons.length > 3 || data.beforeDetail || data.afterDetail ? <details className="assistant-card-details">
@@ -72,7 +72,6 @@ export function AssistantProposalCard({ data, onReview, onResult, busy = false }
       {data.afterDetail ? <p>修改后：{data.afterDetail}</p> : null}
       {reasons.length > 3 ? <ul>{reasons.slice(3).map((reason, index) => <li key={index}>{reason}</li>)}</ul> : null}
     </details> : null}
-    <p className="assistant-card-meta">当前草稿未改变。应用后可撤销。</p>
     {onReview ? <div className="assistant-card-actions"><Button type="button" className="assistant-card-primary"
       onClick={onReview} disabled={busy}>{busy ? "正在读取方案…" : "查看并应用方案"}</Button></div> : null}
   </section>;
