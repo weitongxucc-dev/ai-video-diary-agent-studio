@@ -23,14 +23,14 @@ def test_catalog_covers_openai_compatible_provider_presets_without_prices():
 
 def test_settings_defaults_follow_the_same_catalog_shape():
     assert Settings(llm_provider="openai").effective_llm_base_url == "https://api.openai.com/v1"
-    assert Settings(llm_provider="openai").effective_llm_model == "gpt-5.4"
+    assert Settings(llm_provider="openai").effective_llm_model == "gpt-6.3-astra"
     assert Settings(llm_provider="gemini").effective_llm_base_url.endswith("/v1beta/openai")
     assert Settings(llm_provider="ollama").effective_llm_model == "qwen3:8b"
 
 
 def test_configured_model_requires_keys_only_for_keyed_providers():
     try:
-        _configured_model(Settings(llm_provider="openai", llm_model="gpt-5.4", llm_base_url="https://api.openai.com/v1"))
+        _configured_model(Settings(llm_provider="openai", llm_model="gpt-6.3-astra", llm_base_url="https://api.openai.com/v1"))
     except Exception as exc:
         assert "API Key" in str(exc)
     else:

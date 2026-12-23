@@ -23,4 +23,4 @@ def prepare_range_edit(task, plan, tracks, audio, command, *, verifier, output_r
         preview={side: {"ref": f"timeline:{command.base_version_id}", "label": label,
             "detail": f"{candidate.duration_seconds:.3f} 秒；{edit.reason}"}
             for side, label, candidate in (("before", "原时间线", plan), ("after", "精剪后草稿", changed))},
-        effects=["保留原素材与原声；这是草稿区间变化，听感与切点须用实际预览检查，可整组撤销。"])
+        effects=["原素材保留，修改可撤销。"])

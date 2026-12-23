@@ -2778,7 +2778,7 @@ class ConversationRepository:
                 if event.get("phase") == "execution" and event.get("status") == "succeeded" and event.get("video_ready"):
                     text = "成片已生成，可以查看或保存。"
                 elif not duplicate and not already_reported:
-                    text = text + ("\n\n" if text else "") + message
+                    text = self._merge_continuation_message(text, message)
                 response["reply"] = text
                 result.update(kind="task_turn", response=response,
                               edit_preview=bool(response.get("edit_preview")))
@@ -2804,6 +2804,38 @@ class ConversationRepository:
                 (json.dumps(events, ensure_ascii=False), json.dumps(result, ensure_ascii=False), text, now, turn_id))
             conn.execute("UPDATE assistant_conversations SET updated_at=? WHERE id=?", (now, row["conversation_id"]))
         return True
+
+    @staticmethod
+    def _merge_continuation_message(text: str, message: str) -> str:
+        """Replace a superseded preview/save closing line instead of stacking contradictory statuses."""
+        superseded_closings = (
+            "修改预览已完成，可以查看并决定是否采用；当前草稿尚未改变。",
+            "修改方案已准备好，可以查看并决定是否采用。",
+            "修改已应用并保存到草稿，可撤销；成片尚未重新生成。",
+            "修改已保存到草稿，可撤销。",
+        )
+        cleaned = text.rstrip()
+        changed = True
+        while changed and cleaned:
+            changed = False
+            for closing in superseded_closings:
+                if cleaned == closing:
+                    cleaned = ""
+                    changed = True
+                    break
+                if cleaned.endswith("\n\n" + closing):
+                    cleaned = cleaned[: -(len(closing) + 2)].rstrip()
+                    changed = True
+                    break
+                if cleaned.endswith("\n" + closing):
+                    cleaned = cleaned[: -(len(closing) + 1)].rstrip()
+                    changed = True
+                    break
+        if not message:
+            return cleaned
+        if cleaned == message or cleaned.endswith("\n\n" + message) or cleaned.endswith("\n" + message):
+            return cleaned
+        return cleaned + ("\n\n" if cleaned else "") + message
 
     @staticmethod
     def recoverable_business_failure(result: dict) -> bool:

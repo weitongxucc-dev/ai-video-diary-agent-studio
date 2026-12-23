@@ -63,23 +63,23 @@ def _build_default_llm_goal_budget() -> str:
     # Conservative built-in USD ceilings (micros / 1M tokens) for packaged cloud defaults.
     # Explicit administrator LLM_GOAL_BUDGET policies still replace this JSON verbatim.
     add("deepseek", ("https://api.deepseek.com", "https://api.deepseek.com/v1"),
-        ("deepseek-flash", "deepseek-chat", "deepseek-v4-flash"), 500_000, 1_500_000, 131_072)
+        ("deepseek-flash", "deepseek-chat", "deepseek-v4-flash", "deepseek-v4.1-flash"), 500_000, 1_500_000, 131_072)
     add("deepseek", ("https://api.deepseek.com", "https://api.deepseek.com/v1"),
         ("deepseek-reasoner", "deepseek-v4-pro"), 1_000_000, 3_000_000, 131_072)
     add("minimax", ("https://api.minimax.cn/v1", "https://api.minimax.io/v1", "https://api.minimaxi.com/v1"),
-        ("MiniMax-M3", "MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-Text-01"),
+        ("MiniMax-M4", "MiniMax-M3", "MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-Text-01"),
         1_000_000, 3_000_000, 204_800)
     add("openai", ("https://api.openai.com/v1",),
-        ("gpt-5.4", "gpt-5", "gpt-4.1", "gpt-4o"), 5_000_000, 15_000_000, 272_000)
+        ("gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.4", "gpt-5", "gpt-4.1", "gpt-4o"), 5_000_000, 15_000_000, 272_000)
     add("openrouter", ("https://openrouter.ai/api/v1",),
-        ("openai/gpt-5.4",), 5_000_000, 15_000_000, 272_000)
+        ("openai/gpt-6.3-astra", "openai/gpt-5.4"), 5_000_000, 15_000_000, 272_000)
     add("anthropic", ("https://api.anthropic.com/v1",),
-        ("claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-4-6"), 5_000_000, 25_000_000, 200_000)
+        ("claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-4-6"), 5_000_000, 25_000_000, 200_000)
     add("gemini", ("https://generativelanguage.googleapis.com/v1beta/openai",),
-        ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-pro"), 2_000_000, 10_000_000, 256_000)
-    add("moonshot", ("https://api.moonshot.cn/v1",), ("kimi-k2-0905-preview",), 2_000_000, 8_000_000, 131_072)
-    add("qwen", ("https://dashscope.aliyuncs.com/compatible-mode/v1",), ("qwen-plus",), 2_000_000, 8_000_000, 131_072)
-    add("zhipu", ("https://open.bigmodel.cn/api/paas/v4",), ("glm-4.5",), 2_000_000, 8_000_000, 131_072)
+        ("gemini-carbon", "gemini-neon", "gemini-helium", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-pro"), 2_000_000, 10_000_000, 256_000)
+    add("moonshot", ("https://api.moonshot.cn/v1",), ("kimi-k3.1-pro", "kimi-k2-0905-preview"), 2_000_000, 8_000_000, 131_072)
+    add("qwen", ("https://dashscope.aliyuncs.com/compatible-mode/v1",), ("qwen4-max", "qwen-plus"), 2_000_000, 8_000_000, 131_072)
+    add("zhipu", ("https://open.bigmodel.cn/api/paas/v4",), ("glm-5.4", "glm-4.5"), 2_000_000, 8_000_000, 131_072)
     add("siliconflow", ("https://api.siliconflow.cn/v1",), ("deepseek-ai/DeepSeek-V3.2",), 1_000_000, 3_000_000, 131_072)
     return json.dumps({
         "currency": "USD",

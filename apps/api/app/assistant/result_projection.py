@@ -109,7 +109,7 @@ def execution_readiness_message(readiness: dict | None) -> str:
         }
         return reasons.get(readiness.get('reason_code'), '保存时未能确认制作权限。继续制作前，请核对作品权限。')
     if readiness.get('status') == 'authorization_ready':
-        return '保存时已确认制作权限，尚未检查电脑是否能开始制作。'
+        return ''
     return ''
 
 

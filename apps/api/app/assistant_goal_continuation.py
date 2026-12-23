@@ -1265,14 +1265,14 @@ class GoalResultProjection:
         if event["actionable"]:
             intent = self.production.edit_records.get_edit_intent(workspace_id, proposal.intent_id)
             preview = intent, proposal
-            event["waiting_reason"] = "请查看实际修改预览，再采用或拒绝。"
-            message = "修改预览已完成，可以查看并决定是否采用；当前草稿尚未改变。"
+            event["waiting_reason"] = "请查看修改方案后决定是否采用。"
+            message = "修改方案已准备好，可以查看并决定是否采用。"
         elif status == "confirmed" and operation is not None:
             event["operation_id"] = operation.id
-            event["waiting_reason"] = ("当前草稿已保存；这次修改尚未反映到成片。" if current_version == result_version
-                                       else "修改已保存，请在作品中查看后续制作进度。")
-            message = ("修改已应用并保存到草稿，可撤销；成片尚未重新生成。" if current_version == result_version
-                       else "修改已保存，可以撤销。请在作品中查看后续制作进度。")
+            event["waiting_reason"] = ("修改已保存到草稿，可撤销。" if current_version == result_version
+                                       else "修改已保存，可在作品中查看后续进度。")
+            message = ("修改已保存到草稿，可撤销。" if current_version == result_version
+                       else "修改已保存，可撤销。可在作品中查看后续进度。")
         elif status == "rejected":
             event["waiting_reason"] = "修改方案已放弃；等待新的明确要求。"
             message = "修改方案已放弃，当前草稿保持不变。"
