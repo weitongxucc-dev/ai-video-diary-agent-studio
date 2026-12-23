@@ -1,7 +1,9 @@
 """Read versioned speech evidence and prepare one reviewable ripple edit."""
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+import inspect
 import json
+import re
 import time
 from uuid import UUID
 
@@ -17,6 +19,21 @@ from app.source_policy import knowledge_item_readable
 
 from .compact_speech_document import CompactSpeechDocument, SpeechSpan, build_compact_speech_document
 from .cut_guard import guard_cuts
+
+
+_TRIM_JARGON = re.compile(
+    r"(?i)(?:(?<![A-Za-z0-9_])http\s*\d{3}(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:internal|server|runtime|value|type|key|os|io|sql|http)error(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:traceback|errno|exception)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]{2,}\s*=\s*\S+)"
+)
+
+
+def sanitize_trim_text(value: object, *, limit: int = 120, fallback: str = "") -> str:
+    text = " ".join(str(value or "").split()).strip()
+    if not text or _TRIM_JARGON.search(text):
+        return fallback
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 class TrimRequest(BaseModel):
@@ -235,7 +252,10 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
         if request.target_duration_ms >= facts.document.duration_ms:
             raise EditPreviewRejected(422, '目标时长需要短于当前作品。')
         selection = select(facts.document)
-        reasons = {item.id: item.reason for item in selection.deletions}
+        reasons = {
+            item.id: sanitize_trim_text(item.reason, limit=64, fallback='去除重复或冗余表达')
+            for item in selection.deletions
+        }
         if len(reasons) != len(selection.deletions):
             raise EditPreviewRejected(502, '精剪建议重复引用了同一句话，作品未改动。请重新准备建议。')
         try:
@@ -248,8 +268,9 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
                                                for key in cut.section_ids]} for cut in trim.cuts]
         deleted_ids = {key for cut in trim.cuts for key in cut.section_ids}
         # The model's summary applies only to its original selection.
-        summary = (selection.retained_summary if deleted_ids == reasons.keys() else
-                   f'原稿中的 {len(sections) - len(deleted_ids)} 个句段')
+        raw_summary = (sanitize_trim_text(selection.retained_summary, limit=120)
+                       if deleted_ids == reasons.keys() else '')
+        summary = raw_summary or f'原稿中的 {len(sections) - len(deleted_ids)} 个句段'
         tolerance = min(5000, max(500, request.target_duration_ms // 10))
         report = {'original_duration_ms': facts.document.duration_ms, 'target_duration_ms': request.target_duration_ms,
                   'retained_duration_ms': trim.retained_duration_ms,
@@ -283,10 +304,8 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
                 committed_result['value'] = {'request_id': str(request.request_id), 'semantic_trim': report, 'preview': preview_value}
                 records.save_edit_request_result(task, event_id, status_code=200, response=committed_result['value'], connection=conn)
 
-            try:
-                preview = submit(payload, verify_evidence, on_commit)
-            except TypeError:
-                preview = submit(payload, verify_evidence)
+            accepts_on_commit = len(inspect.signature(submit).parameters) >= 3
+            preview = submit(payload, verify_evidence, on_commit) if accepts_on_commit else submit(payload, verify_evidence)
             if 'value' in committed_result:
                 return committed_result['value']
         else:
@@ -296,4 +315,13 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
         return result
     except EditPreviewRejected as exc:
         records.save_edit_request_result(task, event_id, status_code=exc.status_code, response={'message': exc.detail})
+        raise
+    except Exception:
+        try:
+            records.save_edit_request_result(
+                task, event_id, status_code=500,
+                response={'message': '准备口播精剪时遇到存储异常，作品未改动。请检查磁盘空间后重试。'},
+            )
+        except Exception:
+            pass
         raise

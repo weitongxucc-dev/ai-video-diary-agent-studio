@@ -3826,6 +3826,21 @@ def _finalize_agent_run_for_turn(turn_id: str):
                              output_refs=version.snapshot["output_refs"])
     elif (edit_request or result.get("timeline_action")) and not committed:
         return bridge.wait_for_resource(reason="verifying_saved_version", job_id=job_id)
+    if not committed and not response.get("edit_preview") and (
+        result.get("semantic_trim_without_proposal") is True
+        or str(turn.get("assistant_text") or "").startswith("这次没有可提交的精剪方案")
+        or any(
+            event.get("type") == "tool_end" and event.get("label") == "准备口播精剪"
+            and "没有可安全删减" in str(event.get("summary") or "")
+            for event in turn.get("events", [])
+        )
+    ):
+        return bridge.finish(
+            "failed",
+            failure={"cause": "semantic_trim_no_removable_ranges"},
+            job_id=job_id,
+            timeline_version_id=timeline_version_id,
+        )
     return bridge.finish("succeeded", job_id=job_id, timeline_version_id=timeline_version_id)
 
 

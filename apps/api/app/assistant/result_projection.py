@@ -708,26 +708,18 @@ def project_business_result(result: dict, kind: str = "edit_preview") -> tuple[s
         operation_type = proposal["operation"]["operation_type"]
         trim = preview.get("semantic_trim") if operation_type == "RemoveTimelineRanges" else None
         if trim:
-            _TRIM_JARGON = re.compile(
-                r"(?i)(?:\bhttp\s*\d{3}\b|\b(?:internal|server|runtime|value|type|key|os|io|sql|http)error\b"
-                r"|\btraceback\b|\berrno\b|\bexception\b|\b[a-z][a-z0-9_]{2,}\s*=\s*\S+)"
-            )
-
-            def _clean_trim(value: object, limit: int = 120, fallback: str = "") -> str:
-                text = " ".join(str(value or "").split()).strip()
-                if not text or _TRIM_JARGON.search(text):
-                    return fallback
-                return text[:limit] + ("…" if len(text) > limit else "")
+            from app.creation.skills.semantic_trim import sanitize_trim_text
 
             lines = [f"已准备口播精剪，预计从 {trim['original_duration_ms'] / 1000:g} 秒缩短到 "
                      f"{trim['retained_duration_ms'] / 1000:g} 秒。"]
             if not trim["within_target_range"]:
                 lines.append(f"目标是 {trim['target_duration_ms'] / 1000:g} 秒，当前方案与目标时长仍有差距。")
-            summary_text = _clean_trim(trim.get("retained_summary"), 120)
+            summary_text = sanitize_trim_text(trim.get("retained_summary"), limit=120)
             if summary_text:
                 lines.append(f"保留内容包括{summary_text}。")
             lines.extend(
-                f"- 删除「{_clean_trim(section['text'], 80, '该句段')}」，{_clean_trim(section['reason'], 64, '去除重复或冗余表达')}。"
+                f"- 删除「{sanitize_trim_text(section['text'], limit=80, fallback='该句段')}」，"
+                f"{sanitize_trim_text(section['reason'], limit=64, fallback='去除重复或冗余表达')}。"
                 for cut in trim["deleted"] for section in cut["sections"]
             )
         else:
