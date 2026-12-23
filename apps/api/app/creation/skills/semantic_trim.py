@@ -22,11 +22,12 @@ from .cut_guard import guard_cuts
 
 
 _TRIM_JARGON = re.compile(
-    r"(?i)(?:(?<![A-Za-z0-9_])http\s*\d{3}(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9_])(?:internal|server|runtime|value|type|key|os|io|sql|http)error(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9_])(?:traceback|errno|exception)(?![A-Za-z0-9_])"
+    r"(?i)(?:(?<![A-Za-z0-9_])http(?:/\d(?:\.\d)?)?\s*\d{3}(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]*(?:error|exception)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])(?:traceback|errno|stacktrace|service\s+unavailable|bad\s+gateway|gateway\s+timeout)(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_])[a-z][a-z0-9_]{2,}\s*=\s*\S+)"
 )
+_IN_FLIGHT_TRIM_REQUESTS: set[str] = set()
 
 
 def sanitize_trim_text(value: object, *, limit: int = 120, fallback: str = "") -> str:
@@ -243,8 +244,20 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
             return result['response']
         if result:
             raise EditPreviewRejected(result['status_code'], result['response']['message'])
-        raise EditPreviewRejected(409, '这次精剪已提交。请先查看原结果，避免重复提交。')
+        if str(request.request_id) in _IN_FLIGHT_TRIM_REQUESTS:
+            raise EditPreviewRejected(409, '这次精剪正在处理中，请稍候查看结果。')
+        preview_event_id = f'edit_req:{task.id}:{member_id}:preview:{request.request_id}'
+        preview_result = records.read_edit_request_result(task, preview_event_id)
+        if preview_result and preview_result['status_code'] == 200:
+            recovered = {'request_id': str(request.request_id), 'semantic_trim': None, 'preview': preview_result['response']}
+            records.save_edit_request_result(task, event_id, status_code=200, response=recovered)
+            return recovered
+        failed_msg = '上次精剪未能完成保存，作品未改动。请重新发起精剪。'
+        records.save_edit_request_result(task, event_id, status_code=500, response={'message': failed_msg})
+        raise EditPreviewRejected(500, failed_msg)
 
+    request_key = str(request.request_id)
+    _IN_FLIGHT_TRIM_REQUESTS.add(request_key)
     try:
         facts = read_speech_facts(repository, task, member_id)
         if (facts.version_id, facts.sequence) != (request.expected_timeline_version_id, request.expected_timeline_sequence):
@@ -264,7 +277,11 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
         except ValueError as exc:
             raise EditPreviewRejected(502, str(exc)) from exc
         sections = {s.id: s for s in facts.document.sections}
-        deleted = [{**asdict(cut), 'sections': [{'id': key, 'text': sections[key].text, 'reason': reasons[key]}
+        safe_texts = {
+            key: sanitize_trim_text(sections[key].text, limit=80, fallback=f'第{key}句')
+            for key in sections
+        }
+        deleted = [{**asdict(cut), 'sections': [{'id': key, 'text': safe_texts[key], 'reason': reasons[key]}
                                                for key in cut.section_ids]} for cut in trim.cuts]
         deleted_ids = {key for cut in trim.cuts for key in cut.section_ids}
         # The model's summary applies only to its original selection.
@@ -278,7 +295,7 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
                   'retained_summary': summary, 'deleted': deleted,
                   'retained_segments': [asdict(span) for span in trim.retained]}
         if trim.cuts:
-            explanation = '；'.join(f'「{sections[key].text}」{reasons[key]}' for key in sorted(deleted_ids))
+            explanation = '；'.join(f'「{safe_texts[key]}」{reasons[key]}' for key in sorted(deleted_ids))
             fields = {key: value for key, value in claim.items() if key in {
                 'request_id', 'expected_timeline_version_id', 'expected_timeline_sequence', 'assistant_turn_id'}}
             payload = CreationTaskExactEditRequest.model_validate({**fields, 'operation_type': 'RemoveTimelineRanges',
@@ -325,3 +342,5 @@ def run_semantic_trim(repository, task, member_id, request: TrimRequest, *, inst
         except Exception:
             pass
         raise
+    finally:
+        _IN_FLIGHT_TRIM_REQUESTS.discard(request_key)
