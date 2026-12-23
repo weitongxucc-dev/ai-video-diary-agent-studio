@@ -322,7 +322,7 @@ describe("HomeCommandComposer", () => {
     expect(mocks.saved.get(conversationId)?.turns[0].status).toBe("failed");
     expect(mocks.saved.get(conversationId)?.draft_text).toBe(message);
     expect(mocks.ask).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button",{name:"继续编辑本条要求"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"查看原要求"})).toBeEnabled();
   });
 
   it("routes a completed home reply as a stable source reference without copying its body", async () => {
@@ -427,8 +427,8 @@ describe("HomeCommandComposer", () => {
       fireEvent.change(await readyInput("任务对话要求"),{target:{value:"核对当前版本"}});
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
       expect(listConnections).not.toHaveBeenCalled();
-      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
-      fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*deepseek-v4-flash.*发送时核对/}));
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
+      fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*发送时核对/}));
       const send=screen.getByRole("button",{name:"发送"});
       expect(send).toBeEnabled();
       fireEvent.click(send);
@@ -437,7 +437,7 @@ describe("HomeCommandComposer", () => {
       expect(mocks.sendTaskTurn).toHaveBeenCalledWith(task.id,expect.objectContaining({
         client_request_id:expect.any(String),llm_connection:binding,message:"核对当前版本",
       }),expect.any(Function));
-      await screen.findByRole("button",{name:"本轮模型：默认连接"});
+      await screen.findByRole("button",{name:"本轮模型：默认模型"});
       fireEvent.change(screen.getByRole("textbox",{name:"任务对话要求"}),{target:{value:"检查下一轮"}});
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
     } finally {
@@ -463,9 +463,9 @@ describe("HomeCommandComposer", () => {
       render(<HomeCommandComposer task={task} />);
       const input = await readyInput("任务对话要求");
       const send = () => screen.getByRole("button", { name: "发送" });
-      const chosen = () => screen.getByRole("button", { name: "本轮模型：deepseek-flash" });
-      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
-      fireEvent.click(await screen.findByRole("button", { name: /DeepSeek · deepseek-flash/ }));
+      const chosen = () => screen.getByRole("button", { name: "本轮模型：DeepSeek，思考低" });
+      fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认模型" }));
+      fireEvent.click(await screen.findByRole("button", { name: /DeepSeek.*发送时核对/ }));
       fireEvent.change(screen.getByRole("combobox", { name: "本轮思考强度" }), { target: { value: "low" } });
       fireEvent.change(input, { target: { value: "字幕字号改成42" } });
       fireEvent.click(send());
@@ -521,12 +521,12 @@ describe("HomeCommandComposer", () => {
       render(<HomeCommandComposer task={task}/>);
       const input=await readyInput("任务对话要求");
       fireEvent.change(input,{target:{value:"保留这个要求"}});
-      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认模型"}));
       fireEvent.click(await screen.findByRole("button",{name:/DeepSeek.*发送时核对/}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
       if (effect === "unknown") {
         expect(await screen.findByRole("button",{name:"查询原发送结果"})).toBeVisible();
-        expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/本轮模型不可用/)).not.toBeInTheDocument();
         expect(mocks.restoreDraft).not.toHaveBeenCalled();
         fireEvent.change(input,{target:{value:"先保留另一条草稿"}});
         expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
@@ -534,7 +534,7 @@ describe("HomeCommandComposer", () => {
         return;
       }
       await waitFor(() => expect(input).toHaveValue("保留这个要求"));
-      const chosen=await screen.findByRole("button",{name:"本轮模型：deepseek-v4-flash"});
+      const chosen=await screen.findByRole("button",{name:"本轮模型：DeepSeek"});
       await waitFor(() => expect(chosen).toBeEnabled());
       expect(screen.queryByRole("button",{name:"查询原发送结果"})).not.toBeInTheDocument();
       if (code === "llm_device_access_unavailable") {
@@ -545,18 +545,18 @@ describe("HomeCommandComposer", () => {
         return;
       }
       if (effect === "not_submitted") {
-        expect(screen.getAllByText(/本次所选连接不可用，要求未发送/)).toHaveLength(1);
-        expect(screen.getByRole("link",{name:"到设置核对连接"})).toHaveAttribute("href","/settings");
+        expect(screen.getAllByText(/本轮模型不可用，要求未发送/)).toHaveLength(1);
+        expect(screen.getByRole("link",{name:"打开服务设置"})).toHaveAttribute("href","/settings?section=model");
         expect(screen.queryByText(/核对当前作品和输入|请重新核对本轮模型|内部服务信息/)).not.toBeInTheDocument();
       } else {
-        expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/本轮模型不可用/)).not.toBeInTheDocument();
       }
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
       fireEvent.click(chosen);
-      fireEvent.click(await screen.findByRole("button",{name:"默认连接"}));
+      fireEvent.click(await screen.findByRole("button",{name:"默认模型"}));
       expect(screen.getByRole("button",{name:"发送"})).toBeEnabled();
-      expect(screen.queryByText(/本次所选连接不可用/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/本轮模型不可用/)).not.toBeInTheDocument();
       expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
     } finally {
       listConnections.mockReset();

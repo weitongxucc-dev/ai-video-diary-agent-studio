@@ -1,55 +1,45 @@
-.task-llm-picker {
-  position: relative;
-  min-width: 0;
-}
-
-.task-llm-picker > button {
-  max-width: min(11rem, 38vw);
-}
-
-.task-llm-picker > button > span,
-.task-llm-options button > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.task-llm-picker > .task-llm-picker__thinking {
+.assistant-conversation-panel .task-llm-capsule {
   display: inline-flex;
-  gap: 4px;
-  vertical-align: middle;
-}
-
-.task-llm-options {
-  position: absolute;
-  inset-inline-start: 0;
-  bottom: calc(100% + 4px);
-  z-index: 5;
-  display: grid;
-  width: min(16rem, calc(100vw - 3rem));
-  max-height: min(15rem, 40vh);
-  overflow: auto;
-  padding: 4px;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: var(--control-height);
+  padding-inline: var(--space-2);
   border: 1px solid var(--border-1);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--surface-1);
   color: var(--text-1);
-}
-
-.task-llm-options > button {
-  justify-content: flex-start;
-}
-
-.task-llm-options > p {
-  padding: 4px 8px;
-  font-size: .75rem;
-}
-
-.task-llm-picker > .assistant-input-status[role="status"] {
-  display: block;
-  text-decoration: none;
-}
-
-.task-llm-picker > .assistant-input-status a {
+  font-size: var(--font-size-meta);
   white-space: nowrap;
 }
+
+.task-llm-capsule > svg { flex: none; }
+.task-llm-capsule > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.task-llm-capsule .task-llm-effort { color: var(--text-2); }
+
+.task-llm-options {
+  display: grid;
+  gap: var(--space-2);
+  width: min(16rem, var(--available-width));
+  max-height: var(--available-height);
+  overflow: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  color: var(--text-1);
+  box-shadow: var(--shadow-float);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-meta);
+}
+
+.task-llm-title { margin: 0; padding-inline: var(--space-2); font: inherit; font-weight: 600; }
+.task-llm-choices { display: grid; gap: var(--space-1); }
+.task-llm-choices > button { justify-content: flex-start; height: auto; min-height: var(--control-height); }
+.task-llm-choices > button[aria-pressed="true"] { background: var(--surface-2); }
+.task-llm-choices > button > span { flex: 1; min-width: 0; text-align: start; }
+.task-llm-choices small { display: block; font: inherit; color: var(--text-2); }
+.task-llm-options p { margin: 0; padding-inline: var(--space-2); color: var(--text-2); }
+.task-llm-thinking { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-2) 0; border-top: 1px solid var(--border-1); }
+.task-llm-thinking select { min-height: var(--control-height); padding-inline: var(--space-1); border: 1px solid var(--border-1); border-radius: var(--radius-sm); background: var(--surface-1); color: var(--text-1); font: inherit; }

@@ -56,6 +56,26 @@ function sameConnection(item: unknown, binding: TaskLlmConnectionBinding) {
     && candidate.model === binding.model;
 }
 
+type RequestReceipt = Awaited<ReturnType<typeof readAssistantConversationRequest>>;
+
+function matchesOriginalReceipt(receipt: RequestReceipt, task: Pick<AssistantConversation, "id" | "scope_id">, original: PendingTurn) {
+  const context = receipt.request_context;
+  return receipt.conversation_id === task.id && receipt.client_request_id === original.requestId
+    && receipt.expected_draft_version === original.draftVersion
+    && (receipt.outcome === "consumed" ? Boolean(receipt.turn_id) && context.kind === "task"
+      && context.task_id === task.scope_id && sameTurnBinding(context.llm_connection, original.connection)
+      : receipt.outcome === "recovered" && receipt.turn_id === null);
+}
+
+function samePendingTurn(stored: PendingTurn, original: PendingTurn) {
+  return stored.member === original.member && stored.requestId === original.requestId
+    && stored.draftVersion === original.draftVersion && sameTurnBinding(stored.connection, original.connection);
+}
+
+function terminal(status: string) {
+  return status === "completed" || status === "failed" || status === "stopped" || status === "cancelled";
+}
+
 function readPending(scope: string): PendingTurn | null {
   const pending = JSON.parse(localStorage.getItem(scope) ?? "null") as PendingTurn | null;
   if (pending === null) return null;
@@ -86,6 +106,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
   const [refusal, setRefusal] = useState<{ scope: string; kind: ConnectionRefusal } | null>(null);
   const listing = useRef<AbortController | null>(null);
   const checking = useRef<AbortController | null>(null);
+  const [matchedTurn, setMatchedTurn] = useState<{ scope: string; original: PendingTurn; id: string } | null>(null);
 
   useEffect(() => {
     if (!enabled || externalIdentity) return;
@@ -177,6 +198,41 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
   const current = scope && catalog?.scope === scope ? catalog : null;
   const original = scope && pending?.scope === scope ? pending.turn : null;
   const selected = scope && choice?.scope === scope ? choice.binding : null;
+  const lastTerminalId = task?.turns.filter(turn => terminal(turn.status) && !turn.id.startsWith("pending-")).at(-1)?.id;
+  const historyAdvanced = Boolean(original && task && task.draft_version > original.draftVersion);
+  const hasMatchedTurn = matchedTurn?.scope === scope && matchedTurn.original === original;
+  const taskId = task?.id;
+  const taskScopeId = task?.scope_id;
+  useEffect(() => {
+    if (!original || !scope || !taskId || !taskScopeId || !historyAdvanced || !lastTerminalId || hasMatchedTurn) return;
+    // Legacy pending records do not store a turn ID. The owned request
+    // receipt is the binding; the most recent turn is never a substitute.
+    const controller = new AbortController();
+    const epoch = ownerEpoch.current;
+    void readAssistantConversationRequest(taskId, original.requestId, controller.signal).then(receipt => {
+      if (!controller.signal.aborted && epoch === ownerEpoch.current && receipt.turn_id
+        && matchesOriginalReceipt(receipt, {id: taskId, scope_id: taskScopeId}, original)) {
+        setMatchedTurn({scope, original, id: receipt.turn_id});
+      }
+    }).catch(() => { /* Keep the lock and explicit lookup if the original cannot be verified. */ });
+    return () => controller.abort();
+  }, [original, scope, taskId, taskScopeId, historyAdvanced, lastTerminalId, hasMatchedTurn]);
+
+  const settledOriginal = Boolean(scope && original && matchedTurn?.scope === scope && matchedTurn.original === original
+    && task?.turns.some(turn => turn.id === matchedTurn.id && terminal(turn.status)));
+  useEffect(() => {
+    if (!settledOriginal || !storageKey || !scope || !original) return;
+    try {
+      const stored = readPending(storageKey);
+      if (stored && !samePendingTurn(stored, original)) return;
+      localStorage.removeItem(storageKey);
+      setPending(value => value?.scope === scope && value.turn === original ? null : value);
+      setChoice(null);
+      setReadback(null);
+    } catch {
+      setStorageError(scope);
+    }
+  }, [settledOriginal, storageKey, scope, original]);
   // Do not let a default send slip through before an original connection
   // can be shown in its verified member and conversation.
   let waitingForOwner = false;
@@ -214,12 +270,12 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     setOpenScope(scope);
     load();
   }
-  function pick(item?: LlmConnection) {
+  function pick(item?: LlmConnection, keepOpen = false) {
     if (!scope || !isCurrent(scope) || original || blocked) return;
     if (item && (current?.status !== "ready" || item.configured === false)) return;
     setChoice(item ? { scope, binding: { connection_id: item.connection_id, revision: item.revision, model: item.model } } : null);
     setRefusal(null);
-    setOpenScope(null);
+    if (!keepOpen) setOpenScope(null);
   }
 
   function pickThinkingLevel(level: string) {
@@ -283,12 +339,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     try {
       const receipt = await readAssistantConversationRequest(task.id, original.requestId, controller.signal);
       if (!ownsRead()) return;
-      const context = receipt.request_context;
-      if (receipt.conversation_id !== task.id || receipt.client_request_id !== original.requestId
-        || receipt.expected_draft_version !== original.draftVersion
-        || (receipt.outcome === "consumed" ? !receipt.turn_id || context.kind !== "task"
-          || context.task_id !== task.scope_id || !sameTurnBinding(context.llm_connection, original.connection)
-          : receipt.outcome !== "recovered" || receipt.turn_id !== null)) {
+      if (!matchesOriginalReceipt(receipt, task, original)) {
         setReadback({ scope, status: "unavailable" });
         return;
       }
@@ -298,7 +349,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
       if (fresh?.id !== task.id || fresh.workspace_id !== task.workspace_id
         || fresh.scope_kind !== "task" || fresh.scope_id !== task.scope_id
         || receipt.turn_id && !fresh.turns.some(turn => turn.id === receipt.turn_id)
-        || (stored && stored.requestId !== original.requestId)) {
+        || (stored && !samePendingTurn(stored, original))) {
         setReadback({ scope, status: "unavailable" });
         return;
       }

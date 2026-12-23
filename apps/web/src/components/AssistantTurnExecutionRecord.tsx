@@ -27,6 +27,16 @@ type TurnBlock =
   | { kind: "input"; key: string; item: AssistantInputReceipt }
   | { kind: "notice"; key: string; state: "unknown" | "error" };
 
+function hostPreflightTools(events: AssistantConversationTurn["events"]) {
+  const ids = new Set([0]);
+  for (const event of events) {
+    if ("tool_id" in event && /^读取当前任务(?:[（(]\s*发送前\s*[）)]|\s*发送前)$/.test(event.label?.trim() ?? "")) {
+      ids.add(event.tool_id);
+    }
+  }
+  return ids;
+}
+
 export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: string,
   inputs: readonly AssistantInputReceipt[] = []): TurnBlock[] {
   const blocks: TurnBlock[] = [];
@@ -41,7 +51,9 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
   }
 
   const pendingInputs = new Map(inputs.map(item => [item.input_id, item]));
+  const preflight = hostPreflightTools(turn.events);
   for (const [index, event] of turn.events.entries()) {
+    if ("tool_id" in event && preflight.has(event.tool_id)) continue;
     if (event.type === "assistant_input") {
       const item = pendingInputs.get(event.input_id);
       if (item) {
@@ -180,8 +192,10 @@ function ElapsedTime({ at }: { at?: string }) {
 export function TurnActivity({ turn, continuation }: { turn: AssistantConversationTurn; continuation?: boolean }) {
   if (turn.status !== "running") return null;
   let recent: AssistantConversationTurn["events"][number] | undefined;
+  const preflight = hostPreflightTools(turn.events);
   for (let index = turn.events.length - 1; index >= 0; index--) {
     const event = turn.events[index];
+    if ("tool_id" in event && preflight.has(event.tool_id)) continue;
     if (event.type === "tool_end" || event.type === "text_delta" && event.delta.trim()
       || event.type === "assistant_text" || event.type === "confirmation_wait"
       || event.type === "unknown" || event.type === "error" || event.type === "agent_end") {
