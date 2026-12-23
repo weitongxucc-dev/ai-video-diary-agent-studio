@@ -2,46 +2,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 5px 2px;
-  border-block: 1px solid var(--border-1);
+  min-height: var(--space-5);
+  padding-inline: var(--space-1);
   color: var(--text-2);
-  font-size: 12px;
-  line-height: 20px;
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--text-3);
-}
-
-.slot[data-state="running"],
-.slot[data-state="planning"],
-.slot[data-state="retrying"] {
-  color: var(--text-1);
-}
-
-.slot[data-state="running"] .dot,
-.slot[data-state="planning"] .dot,
-.slot[data-state="retrying"] .dot {
-  background: var(--focus);
-}
-
-.slot[data-state="needs_confirmation"] .dot,
-.slot[data-state="waiting_user"] .dot {
-  background: var(--warning);
-}
-
-.slot[data-state="succeeded"] .dot {
-  background: var(--success);
-}
-
-.slot[data-state="failed"] .dot,
-.slot[data-state="unknown"] .dot {
-  background: var(--danger);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-meta);
 }
 
 .label {
@@ -49,6 +14,7 @@
 }
 
 .progress {
+  margin-inline-start: auto;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }

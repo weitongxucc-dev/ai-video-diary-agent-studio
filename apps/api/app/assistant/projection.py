@@ -59,35 +59,35 @@ def media_processing_state_message(media_job: dict) -> str:
     if media_job.get('result_kind') == 'observation':
         status = media_job.get('status')
         if status == 'succeeded' and isinstance(media_job.get('result'), dict):
-            return '实际输出检查已完成；请按分项证据查看结果，未提供的语义或听感不能当作已通过。'
+            return '成片检查已完成，可以查看各项结果。没有检查的内容不会标为通过。'
         if status in {'stale', 'expired'}:
-            return '原实际输出检查已失效，仅保留历史；请按当前条件重新检查。'
+            return '之前的检查不再适用，请重新检查当前成片。'
         if status in {'failed', 'cancelled', 'interrupted'}:
-            return '实际输出检查未完成；请查看原检查的实际原因与恢复方式。'
-        return '实际输出检查已安排；尚未取得成功检查结果，排队或运行不能视为已经检查。'
+            return '成片检查未完成，可以查看原因和下一步。'
+        return '成片检查已安排，还没有结果。'
     if media_job.get('status') == 'succeeded':
-        return '媒体处理结果已回读；产物及其采用关系以该作业记录为准。'
+        return '素材处理已完成，可以查看结果和使用情况。'
     if media_job.get('status') in {'failed', 'cancelled', 'interrupted'}:
-        return '媒体处理未成功完成，请查看原作业的实际原因与恢复方式。'
-    return '已安排，预览尚未完成；完成后请在工作台查看实际预览，再确认是否应用。'
+        return '素材处理未完成，可以查看原因和下一步。'
+    return '正在准备预览。完成后可以查看并决定是否采用。'
 
 
 def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> str:
     if failed:
-        if tool_name in {"start_creation_execution", "resume_creation_execution"}:
-            missing = sorted(set(re.findall(r"\bDEVICE_CPU_RENDER_[A-Z_]+\b", json.dumps(result, ensure_ascii=False))))
-            if missing:
-                return "本机渲染尚未完成资源标定，未开始制作；诊断项：" + "、".join(missing)
         details = result.get("details") if isinstance(result, dict) else None
         failure = _safe_business_failure(details.get("failure")) if isinstance(details, dict) else {}
-        if (tool_name == "read_task_observations" and isinstance(details, dict)
-                and details.get("font_query") in ("installed", "coverage")):
-            return failure.get("reason") or "本次字体查询未完成。"
+        if tool_name in {"start_creation_execution", "resume_creation_execution"}:
+            if re.search(r"\bDEVICE_CPU_RENDER_[A-Z_]+\b", json.dumps(result, ensure_ascii=False)):
+                return "这台电脑还没准备好，导出没有开始。"
         if tool_name in SOURCE_TASK_CREATE_TOOLS:
             return source_task_failure_message(failure)
-        if failure.get("reason"):
-            return failure["reason"] + (" 下一步：" + failure["repair_action"] if failure.get("repair_action") else "")
-        return "这一步没有完成；请以页面显示的任务状态和错误提示为准。"
+        if tool_name == "read_task_observations" and isinstance(details, dict) and details.get("font_query") in ("installed", "coverage"):
+            return "这次字体查询未完成。"
+        return {
+            "not_submitted": "这一步没有开始。",
+            "rejected": "这一步未获允许。",
+            "unknown": "还不能确认这一步的结果。",
+        }.get(failure.get("submission_effect"), "这一步没完成。")
     payload = result if isinstance(result, dict) else {}
     details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
     if details.get("kind") == "task_media_job":
@@ -101,45 +101,46 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
         if details.get("font_query") == "coverage":
             coverage = details.get("font_coverage") or {}
             return {
-                "covered": "指定字面覆盖了本次检查的字符。",
-                "missing_glyphs": "指定字面缺少本次检查的部分字符。",
-                "variation_unverified": "本次文字包含尚不能确认的字形变体。",
-                "font_unavailable": "本机找不到可用于排版的指定字体。",
-            }.get(coverage.get("status"), "指定字面的字符覆盖尚不可核实。")
-        return "已读取当前结果检查与历史检查；可用能力、当前性和缺少的证据分别保留。"
+                "covered": "所选字体能显示本次检查的文字。",
+                "missing_glyphs": "所选字体无法显示部分文字。",
+                "variation_unverified": "部分文字能否正确显示，还不能确认。",
+                "font_unavailable": "这台电脑上找不到所选字体。",
+            }.get(coverage.get("status"), "还不能确认所选字体能否显示这些文字。")
+        return "已查看当前和之前的检查结果。"
     if tool_name == "read_material_library_status":
-        return f"已逐页读取可见素材库，共 {details.get('total_count', 0)} 条素材；转写和OCR需另看分项状态。"
+        return f"已查看素材库，共 {details.get('total_count', 0)} 条素材。"
     if tool_name == "search_material_library":
         matches = details.get("matches") if isinstance(details.get("matches"), list) else []
-        return f"素材检索返回 {len(matches)} 条文件候选，服务端可见匹配总数 {details.get('total_count', 0)}（含不使用条目，非可用候选数）；未自动选择或修改。"
+        return f"找到 {details.get('total_count', 0)} 条匹配素材，当前列出 {len(matches)} 条。未选用任何素材。"
     if tool_name in {"read_selected_material", "update_selected_material_tags"}:
         scope = "整条素材" if details.get("scope") == "asset" else "当前片段"
         if tool_name == "read_selected_material":
             tags = details.get("user_tags") if isinstance(details.get("user_tags"), list) else []
             if details.get("content_withheld"):
-                return f"{scope}已设为不使用，未外发文字分析；仅回读原有标签管理信息。"
-            return f"已读取{scope}的文字分析状态和我的标签，共 {len(tags)} 项标签。"
-        return (f"{scope}的我的标签已提交并回读。" if details.get("changed")
-                else f"已回读{scope}的我的标签，内容没有变化。")
+                return f"{scope}已设为不使用，这次只查看了原有标签。"
+            return f"已查看{scope}的文字分析和我的标签，共 {len(tags)} 项标签。"
+        return (f"已保存{scope}的标签。" if details.get("changed")
+                else f"{scope}的标签没有变化。")
     if tool_name in {"start_creation_execution", "resume_creation_execution", "cancel_creation_execution", "read_creation_execution"}:
         action = details.get("action")
         status = details.get("status") if isinstance(details.get("status"), dict) else {}
         job = status.get("job") if isinstance(status.get("job"), dict) else {}
         job_status = job.get("status")
-        state = {"queued": "已排队", "running": "正在运行", "succeeded": "已完成",
-                 "failed": "失败", "interrupted": "中断", "cancelled": "已取消"}.get(job_status, "状态已返回")
-        if action == "cancel":
-            return f"取消动作已返回，当前作业{state}。"
-        return f"{'原制作作业已回读' if tool_name == 'read_creation_execution' else '制作请求已返回'}，当前作业{state}。"
+        if status.get("video_ready") is True:
+            state = "成片已生成。"
+        else:
+            state = {"queued": "制作已排队。", "running": "正在制作。", "succeeded": "制作已结束，成片是否可用仍待核实。",
+                     "failed": "制作未完成。", "interrupted": "制作已中断。", "cancelled": "制作已取消。"}.get(job_status, "还不能确认制作进度。")
+        return f"取消结果：{state}" if action == "cancel" else state
     if tool_name in {"preview_creation_plan", "prepare_creation_window"}:
         preview = details.get("preview") if isinstance(details.get("preview"), dict) else {}
         if preview.get("kind") == "creation_request":
             saved = preview.get("request") or {}
             return f"总目标 {saved.get('target_count', 0)} 条已保存，已创建 {saved.get('confirmed_count', 0)} 条任务；尚未生成成片。"
         blockers = preview.get("blockers") if isinstance(preview.get("blockers"), list) else []
-        return f"新建方案预检已返回，{len(blockers)} 项需处理；尚未创建任务。"
+        return f"已检查方案，还有 {len(blockers)} 项需要处理。尚未创建作品。"
     if tool_name == "preview_script_draft":
-        return "实际文案版本已按原委托采用，尚未生成成片。" if (details.get("preview") or {}).get("adopted") else "文案草稿已保存，尚未采用。"
+        return "已按你的要求采用文案，尚未生成成片。" if (details.get("preview") or {}).get("adopted") else "文案草稿已保存，尚未采用。"
     if details.get("kind") == "edit_applied":
         edit = details.get("result") if isinstance(details.get("result"), dict) else {}
         operation = edit.get("operation") if isinstance(edit.get("operation"), dict) else {}
@@ -147,25 +148,25 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
             action = {"ChangeCrop": "画面构图", "ReplaceClip": "镜头替换", "TrimClip": "镜头裁切",
                       "AdjustVisualEffects": "画面效果", "EditAudioTimeline": "音轨调整", "UpdateSubtitleCue": "字幕修改"}.get(operation.get("operation_type"), "修改")
             return f"{action}已保存到时间线，可在当前作品中查看或撤销。"
-        return "修改回执已返回，仍需沿原请求核对保存结果。"
+        return "还不能确认这次修改是否已保存。"
     if tool_name == "record_input_understanding":
         understanding = details.get("understanding") if isinstance(details.get("understanding"), dict) else {}
         return {
-            "query": "已记录为查询，本次记录未改动作品。",
-            "clarification": "已记录待澄清的要求，尚未应用修改。",
-            "candidate": "已记录为候选尝试，尚未采用。",
-            "effective_modification": "已记录为修改要求，请查看后续保存回执。",
-            "adoption": "已记录为采用要求，请查看后续采用回执。",
-            "independent_goal": "已记录为独立目标，请查看后续任务保存回执。",
-        }.get(understanding.get("kind"), "已记录本次要求，请查看后续操作回执。")
+            "query": "已收到查询要求，作品没有改动。",
+            "clarification": "还需要你补充说明，作品没有改动。",
+            "candidate": "已记录要尝试的方案，尚未采用。",
+            "effective_modification": "已收到修改要求，是否保存请看后续结果。",
+            "adoption": "已收到采用要求，请查看后续结果。",
+            "independent_goal": "已收到新的创作要求，请查看后续结果。",
+        }.get(understanding.get("kind"), "已收到这条要求。")
     if tool_name == "run_semantic_trim":
         if details.get("kind") == "edit_preview" and isinstance((details.get("preview") or {}).get("proposal"), dict):
             return "口播精剪方案已生成；请先确认后再应用。"
         return "已核对口播文稿，当前没有可安全删减的片段，作品未改动。"
     if tool_name in {"preview_typed_edit", "preview_referenced_text_overlay"}:
-        return "修改预览已生成；草稿尚未应用。"
+        return "修改预览已生成，草稿还没有改变。"
     if tool_name in {"undo_last_edit", "redo_last_edit", "discard_edit_proposal"}:
-        return "编辑控制已执行并返回持久记录；实际成片以当前有效产物为准。"
+        return "已保存这次编辑操作，成片未因此更新。"
     if tool_name == "generate_creation_task_topics":
         topics = details.get("topics") if isinstance(details.get("topics"), dict) else {}
         candidates = topics.get("candidates") if isinstance(topics.get("candidates"), list) else []
@@ -182,25 +183,25 @@ def _safe_tool_result_summary(tool_name: str, result: object, failed: bool) -> s
         values = details.get(field) if isinstance(details.get(field), list) else []
         return f"已读取 {len(values)} 项{label}。"
     if tool_name == "read_current_task":
-        return "当前任务和所选对象状态已读取。"
+        return "已查看当前作品和选中的内容。"
     if tool_name == "read_task_media_jobs" and isinstance(details.get("items"), list):
         count = len(details["items"])
-        return f"已读取本页 {count} 条媒体作业记录。" if count else "本页未查到媒体作业。"
+        return f"已查看 {count} 条素材处理记录。" if count else "没有找到素材处理记录。"
     if tool_name == "read_execution_capabilities":
-        return "已读取执行能力与预算来源。"
+        return "已查看制作条件。"
     if tool_name == "read_task_edit_capabilities":
         return "已读取当前作品可用的编辑动作。"
     if tool_name == "read_task_quality_check":
-        return "已回读原成片的质检状态。"
+        return "已查看成片的检查进度。"
     if tool_name == "read_clip_candidates":
-        return "当前镜头的可用替换候选已读取；尚未修改。"
+        return "已查看可用于替换的镜头，尚未修改。"
     if tool_name == "suggest_selected_material_tags":
-        return "素材标签建议已读取；尚未保存。"
+        return "已查看素材标签建议，尚未保存。"
     if tool_name == "read_preference_memory":
         return "与本次创作有关的偏好已读取。"
     if tool_name == "update_preference_memory":
-        return str(details.get("summary") or "长期偏好已保存并回读。")
-    return "工具已返回，请查看对应操作回执。"
+        return str(details.get("summary") or "已保存创作偏好。")
+    return "这一步已完成。"
 
 
 def _business_event_lines(output: str, seen: set[str] | None = None):
@@ -256,8 +257,8 @@ def _safe_compaction_event(value: dict) -> dict | None:
 
 _PUBLIC_ACTIVITY_MESSAGES = {
     "confirmation_wait": "等待确认后继续。",
-    "unknown": "本轮结果仍待核实，请先回查原请求。",
-    "error": "本次助手调用未能正常返回。",
+    "unknown": "还不能确认这次的结果，请先查询原请求。",
+    "error": "这轮回复未能完成。",
 }
 HOST_FAILURE_MESSAGES = {
     "server_error": "这一步因服务异常中止。请先查看作品中已保存的内容，再决定是否继续。",
@@ -346,7 +347,7 @@ def public_tool_event(event: dict, safe_text) -> dict | None:
     kind, tool_id = event.get("type"), event.get("tool_id")
     if kind not in {"tool_start", "tool_progress", "tool_end", "confirmation_wait"} or type(tool_id) is not int or tool_id < 0:
         return None
-    projected = {"type": kind, "tool_id": tool_id, "label": safe_text(str(event.get("label", "助手操作")))}
+    projected = {"type": kind, "tool_id": tool_id, "label": safe_text(str(event.get("label", "处理请求")))}
     if (target := event.get("display_target")) and isinstance(target, str) and _PUBLIC_FILENAME.fullmatch(target):
         if not _OPAQUE_VALUE.search(target) and safe_text(target) == target:
             projected["display_target"] = target
@@ -657,7 +658,7 @@ class _PiStreamProjector:
             failure = details.get("failure") if isinstance(details.get("failure"), dict) else None
             if failure is not None and failure.get("error") == "server_error":
                 return {"type": "tool_end", "tool_id": tool_id, "label": label, **timestamp,
-                        "ok": False, "summary": "这一步因服务异常中止，请先查看已保存的内容。"}
+                        "ok": False, "summary": "这一步因服务暂不可用而中断，请先查看已保存的内容。"}
             unknown = failure is not None and failure.get("submission_effect") == "unknown"
             if name == "read" and unknown:
                 # Native file reads cannot submit a business write.
@@ -715,7 +716,7 @@ class _PiStreamProjector:
                 "ok": not (failed or unknown),
                 "summary": (_PUBLIC_ACTIVITY_MESSAGES["unknown"] if unknown
                             else _safe_tool_result_summary(name, summary_result, failed)),
-                **({"activity_label": f"已{label}" if label.startswith("读取") else "已返回操作回执"}
+                **({"activity_label": f"已{label}" if label.startswith("读取") else "这一步已完成"}
                    if not (failed or unknown) else {}),
                 **({"failure": _safe_business_failure(failure)} if (failed or unknown) and failure else {}),
                 **({"script_window_request": window,"invocation_input_id":invocation_input} if window is not None else {}),

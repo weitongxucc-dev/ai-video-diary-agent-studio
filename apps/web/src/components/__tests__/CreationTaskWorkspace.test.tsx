@@ -2095,7 +2095,7 @@ describe("CreationTaskWorkspace", () => {
     mocks.askAssistant.mockImplementation((_taskId: string, _input: unknown, onEvent: (event: unknown) => void) => {
       onEvent({ type: "text_delta", delta: "我按已确认文案提交制作。" });
       onEvent({ type: "tool_start", tool_id: 1, label: "提交连续制作" });
-      onEvent({ type: "tool_end", tool_id: 1, label: "提交连续制作", ok: true, summary: "制作请求已返回，当前作业已排队。" });
+      onEvent({ type: "tool_end", tool_id: 1, label: "提交连续制作", ok: true, summary: "导出已排队。" });
       return result;
     });
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
@@ -2124,10 +2124,10 @@ describe("CreationTaskWorkspace", () => {
     expect(stage).toBeVisible();
     expect(stage).toHaveTextContent("连续制作，已排队");
     await waitFor(() => expect(input).toHaveFocus());
-    const activity = screen.getByText("提交连续制作").closest("details")!;
+    const activity = screen.getByLabelText("本轮操作");
     expect(activity).not.toHaveAttribute("open");
     await clickAndSettle(activity.querySelector("summary")!);
-    expect(within(activity).getByText("制作请求已返回，当前作业已排队。")).toBeVisible();
+    expect(within(activity).getByText("导出已排队。")).toBeVisible();
   });
 
   it("restores task dialogue from persisted history after reopening", async () => {
@@ -7774,7 +7774,7 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
 
   const subject = <CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>;
   const first = renderTaskSubject(subject);
-  const action = await screen.findByRole("button", { name: "查看本次作业" });
+  const action = await screen.findByRole("button", { name: "查看本次制作" });
   const user = userEvent.setup();
   expect(getAssistantConversation).not.toHaveBeenCalled();
   await user.click(action);
@@ -7794,7 +7794,7 @@ it.each(["task_turn", "failure", "api_restarted", "api_shutdown"] as const)(
 
   first.unmount();
   renderTaskSubject(subject);
-  await user.click(await screen.findByRole("button", { name: "查看本次作业" }));
+  await user.click(await screen.findByRole("button", { name: "查看本次制作" }));
   const reopened = within(await screen.findByRole("dialog", { name: "运行详情" }));
   expect(await reopened.findByText(/整条制作 · 已完成 · 进度 100%/)).toBeVisible();
   expect(reopened.getByText(/自创建经过 60 秒 · 最近一次启动后 3 秒/)).toBeVisible();
