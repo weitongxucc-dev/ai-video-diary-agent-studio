@@ -197,7 +197,7 @@ def test_caught_http_error_reaches_model_and_projected_event(tool_boundary):
     assert result["details"]["invocation_input_id"] == "input-a"
     event = _project(result)
     assert event["failure"] == failure
-    assert "方案修订已变化" in event["summary"]
+    assert event["summary"] == "这一步未获允许。"
 
 
 def test_async_tools_keep_their_own_first_business_receipt(tool_boundary):
@@ -309,8 +309,8 @@ def test_sdk_validation_before_execute_retains_only_safe_field_diagnostics(detai
         "error": "tool_arguments_invalid", "tool_name": "preview_creation_plan", "stage": "parameter_validation",
         "submission_effect": "not_submitted", "repair_action": "按工具参数契约补齐或修正上述字段后再提交；本次工具未执行。",
         "reason": "参数校验未通过，工具未执行。selected_person.profile_id: must have required properties profile_id, version；duration_target_seconds 必须使用数字。"}
-    assert "selected_person.profile_id" in event["summary"]
-    assert "工具未执行" in event["summary"]
+    assert event["summary"] == "这一步没有开始。"
+    assert "selected_person.profile_id" not in event["summary"]
     for raw_value in ("Received arguments", "opaque-token", "private", "stolen", "must be null", "anyOf"):
         assert raw_value not in json.dumps(event, ensure_ascii=False)
 

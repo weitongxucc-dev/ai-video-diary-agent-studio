@@ -192,7 +192,7 @@ def test_transport_forwards_committed_save_signal_and_keeps_terminal_error_disti
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     assert events == [
         {"type": "workspace_saved", "status": "saved", "task_id": "task-1", "event_id": "event-1"},
-        {"type": "error", "message": "本次助手调用未能正常返回。"},
+        {"type": "error", "message": "这轮回复未能完成。"},
         {"type": "error", "status": 409, "message": "请重新读回当前任务。"},
     ]
 
@@ -222,7 +222,7 @@ def test_read_receipts_describe_the_read_instead_of_the_workflow_state():
                        "reason": "原生文件路径必须位于 /task", "submission_effect": "unknown",
                    }}})
     assert file["type"] == "tool_end" and file["ok"] is False
-    assert file["summary"] == "原生文件路径必须位于 /task"
+    assert file["summary"] == "这一步没完成。"
     assert "submission_effect" not in file["failure"]
 
 

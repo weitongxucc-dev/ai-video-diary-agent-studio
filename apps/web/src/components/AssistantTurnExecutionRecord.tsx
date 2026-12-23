@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, AudioLines, ChevronRight, CircleAlert, Clapperboard, FileText, Images, Layers2, LoaderCircle, SquareTerminal } from "lucide-react";
+import { Activity, AudioLines, ChevronRight, Clapperboard, FileText, Images, Layers2, LoaderCircle } from "lucide-react";
 import { getAssistantTurnTrace } from "@/lib/api";
 import { getTaskJobTiming, type TaskJobTiming } from "@/lib/api/creation-tasks";
 import type { AssistantConversationTurn, AssistantToolFailure } from "@/lib/types";
-import type { AssistantTraceEvent, AssistantTurnTrace } from "@/lib/types/assistant";
+import type { AssistantInputReceipt, AssistantTraceEvent, AssistantTurnTrace } from "@/lib/types/assistant";
 import type { OriginalProductionJob } from "./creation-task/assistant-result-location";
 import { Button } from "./ui/button";
 
@@ -24,9 +24,11 @@ type TurnBlock =
   | { kind: "text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: TurnTool[] }
   | { kind: "result"; key: string }
-  | { kind: "notice"; key: string; state: "unknown" | "error"; message: string };
+  | { kind: "input"; key: string; item: AssistantInputReceipt }
+  | { kind: "notice"; key: string; state: "unknown" | "error" };
 
-export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: string): TurnBlock[] {
+export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: string,
+  inputs: readonly AssistantInputReceipt[] = []): TurnBlock[] {
   const blocks: TurnBlock[] = [];
   const tools = new Map<number, TurnTool>();
   let text = "";
@@ -38,7 +40,17 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
     text = "";
   }
 
+  const pendingInputs = new Map(inputs.map(item => [item.input_id, item]));
   for (const [index, event] of turn.events.entries()) {
+    if (event.type === "assistant_input") {
+      const item = pendingInputs.get(event.input_id);
+      if (item) {
+        flushText();
+        blocks.push({kind: "input", key: `input:${item.input_id}`, item});
+        pendingInputs.delete(item.input_id);
+      }
+      continue;
+    }
     if (event.type === "assistant_text") {
       flushText();
       textStart = index;
@@ -48,7 +60,7 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
     if (event.type === "unknown" || event.type === "error" || event.type === "agent_end") {
       if (event.type === "unknown" || event.type === "error") {
         flushText();
-        blocks.push({kind: "notice", key: `notice:${index}`, state: event.type, message: event.message});
+        blocks.push({kind: "notice", key: `notice:${index}`, state: event.type});
       }
       for (const tool of tools.values()) {
         if (tool.state === "running") tool.state = turn.status === "stopped" ? "cancelled" : "unreturned";
@@ -109,17 +121,20 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
   // persisted body is authoritative for the final text after the last tool,
   // but it may contain the whole reply, only its settled suffix, or a rewrite.
   const persisted = turn.assistant_text.trimEnd();
-  if (!persisted.trim()) return blocks;
-  let finalIndex = blocks.length - 1;
-  while (blocks[finalIndex]?.kind === "result" || blocks[finalIndex]?.kind === "notice") finalIndex -= 1;
-  const last = blocks[finalIndex];
-  const workText = blocks.slice(0, last?.kind === "text" ? finalIndex : blocks.length)
-    .map(block => block.kind === "text" ? block.text : "").join("");
-  const final = workText.trim() && persisted.trimStart().startsWith(workText.trimStart())
-    ? persisted.trimStart().slice(workText.trimStart().length) : persisted;
-  const finalBlock = { kind: "text", key: last?.kind === "text" ? last.key : "text:saved", text: final } as const;
-  if (last?.kind === "text") blocks.splice(finalIndex, 1, ...(final.trim() ? [finalBlock] : []));
-  else if (final.trim()) blocks.push(finalBlock);
+  if (persisted.trim()) {
+    let finalIndex = blocks.length - 1;
+    while (blocks[finalIndex]?.kind === "result" || blocks[finalIndex]?.kind === "notice") finalIndex -= 1;
+    const last = blocks[finalIndex];
+    const workText = blocks.slice(0, last?.kind === "text" ? finalIndex : blocks.length)
+      .map(block => block.kind === "text" ? block.text : "").join("");
+    const final = workText.trim() && persisted.trimStart().startsWith(workText.trimStart())
+      ? persisted.trimStart().slice(workText.trimStart().length) : persisted;
+    const finalBlock = { kind: "text", key: last?.kind === "text" ? last.key : "text:saved", text: final } as const;
+    if (last?.kind === "text") blocks.splice(finalIndex, 1, ...(final.trim() ? [finalBlock] : []));
+    else if (final.trim()) blocks.push(finalBlock);
+  }
+  // Some old histories only returned the receipt on a later turn.
+  for (const item of pendingInputs.values()) blocks.push({kind: "input", key: `input:${item.input_id}`, item});
   return blocks;
 }
 
@@ -182,36 +197,110 @@ export function TurnActivity({ turn, continuation }: { turn: AssistantConversati
   </p>;
 }
 
-function publicToolLabel(value?: string | null) {
+// Old conversations contain the label that was stored at execution time. This
+// compatibility map is read-only; the original events stay intact for diagnostics.
+const historicalToolLabels = new Map<string, string>([
+  ["导入固定资源音频", "导入所选音频"],
+  ["回查资源音频原请求", "核对上次音频导入"],
+  ["回查资源采用与撤销来源", "查看音频使用记录"],
+  ["回查资源音频导入", "查看音频导入结果"],
+  ["查询原故事板重算", "查看上次分镜修改"],
+  ["读取剪辑资源目录", "查看剪辑资源"],
+  ["读取 Agent 运行追踪", "查看制作记录"],
+  ["读取动画源码", "查看动画模板"],
+  ["按证据选片建作品", "用选中的片段创建作品"],
+  ["检索原片选段证据", "查找原片片段"],
+  ["核对原片任务", "查看原片作品"],
+  ["采用真实主题", "采用选题"],
+  ["读取本段固定依据", "查看本段出处"],
+  ["查询原撤销重做请求", "核对上次撤销或重做"],
+  ["读取当前任务", "查看当前作品"],
+  ["读取任务工作目录", "查看作品文件"],
+  ["读取工作文件", "读取作品文件"],
+  ["写入工作文件", "保存作品文件"],
+  ["修改工作文件", "修改作品文件"],
+  ["执行任务程序", "处理作品文件"],
+  ["回读原程序执行", "查看文件处理结果"],
+  ["停止原程序执行", "停止处理文件"],
+  ["登记工作产物", "保存作品成果"],
+  ["准备类型化修改预览", "准备剪辑预览"],
+  ["读取真实编辑能力", "查看可用的剪辑操作"],
+  ["按版本读取文案段落窗口", "查看文案段落"],
+  ["创建文案首窗草稿", "保存文案开头"],
+  ["修改或追加文案窗口", "修改或续写文案"],
+  ["核查并采用完整已存稿", "检查并采用完整文案"],
+  ["查询原文案窗口请求", "核对上次文案修改"],
+  ["读取任务对象细节", "查看作品内容"],
+  ["核对回执", "核对结果"],
+  ["读取预览作业结果", "查看预览结果"],
+  ["读取任务媒体作业", "查看素材处理进度"],
+  ["读取原成片质检", "查看成片检查结果"],
+  ["查询原质检续作回执", "查看上次成片检查"],
+  ["接续原失败质检阶段", "继续检查成片"],
+  ["读取实际结果检查", "查看检查结果"],
+  ["检查实际输出", "检查成片"],
+  ["查询原观察请求", "核对上次检查"],
+  ["回读编辑请求结果", "核对上次剪辑修改"],
+  ["查看图片程序能力", "查看图片制作选项"],
+  ["回读原图片程序请求", "核对上次图片制作"],
+  ["查看可复用工具能力", "查看可用的图片工具"],
+  ["查看工具版本与参数", "查看图片工具的用法"],
+  ["查询工具保存结果", "查看图片工具是否已保存"],
+  ["用工具准备图片来源", "用已有工具制作图片"],
+  ["编排受控业务工具", "整理剪辑操作"],
+  ["提交连续制作", "开始导出视频"],
+  ["开始连续制作", "开始导出视频"],
+  ["继续连续制作", "继续导出视频"],
+  ["取消连续制作", "取消导出视频"],
+  ["读取原制作作业", "查看导出进度"],
+  ["读取执行单元能力与预算来源", "查看制作条件"],
+  ["提交有界设备能力准备", "准备这台电脑"],
+  ["查询原设备准备请求", "查看设备准备进度"],
+  ["核验并发布原设备准备结果", "检查设备准备"],
+  ["读取原段落画面候选", "查看本段可用画面"],
+  ["读取选中引用", "查看所选引用"],
+  ["读取素材治理状态", "查看素材使用状态"],
+  ["读取候选证据包", "查看候选素材出处"],
+  ["跨库查找创作候选", "查找相关素材和资料"],
+  ["回读固定创作候选", "查看所选素材或资料"],
+  ["检索可见素材", "搜索素材库"],
+  ["读取素材时间证据", "查看素材片段和时间"],
+  ["读取 Skill", "查看创作方法"],
+  ["运行命令", "处理作品文件"],
+  ["执行命令", "处理作品文件"],
+  ["已运行命令", "处理作品文件"],
+  ["运行任务程序", "处理作品文件"],
+  ["工具调用", "处理请求"],
+  ["助手操作", "处理请求"],
+]);
+
+export function isExportActivity(label: string) {
+  const action = historicalToolLabels.get(label) ?? label;
+  return action === "开始导出视频" || action === "继续导出视频";
+}
+
+const technicalActivityText = /(?:Agent|Skill|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[a-z0-9][a-z0-9-]{24,}|[{}<>]|(?:HTTP|JSON|Traceback|localhost)|工具(?:调用|参数|已返回)|[回读]读原|回读|回执|契约|状态机|执行单元|执行上下文|标定|作业|预检|源码|(?:^|[\s：:])(?:ffmpeg|ffprobe|bash|sudo|python3?|node|curl)(?:$|[\s：:]))/i;
+
+function diagnosticToolLabel(value?: string | null) {
   const label = publicExecutionText(value);
   return label && !/^(?:bash|sh|zsh|pwsh|powershell|cmd|exec(?:_command)?|shell|terminal|read_file|command)(?:$|[\s:])/i.test(label)
     && !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i.test(label) ? label : null;
 }
 
 function toolLabel(tool: TurnTool) {
-  return publicToolLabel(tool.label) ?? "处理请求";
-}
-
-function completedToolSummary(tools: TurnTool[]) {
-  const counts = new Map<string, number>();
-  for (const tool of tools) {
-    const label = toolLabel(tool);
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-  }
-  const representatives = [...counts].slice(0, 2);
-  const remaining = tools.length - representatives.reduce((sum, [, count]) => sum + count, 0);
-  const labels = representatives.map(([label, count]) => count > 1 ? `${label} ×${count}` : label);
-  if (remaining) labels.push(`另 ${remaining} 项`);
-  return labels.join(" · ");
+  const label = tool.label.trim();
+  return historicalToolLabels.get(label) ?? (
+    /^(?:正在)?(?:查看|查询|核对|检查|读取|复查|核查|查找|检索|搜索|预览|准备|生成|重新生成|保存|修改|调整|新增|添加|导入|采用|确认|取消|撤销|重做|继续|停止|开始|记录|恢复|选择|更换|用|从|更新|整理|读取|修订|另存|停用|建议|处理)[\p{Script=Han}、和与]{1,24}$/u.test(label)
+    && !technicalActivityText.test(label) ? label : "处理请求"
+  );
 }
 
 function toolIcon(tool: TurnTool) {
-  const label = tool.label;
-  if (/^(?:运行命令|执行命令|已运行命令|执行任务程序|运行任务程序)(?:$|[：:\s])/.test(label)) return SquareTerminal;
+  const label = toolLabel(tool);
   if (/声音|旁白|配音|音轨|音效|配乐/.test(label)) return AudioLines;
   if (/文案|字幕|文件|稿|资料/.test(label)) return FileText;
   if (/素材|图像|图片|模板/.test(label)) return Images;
-  if (/时间线|镜头|剪辑|画幅|修改/.test(label)) return Clapperboard;
+  if (/时间线|镜头|剪辑|画幅|修改|成片|导出/.test(label)) return Clapperboard;
   return Activity;
 }
 
@@ -221,145 +310,85 @@ function ToolIcon({ tools }: { tools: TurnTool[] }) {
   return <Icon className="assistant-activity-icon" aria-hidden size={14}/>;
 }
 
-function receiptText(text?: string) {
-  const summary = publicExecutionText(text);
-  return summary && !/^工具已返回[，,。]?\s*(?:请查看对应操作回执[。.]?)?$/.test(summary) ? summary : null;
+function receiptText(value?: string) {
+  const text = publicExecutionText(value);
+  return text && !technicalActivityText.test(text) && !/[\w-]{24,}|[\/\\]|\b[A-Z]{2,}\d+\b/.test(text) ? text : null;
 }
 
-function ToolName({ tool, running = false }: { tool: TurnTool; running?: boolean }) {
+const toolTargets = new Set(["当前工作区", "当前作品", "视频模板库", "剪辑资源库", "素材库", "所选素材", "当前镜头", "作品段落", "文案段落", "声音库"]);
+
+function ToolName({ tool, running = false, showTarget = false }: { tool: TurnTool; running?: boolean; showTarget?: boolean }) {
   const label = toolLabel(tool);
-  const activeLabel = label === "工具调用" ? "执行" : label;
-  const name = running && !activeLabel.startsWith("正在") ? `正在${activeLabel}` : label;
-  const target = publicExecutionText(tool.target);
-  const filename = target && /^[\p{Script=Latin}\d_.-]+\.[a-z0-9]{1,8}$/iu.test(target);
-  const program = target && toolIcon(tool) === SquareTerminal && /^[a-z][\w.-]*$/i.test(target);
-  return <span className="assistant-activity-name" title={name}>{name}{target && label !== target
-    ? <span className={`assistant-activity-target${filename ? " is-filename" : program ? " is-program" : ""}`} title={target}> · {target}</span> : null}</span>;
+  const name = running && !label.startsWith("正在") ? `正在${label}` : label;
+  const target = showTarget && tool.target && toolTargets.has(tool.target) ? tool.target : null;
+  return <span className="assistant-activity-name">{name}{target && label !== target
+    ? <span className="assistant-activity-target"> · {target}</span> : null}</span>;
 }
 
-function CompletedToolReceipt({ tool, summary, readingKey, reading }: {
-  tool: TurnTool; summary: string | null; readingKey: string; reading?: TurnReadingState;
-}) {
-  const [open, setOpen] = useState(() => reading?.get(readingKey, false) ?? false);
-  const label = <><ToolIcon tools={[tool]}/><ToolName tool={tool}/></>;
-  if (!summary) return <div className="assistant-activity-row">{label}</div>;
-  return <details className="assistant-item-receipt" data-reading-key={readingKey} open={open} onToggle={event => {
-    if (event.target !== event.currentTarget) return;
-    const next = event.currentTarget.open;
-    if (next === open) return;
-    setOpen(next);
-    reading?.save(readingKey, next);
-  }}>
-    <summary className="assistant-activity-row">{label}<span className="assistant-activity-state">回执</span></summary>
-    <p>{summary}</p>
-  </details>;
+function stepNote(tool: TurnTool, reply: string) {
+  let note;
+  if (tool.state === "failed") {
+    const effect = tool.failure?.submission_effect;
+    note = effect === "not_submitted" ? "这一步没有开始。" : effect === "rejected" ? "这一步未获允许。"
+      : effect === "unknown" ? "还不能确认这一步的结果。" : "这一步没完成。";
+  } else if (tool.state === "unreturned") note = "还不能确认这一步的结果。";
+  else if (tool.state === "cancelled") note = "这一步已停止。";
+  else note = receiptText(tool.summary);
+  return note && !reply.includes(note) ? note : null;
 }
 
-function CompletedTools({ tools, turnId, anchorId, reading, reply }: {
-  tools: TurnTool[]; turnId: string; anchorId: number; reading?: TurnReadingState; reply: string;
+export function TurnToolActivity({ tools, turnId, reading, surfacedElsewhere = "" }: {
+  tools: TurnTool[]; turnId: string; reading?: TurnReadingState; surfacedElsewhere?: string;
 }) {
-  function readingKey(tool: TurnTool) { return `${turnId}:tool:${tool.id}`; }
+  const readingKey = `${turnId}:tool:${tools[0].id}`;
   const [manualOpen, setManualOpen] = useState<boolean>();
-  const expanded = manualOpen ?? tools.some(tool => reading?.get(readingKey(tool), false));
-  const single = tools.length === 1 ? tools[0] : null;
-  const singleReceipt = single && receiptText(single.summary);
-  if (single && (!singleReceipt || reply.includes(singleReceipt))) return <div className="assistant-activity-row">
-    <ToolIcon tools={tools}/><ToolName tool={single}/>
-  </div>;
-  return <details className="assistant-inline-completed" data-reading-key={`${turnId}:tool:${anchorId}`} open={expanded} onToggle={event => {
-    if (event.target !== event.currentTarget) return;
-    const next = event.currentTarget.open;
-    if (next === expanded) return;
-    setManualOpen(next);
-    for (const tool of tools) reading?.save(readingKey(tool), next);
-    if (single) reading?.save(`${readingKey(single)}:receipt`, next);
-  }}>
-    <summary><ToolIcon tools={tools}/>
-      {tools.length === 1 ? <ToolName tool={tools[0]}/> : <span className="assistant-activity-name">{completedToolSummary(tools)}</span>}
-      <ChevronRight className="assistant-activity-chevron" aria-hidden size={14}/></summary>
+  const open = manualOpen ?? reading?.get(readingKey, false) ?? false;
+  const running = tools.filter(tool => tool.state === "running");
+  const current = running.at(-1);
+  const waiting = tools.find(tool => tool.state === "waiting");
+  const activeTool = current ?? waiting;
+  if (tools.length === 1 && activeTool) {
+    const tool = activeTool;
+    const note = stepNote(tool, surfacedElsewhere);
+    return <div className="assistant-inline-activity">
+      <div className="assistant-activity-row">
+        <ToolIcon tools={tools}/><span role="status"><ToolName tool={tool} running={Boolean(current)} showTarget/></span>
+        {current ? <ElapsedTime at={tool.startedAt}/> : <span className="assistant-activity-state">等待确认</span>}
+      </div>
+      {note ? <p>{note}</p> : null}
+      {current?.progress !== undefined ? <progress aria-label={toolLabel(current)} value={current.progress} max={1}/> : null}
+    </div>;
+  }
+  if (tools.length === 1 && tools[0].state === "succeeded" && !stepNote(tools[0], surfacedElsewhere)) {
+    return <div className="assistant-inline-activity assistant-activity-row" role="group" aria-label="本轮操作">
+      <ToolIcon tools={tools}/><ToolName tool={tools[0]} showTarget/>
+    </div>;
+  }
+  return <details className="assistant-inline-activity assistant-inline-completed" aria-label="本轮操作"
+    data-reading-key={readingKey} open={open} onToggle={event => {
+      if (event.target !== event.currentTarget || event.currentTarget.open === open) return;
+      setManualOpen(event.currentTarget.open);
+      reading?.save(readingKey, event.currentTarget.open);
+    }}>
+    <summary>
+      <ToolIcon tools={current ? [current] : tools}/>
+      {current ? <span className="assistant-activity-status" role="status"><ToolName tool={current} running/>
+        {running.length > 1 ? <span className="assistant-activity-state"> · 另 {running.length - 1} 项</span> : null}</span>
+        : <span className="assistant-activity-name">{waiting ? "等待确认" : `已执行 ${tools.length} 项步骤`}</span>}
+      {current ? <ElapsedTime at={current.startedAt}/> : null}
+      <ChevronRight className="assistant-activity-chevron" aria-hidden size={14}/>
+    </summary>
     <ol className="assistant-inline-receipts" aria-label="操作回执">{tools.map(tool => {
-      const summary = receiptText(tool.summary);
+      const active = tool.state === "running";
+      const note = stepNote(tool, surfacedElsewhere);
       return <li key={tool.id}>
-        {single ? <p>{singleReceipt}</p> : <CompletedToolReceipt tool={tool}
-          summary={summary && !reply.includes(summary) ? summary : null}
-          readingKey={`${readingKey(tool)}:receipt`} reading={reading}/>}
+        <div className="assistant-activity-row"><ToolIcon tools={[tool]}/><ToolName tool={tool} showTarget/>
+          {active ? <ElapsedTime at={tool.startedAt}/> : null}</div>
+        {note ? <p>{note}</p> : null}
+        {open && active && tool.progress !== undefined ? <progress aria-label={toolLabel(tool)} value={tool.progress} max={1}/> : null}
       </li>;
     })}</ol>
   </details>;
-}
-
-export function TurnToolActivity({ tools, turnTools, turn, reading, surfacedElsewhere = "", recoveryToolId, recovery }: {
-  tools: TurnTool[]; turnTools: TurnTool[]; turn: AssistantConversationTurn; reading?: TurnReadingState; surfacedElsewhere?: string;
-  recoveryToolId?: number; recovery?: ReactNode;
-}) {
-  const rows: ReactNode[] = [];
-  let completed: TurnTool[] = [];
-  function addCompleted() {
-    if (!completed.length) return;
-    const anchor = completed.find(tool => reading?.get(`${turn.id}:tool:${tool.id}`, false)) ?? completed[0];
-    rows.push(<CompletedTools key={anchor.id} anchorId={anchor.id} tools={completed} turnId={turn.id} reading={reading} reply={surfacedElsewhere}/>);
-    completed = [];
-  }
-  for (const tool of tools) {
-    if (tool.state === "succeeded") {
-      completed.push(tool);
-      continue;
-    }
-    addCompleted();
-    const explicitNotSubmitted = tool.state === "failed" && tool.failure?.submission_effect === "not_submitted";
-    const recoveredByLaterAttempt = turn.status === "completed" && explicitNotSubmitted
-      && turnTools.slice(turnTools.indexOf(tool) + 1).some(candidate => candidate.state === "succeeded"
-        && candidate.label === tool.label && candidate.target === tool.target);
-    if (recoveredByLaterAttempt) {
-      const historicalNotes = [publicExecutionText(tool.failure?.reason), publicExecutionText(tool.failure?.impact),
-        publicExecutionText(tool.failure?.repair_action)].filter((note): note is string => Boolean(note));
-      rows.push(<div key={tool.id} className="assistant-inline-history-failure">
-        <div className="assistant-activity-row"><CircleAlert aria-hidden size={14}/><ToolName tool={tool}/>
-          <span className="assistant-activity-state">本次尝试未执行</span></div>
-        {historicalNotes.length ? <details className="assistant-inline-history-details">
-          <summary>查看历史失败</summary>
-          {historicalNotes.map(note => <p key={note}>{note}</p>)}
-        </details> : null}
-      </div>);
-      continue;
-    }
-    if (tool.state === "running" || tool.state === "waiting") {
-      const running = tool.state === "running";
-      const observation = receiptText(tool.summary);
-      rows.push(<div key={tool.id} className="assistant-tool-observation">
-        <div className="assistant-activity-row">
-          <ToolIcon tools={[tool]}/>
-          <span className="assistant-activity-status" role="status"><ToolName tool={tool} running={running}/></span>
-          {running ? <ElapsedTime at={tool.startedAt}/> : <span className="assistant-activity-state">等待确认</span>}
-        </div>
-        {observation && !surfacedElsewhere.includes(observation) ? <p>{observation}</p> : null}
-        {running && tool.progress !== undefined ? <progress aria-label={toolLabel(tool)} value={tool.progress} max={1}/> : null}
-      </div>);
-      continue;
-    }
-    if (tool.state === "cancelled") {
-      rows.push(<div key={tool.id} className="assistant-inline-failure" data-cancelled="true">
-        <div className="assistant-activity-row"><CircleAlert aria-hidden size={14}/><ToolName tool={tool}/>
-          <span className="assistant-activity-state">已取消</span></div>
-        <p>本轮已停止，未取得这次工具调用的回执。</p>
-      </div>);
-      continue;
-    }
-    const reason = tool.state === "unreturned" ? "此调用没有返回，后台作业是否完成仍待核对。"
-      : publicExecutionText(tool.failure?.reason) ?? receiptText(tool.summary);
-    const unknown = tool.state === "unreturned" || tool.failure?.submission_effect === "unknown";
-    const notes = [reason, publicExecutionText(tool.failure?.impact), recovery && tool.id === recoveryToolId ? null : publicExecutionText(tool.failure?.repair_action)]
-      .filter((note): note is string => Boolean(note && !surfacedElsewhere.includes(note)));
-    rows.push(<div key={tool.id} className="assistant-inline-failure" role={tool.failure && notes.length ? "alert" : undefined} data-unknown={unknown || undefined}>
-      <div className="assistant-activity-row"><CircleAlert aria-hidden size={14}/><ToolName tool={tool}/>
-        <span className="assistant-activity-state">{tool.state === "unreturned" ? "未收到结果" : unknown ? "结果待核实" : "未完成"}</span></div>
-      {[...new Set(notes)].map(note => <p key={note}>{note}</p>)}
-      {unknown && !recovery ? <p>先查询原请求。</p> : null}
-      {tool.id === recoveryToolId ? recovery : null}
-    </div>);
-  }
-  addCompleted();
-  return <div className="assistant-inline-activity" role="group" aria-label="本轮操作">{rows}</div>;
 }
 
 const usageSources: Record<string, string> = { provider: "供应商实测", local_estimate: "本地估算", compaction: "仅上下文压缩记录" };
@@ -524,7 +553,7 @@ function TurnTiming({ trace, hasPublicTools, originalJob, localExecution }: {
         const ended = Date.parse(end?.at ?? "");
         const duration = elapsedToolTime(tool, started, ended);
         const hasTiming = duration !== null || Number.isFinite(started) || Number.isFinite(ended);
-        const label = hasTiming || !hasPublicTools ? publicToolLabel(start?.label) ?? publicToolLabel(end?.label) : null;
+        const label = hasTiming || !hasPublicTools ? diagnosticToolLabel(start?.label) ?? diagnosticToolLabel(end?.label) : null;
         const status = end?.status ?? (end?.ok === true ? "succeeded" : end?.ok === false ? "failed" : null);
         return <li key={key}>
           <span>{label ? `${title}：${label}` : `${title} ${index + 1}`}{status ? ` · ${statusLabels[status] ?? "未知"}` : null}</span>

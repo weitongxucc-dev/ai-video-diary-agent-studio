@@ -331,7 +331,7 @@ it("shows a real business continuation without fabricating a user message or emp
   expect(screen.getByText("继续完成原要求")).toBeVisible();
   expect(rendered.container.querySelector(".assistant-user-message")).toBeNull();
   expect(screen.queryByRole("button", {name: "继续编辑本条要求"})).not.toBeInTheDocument();
-  expect(screen.getByText("接续未完成；原要求和实际结果保留在记录中。")).toBeVisible();
+  expect(screen.getByText("未能继续完成原要求。已保存的内容仍保留。")).toBeVisible();
 });
 
 function openExecutionRecord(summary = screen.getByText("用量与诊断")) {
@@ -387,10 +387,10 @@ it("keeps parallel receipts in event order and expanded as the original turn set
     try { return renderView(); } finally { clock.mockRestore(); }
   }
   const view = atCurrentTime(() => render(panel()));
-  expect(screen.getAllByRole("status").map(item => item.textContent)).toEqual(["正在读取原作品", "正在检查素材 · 开场镜头"]);
-  expect(screen.getByText("7 秒")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("正在检查素材 · 另 1 项");
+  expect(within(screen.getByText("正在检查素材").closest("summary")!).getByText("7 秒")).toBeVisible();
   const preamble = screen.getByText("我先核对开场。");
-  expect(preamble.compareDocumentPosition(screen.getByText("正在读取原作品")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(preamble.compareDocumentPosition(screen.getByText("正在检查素材")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   expect(screen.queryByText("用量与诊断")).not.toBeInTheDocument();
   expect(api.getAssistantTurnTrace).not.toHaveBeenCalled();
@@ -417,7 +417,9 @@ it("keeps parallel receipts in event order and expanded as the original turn set
   view.rerender(panel());
   expect(screen.getByText("核对完毕。原版本保留。")).toBeVisible();
   expect(screen.getAllByText("我先核对开场。")).toHaveLength(1);
-  const completed = screen.getByText("读取原作品 · 检查素材").closest("details")!;
+  const completed = screen.getByText("已执行 2 项步骤").closest("details")!;
+  expect(within(completed).getAllByRole("listitem").map(item => item.querySelector(".assistant-activity-name")?.textContent))
+    .toEqual(["读取原作品", "检查素材"]);
   expect(completed).toBe(receipt);
   expect(completed).toHaveAttribute("open");
   expect(within(completed).getByText("实际返回 3 段。")).toBeVisible();
@@ -430,26 +432,23 @@ it("keeps parallel receipts in event order and expanded as the original turn set
 
 it("summarizes completed calls by their public action labels and retains the full receipts", () => {
   const saved = conversation();
-  const labels = ["读取文件", "读取 Skill", "读取文件", "查看当前文案", "保存镜头", "保存镜头"];
+  const labels = ["读取文件", "编排受控业务工具", "读取文件", "查看当前文案", "保存镜头", "保存镜头"];
   saved.turns[0].events = labels.map((label, index) => ({
-    type: "tool_end", tool_id: index + 1, label, ok: true, summary: `实际回执 ${index + 1}。`,
+    type: "tool_end", tool_id: index + 1, label, ok: index !== 1, summary: `已保存 ${index + 1} 个镜头。`,
   }));
   render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
     busy={false} configured scopeLabel="当前作品"/>);
-  const summary = screen.getByText("读取文件 ×2 · 读取 Skill · 另 3 项");
+  const summary = screen.getByText("已执行 6 项步骤");
+  expect(screen.queryByText("编排受控业务工具")).not.toBeInTheDocument();
+  expect(screen.getByText("整理剪辑操作")).not.toBeVisible();
   expect(summary.closest("details")).not.toHaveAttribute("open");
   expect(screen.getAllByText("保存镜头").every(item => !item.closest("details")?.open)).toBe(true);
   const receipts = within(openExecutionRecord(summary)).getByRole("list", {name: "操作回执"});
   expect(within(receipts).getAllByRole("listitem")).toHaveLength(6);
   expect(within(receipts).getAllByText("保存镜头")).toHaveLength(2);
-  const items = within(receipts).getAllByRole("listitem");
-  expect(within(receipts).getByText("实际回执 6。")).not.toBeVisible();
-  fireEvent.click(items[5].querySelector("summary")!);
-  expect(within(receipts).getByText("实际回执 6。")).toBeVisible();
-  expect(within(receipts).getByText("实际回执 5。")).not.toBeVisible();
-  fireEvent.click(summary.closest("summary")!);
-  fireEvent.click(summary.closest("summary")!);
-  expect(within(receipts).getByText("实际回执 6。")).toBeVisible();
+  expect(within(receipts).getByText("整理剪辑操作")).toBeVisible();
+  expect(within(receipts).getByText("这一步没完成。")).toBeVisible();
+  expect(within(receipts).getByText("已保存 6 个镜头。")).toBeVisible();
 });
 
 it.each([
@@ -486,10 +485,10 @@ it("marks a failed duplicate attempt as historical after the same action succeed
   render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()} onSend={vi.fn()}
     busy={false} configured scopeLabel="当前作品"/>);
   const [activity, completed] = screen.getAllByLabelText("本轮操作");
-  expect(within(activity).getByText("本次尝试未执行")).toBeVisible();
-  expect(within(activity).queryByText("请补齐参数后重试。")).not.toBeInTheDocument();
-  fireEvent.click(within(activity).getByText("查看历史失败"));
-  expect(within(activity).getByText("这次要求没有执行。")).toBeVisible();
+  expect(activity).not.toHaveAttribute("open");
+  expect(within(activity).getByText("这一步没有开始。")).not.toBeVisible();
+  fireEvent.click(activity.querySelector("summary")!);
+  expect(within(activity).getByText("这一步没有开始。")).toBeVisible();
   expect(document.body).not.toHaveTextContent("按工具参数契约补齐后再提交。");
   fireEvent.click(completed.querySelector("summary")!);
   expect(within(completed).getByText("已保存 1 项素材。")).toBeVisible();
@@ -520,7 +519,7 @@ it("keeps rewritten saved replies and never replays superseded text deltas", () 
     busy={false} configured scopeLabel="当前作品"/>);
   expect(screen.getByText("服务端核对后的正文与实际保存回执。")).toBeVisible();
   expect(screen.queryByText("未核对的话。")).not.toBeInTheDocument();
-  expect(screen.getByText("核对回执").closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByText("核对结果").closest("details")).not.toHaveAttribute("open");
 });
 
 it("loads earlier persisted trace events and keeps the newest page visible", async () => {
@@ -755,14 +754,14 @@ it.each(["failure", "api_restarted", "api_shutdown"])("opens the interrupted ori
   const panel = () => <AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
     onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
   const view = render(panel());
-  const action = screen.getByRole("button", { name: "查看本次作业" });
+  const action = screen.getByRole("button", { name: "查看本次制作" });
   fireEvent.click(action);
   expect(open).toHaveBeenCalledExactlyOnceWith("original-job", turn, action);
   const original = () => originalProductionJob(saved, turn.id);
   const diagnose = () => originalProductionJobForDiagnostics(saved, turn.id);
   const hidden = () => {
     view.rerender(panel());
-    expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看本次制作" })).not.toBeInTheDocument();
   };
   expect(original()).toMatchObject({ jobId: job.id, turnId: turn.id, workspaceId: saved.workspace_id, conversationId: saved.id,
     versionId: null, outputNotChecked: false });
@@ -797,7 +796,7 @@ it.each(["failure", "api_restarted", "api_shutdown"])("opens the interrupted ori
   hidden();
   turn.result.goal_continuation = goal;
   view.rerender(panel());
-  expect(screen.getByRole("button", { name: "查看本次作业" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "查看本次制作" })).toBeVisible();
 
   turn.events.push({
     type: "assistant_input", input_id: "input-current", target_turn_id: turn.id,
@@ -1100,7 +1099,9 @@ it("keeps the original result query when a child refuses production after a job 
 
   expect(screen.getByLabelText("本次目标执行状态")).toHaveTextContent("请求结果待核实");
   const attempt = screen.getByRole("group", {name:"本轮操作"});
-  expect(within(attempt).getByText("本次尝试未提交。")).toBeVisible();
+  expect(attempt).not.toHaveAttribute("open");
+  fireEvent.click(attempt.querySelector("summary")!);
+  expect(within(attempt).getByText("这一步没有开始。")).toBeVisible();
   expect(within(attempt).queryByText(/这次要求没有执行/)).not.toBeInTheDocument();
   expect(screen.getByText("修改已保存。")).toBeVisible();
   expect(screen.getByText(savedReply)).not.toBeVisible();
@@ -1130,7 +1131,9 @@ it("keeps an unknown production preflight result in a continuation unconfirmed",
     onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
 
   const attempt = screen.getByRole("group", {name:"本轮操作"});
-  expect(within(attempt).getByText("这次操作的结果仍待核实。")).toBeVisible();
+  expect(attempt).not.toHaveAttribute("open");
+  fireEvent.click(attempt.querySelector("summary")!);
+  expect(within(attempt).getByText("还不能确认这一步的结果。")).toBeVisible();
   expect(within(attempt).queryByText(/未提交|没有执行/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", {name:"查询本轮结果"})).toBeVisible();
 });
@@ -1293,7 +1296,7 @@ describe("actual goal progress", () => {
     const panel = () => <AssistantConversationPanel state={state({ conversation: saved })} input="" onInput={vi.fn()}
       onSend={vi.fn()} onOpenResultStage={open} busy={false} configured scopeLabel="当前作品"/>;
     const view = render(panel());
-    const action = screen.getByRole("button", { name: "查看本次作业" });
+    const action = screen.getByRole("button", { name: "查看本次制作" });
     fireEvent.click(action);
     expect(open).toHaveBeenCalledExactlyOnceWith("original-job", turn, action);
 
@@ -1302,7 +1305,7 @@ describe("actual goal progress", () => {
       const original = goal[field];
       goal[field] = foreign;
       view.rerender(panel());
-      expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "查看本次制作" })).not.toBeInTheDocument();
       goal[field] = original;
     }
 
@@ -1310,18 +1313,18 @@ describe("actual goal progress", () => {
       task_id: saved.scope_id, job: { id: "finished-job", kind: "creation_task_execution", status: "succeeded" },
     } } };
     view.rerender(panel());
-    expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看本次制作" })).not.toBeInTheDocument();
     turn.result.goal_business_actions = [{ kind: "execution_status", id: "finished-job" }];
     view.rerender(panel());
-    expect(screen.getByRole("button", { name: "查看本次作业" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "查看本次制作" })).toBeVisible();
     turn.result.reference_edit_outcome = "no_candidate";
     view.rerender(panel());
-    expect(screen.queryByRole("button", { name: "查看本次作业" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看本次制作" })).not.toBeInTheDocument();
   });
 
   it("distinguishes a returned submission, a queued job and an actual video, without adding a completion estimate", () => {
     const saved = goalTaskConversation();
-    saved.turns[0].events = [{type: "tool_end", tool_id: 1, label: "开始制作", ok: true, summary: "制作请求已返回，当前作业已排队。"}];
+    saved.turns[0].events = [{type: "tool_end", tool_id: 1, label: "开始制作", ok: true, summary: "导出已排队。"}];
     saved.turns[0].result!.response = {...saved.turns[0].result!.response as Record<string, unknown>,
       execution_status: {task_id: "task-one", job: {id: "actual-job", status: "queued"}, current_stage: "render",
         video_ready: false, stages: [{stage: "render", status: "pending"}], waiting_reason: "等待设备空闲"}};
@@ -1333,7 +1336,9 @@ describe("actual goal progress", () => {
     const details = summary.closest("details")!;
     expect(details).not.toHaveAttribute("open");
     expect(within(details).queryByText("开始制作")).not.toBeInTheDocument();
-    expect(screen.getAllByText("开始制作")[0].closest("summary")).toBeInTheDocument();
+    const operation = screen.getByText("已执行 1 项步骤").closest("details")!;
+    expect(operation).not.toHaveAttribute("open");
+    expect(within(operation).getByText("开始制作")).not.toBeVisible();
     expect(within(details).getByText("生成成片 · 待执行")).toBeInTheDocument();
     expect(within(details).queryByText(/成片已生成/)).not.toBeInTheDocument();
     expect(view.container.querySelector('[role="progressbar"]')).toBeNull();
@@ -1412,10 +1417,12 @@ describe("actual goal progress", () => {
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
     expect(screen.queryByText("用量与诊断")).not.toBeInTheDocument();
-    const failure = screen.getByRole("alert");
-    expect(within(failure).getByText("这次操作已被拒绝。")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain("QZX opaque provider");
-    expect(within(failure).getByText("调整画面").parentElement).toHaveTextContent("未完成");
+    const operation = screen.getByText("调整画面").closest("details")!;
+    expect(operation).not.toHaveAttribute("open");
+    fireEvent.click(operation.querySelector("summary")!);
+    expect(within(operation).getByText("这一步未获允许。")).toBeVisible();
     expect(screen.queryByText("这一步没有完成。")).not.toBeInTheDocument();
   });
 
@@ -1425,8 +1432,10 @@ describe("actual goal progress", () => {
     render(<AssistantConversationPanel state={state({conversation: saved})} input="" onInput={vi.fn()}
       onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
     const activity = screen.getByLabelText("本轮操作");
-    expect(within(activity).getByText("已取消")).toBeVisible();
-    expect(within(activity).getByText(/未取得这次工具调用的回执/)).toBeVisible();
+    expect(activity).not.toHaveAttribute("open");
+    fireEvent.click(activity.querySelector("summary")!);
+    expect(within(activity).getByText("这一步已停止。")).toBeVisible();
+    expect(screen.getByText("本轮已停止。已保存的内容仍保留。")).toBeVisible();
     expect(within(activity).queryByText("进行中")).not.toBeInTheDocument();
   });
 
@@ -1476,7 +1485,8 @@ describe("actual goal progress", () => {
     expect(within(details).getByText("本次没有转写或听感检查。")).toBeVisible();
     expect(within(details).getByText("助手抽查与自动质检分开记录。请回看成片，确认是否符合创作要求。")).toBeVisible();
     expect(within(details).queryByText("开始制作")).not.toBeInTheDocument();
-    expect(screen.getByText("开始制作").parentElement).toHaveTextContent("未收到结果");
+    const attempt = openExecutionRecord(screen.getByText("开始制作"));
+    expect(within(attempt).getByText("还不能确认这一步的结果。")).toBeVisible();
     const work = within(details).getByRole("link", {name: "打开作品"});
     expect(work).toHaveAttribute("href", "/tasks/task-one");
     expect(within(details).getByText("作品页会打开当前版本。此前的交付可在版本历史查看。")).toBeVisible();
@@ -1659,7 +1669,7 @@ describe("actual goal progress", () => {
     (saved.turns[0].result!.goal_continuation as Record<string, unknown>).status = "running";
     view.rerender(panel());
     expect(summary.closest("details")).toHaveAttribute("open");
-    expect(screen.getByText("正在检查实际输出")).toBeVisible();
+    expect(screen.getByText("正在检查成片")).toBeVisible();
     expect(summary).not.toHaveTextContent("检查实际输出");
     expect(viewport.scrollTop).toBe(200);
     expect(following.current.get(saved.id)).toBe(false);
@@ -2559,13 +2569,15 @@ describe("AssistantConversationPanel", () => {
       expect(history.scrollTop).toBe(120);
       view.rerender(<Harness page="素材库" />);
       history = measure();
-      const remountedReply = history.querySelector(".assistant-message:not(.assistant-user-message) .assistant-message-content")!;
+      const streamedTurn = history.querySelector<HTMLElement>('[data-turn-id="streamed-turn"]')!;
+      const remountedReply = streamedTurn.querySelector(".assistant-markdown .assistant-message-content")!;
       Object.defineProperty(remountedReply, "scrollHeight", { configurable: true, value: 250 });
       const transcript = within(history).getByRole("log");
       let transcriptHeight = 1400;
       Object.defineProperty(transcript, "scrollHeight", { configurable: true, get: () => transcriptHeight });
       act(paint);
-      expect(screen.getAllByRole("button", { name: "展开全文" })).not.toHaveLength(0);
+      expect(remountedReply).toHaveTextContent("后续回复继续增长。");
+      expect(screen.queryByRole("button", { name: "展开全文" })).not.toBeInTheDocument();
       expect(history.scrollTop).toBe(120);
       expect(history.style.overflowAnchor).toBe("none");
       act(() => sizes.resize(transcript));
@@ -2589,7 +2601,7 @@ describe("AssistantConversationPanel", () => {
       act(() => stream({ type: "tool_end", tool_id: 1, label: "读取当前任务", ok: true, summary: "已读取实际资料。" }));
       height = 1800;
       // Opening a receipt is an explicit reading action before the pending follow frame.
-      fireEvent.click(screen.getByText("读取当前任务").closest("summary")!);
+      fireEvent.click(within(streamedTurn).getByText("已执行 1 项步骤").closest("summary")!);
       act(paint);
       expect(history.scrollTop).toBe(1500);
       expect(screen.getByText("已读取实际资料。")).toBeVisible();
@@ -2670,7 +2682,7 @@ describe("AssistantConversationPanel", () => {
       next.rerender(panel());
       const restoredDetails = next.container.querySelectorAll<HTMLDetailsElement>("details[data-reading-key]");
       const publicDetails = [...restoredDetails];
-      expect(publicDetails).toHaveLength(2);
+      expect(publicDetails).toHaveLength(4);
       expect(screen.queryByText("用量与诊断")).not.toBeInTheDocument();
       expect(publicDetails.every(detail => detail.open)).toBe(true);
       const restoredHistory = screen.getByLabelText("持久对话记录");
@@ -2720,14 +2732,13 @@ describe("AssistantConversationPanel", () => {
     expect(screen.getByText("真实方案").tagName).toBe("STRONG");
     expect(screen.getAllByRole("button", { name: "复制回复" })).toHaveLength(1);
     expect(screen.queryByText("用量与诊断")).not.toBeInTheDocument();
-    const completed = screen.getByText("读取当前方案").closest("summary")!;
-    expect(completed).toHaveTextContent("读取当前方案");
-    expect(completed.closest("details")).not.toHaveAttribute("open");
-    expect(screen.getByText("检查新建方案").parentElement).toHaveTextContent("未完成");
-    expect(screen.getByText("这次操作未完成。")).toBeVisible();
+    const completed = screen.getByText("读取当前方案").closest("details")!;
+    const interrupted = screen.getByText("检查新建方案").closest("details")!;
+    expect(completed).not.toHaveAttribute("open");
+    expect(interrupted).not.toHaveAttribute("open");
+    expect(within(openExecutionRecord(completed)).getByText("已读取 1 项方案。")).toBeVisible();
+    expect(within(openExecutionRecord(interrupted)).getByText("这一步没完成。")).toBeVisible();
     expect(screen.queryByText("这一步没有完成。")).not.toBeInTheDocument();
-    const record = openExecutionRecord(completed);
-    expect(within(record).getByText("已读取 1 项方案。")).toBeVisible();
     expect(screen.queryByText("本轮结果")).not.toBeInTheDocument();
 
     await screen.findByRole("button", {name:"技术能力状态（诊断）"});
@@ -3900,7 +3911,8 @@ it("queries an accepted append by its original receipt after remount, without re
   fireEvent.click(query);
   expect(await screen.findByText("还没有查到上一条追加要求的结果。")).toBeVisible();
   fireEvent.click(screen.getByRole("button", {name: "查询上一条追加要求"}));
-  expect(await screen.findByRole("region", {name: "待处理追加要求"})).toHaveTextContent("字幕缩短");
+  expect(await within(screen.getByRole("log")).findByText("字幕缩短", {exact: true})).toBeVisible();
+  expect(within(screen.getByRole("log")).getByRole("button", {name: "撤回"})).toBeVisible();
   expect(screen.queryByRole("button", {name: "查询上一条追加要求"})).not.toBeInTheDocument();
   expect(screen.getByRole("textbox")).toHaveValue(reopened.draft_text);
   expect(api.getAssistantConversation.mock.calls).toEqual([[running.id], [running.id]]);
@@ -4155,7 +4167,7 @@ it("composes explicit references, preserves other kinds on ordinary selection, a
   });
 });
 
-it("keeps pending inputs bounded near the composer and settled receipts in their original turn", async () => {
+it("shows pending inputs in the conversation and settled receipts in their original turn", async () => {
   const saved = conversation();
   const receipt = { type: "assistant_input" as const, input_id: "input-one", target_turn_id: "turn-one", message: "保留第一条已完成要求的完整正文", mode: "steer" as const, status: "accepted" as const, reason: "waiting_agent", created_at: "2026-10-24T00:00:00Z", updated_at: "2026-10-24T00:00:00Z" };
   saved.turns[0].events.push(receipt);
@@ -4165,9 +4177,11 @@ it("keeps pending inputs bounded near the composer and settled receipts in their
   ] });
   const withdrawInput = vi.fn().mockResolvedValue(undefined);
   const rendered = render(<AssistantConversationPanel state={state({ conversation: saved, withdrawInput })} input="下一条未发送草稿" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前任务"/>);
-  const pending = screen.getByRole("region", { name: "待处理追加要求" });
-  expect(pending).toHaveTextContent("仍在等待的追加要求");
+  const pending = rendered.container.querySelector<HTMLElement>('[data-turn-id="turn-two"]')!;
+  expect(within(pending).getByText("仍在等待的追加要求")).toBeVisible();
+  expect(within(pending).getByText("等待当前步骤完成")).toBeVisible();
   expect(pending).not.toHaveTextContent(receipt.message);
+  expect(screen.queryByLabelText("追加要求处理方式")).not.toBeInTheDocument();
   fireEvent.click(within(pending).getByRole("button", { name: "撤回" }));
   expect(withdrawInput).toHaveBeenCalledWith("input-two");
   const original = rendered.container.querySelector('[data-turn-id="turn-one"]')!;
@@ -4423,38 +4437,16 @@ describe("conversation panel width changes", () => {
     } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
   });
 
-  it("measures streamed message updates and resizes together after the render settles", () => {
-    const sizes = observeSizes();
-    vi.useFakeTimers({toFake: ["requestAnimationFrame", "cancelAnimationFrame"]});
-    try {
-      const {container, rerender, unmount} = render(<ConversationMessage className="assistant-markdown">
-        <p>正在处理字幕</p>
-      </ConversationMessage>);
-      const content = container.querySelector<HTMLElement>(".assistant-message-content")!;
-      const measure = vi.fn(() => content.textContent?.includes("已保存") ? 147 : 21);
-      Object.defineProperty(content, "scrollHeight", {configurable: true, get: measure});
-      act(() => vi.advanceTimersToNextFrame());
-      expect(screen.queryByRole("button", {name: "展开全文"})).not.toBeInTheDocument();
-      measure.mockClear();
-
-      rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改</p></ConversationMessage>);
-      rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改并已保存</p></ConversationMessage>);
-      act(() => { sizes.resize(content); sizes.resize(content); });
-      expect(measure).not.toHaveBeenCalled();
-      act(() => vi.advanceTimersToNextFrame());
-      expect(measure).toHaveBeenCalledTimes(1);
-      fireEvent.click(screen.getByRole("button", {name: "展开全文"}));
-      rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改并已保存，可以撤销。</p></ConversationMessage>);
-      act(() => vi.advanceTimersToNextFrame());
-      expect(content).toHaveTextContent("字幕已修改并已保存，可以撤销。");
-      expect(screen.getByRole("button", {name: "收起"})).toBeInTheDocument();
-
-      act(() => sizes.resize(content));
-      measure.mockClear();
-      unmount();
-      act(() => vi.advanceTimersToNextFrame());
-      expect(measure).not.toHaveBeenCalled();
-    } finally { cleanup(); sizes.restore(); vi.useRealTimers(); }
+  it("keeps streamed assistant prose fully visible across updates and resizes", () => {
+    const {container, rerender} = render(<ConversationMessage className="assistant-markdown">
+      <p>正在处理字幕</p>
+    </ConversationMessage>);
+    const content = container.querySelector<HTMLElement>(".assistant-message-content")!;
+    Object.defineProperty(content, "scrollHeight", {configurable: true, value: 250});
+    rerender(<ConversationMessage className="assistant-markdown"><p>字幕已修改并已保存，可以撤销。</p></ConversationMessage>);
+    expect(content).toHaveTextContent("字幕已修改并已保存，可以撤销。");
+    expect(content).not.toHaveAttribute("data-collapsed");
+    expect(screen.queryByRole("button", {name: "展开全文"})).not.toBeInTheDocument();
   });
 });
 
@@ -4663,14 +4655,14 @@ it("replays the OpenFilm reference at C0–C8 and C6b with the production readin
   saved.title = title.title;
   const original = { ...saved.turns[0], user_message: user.text, assistant_text: "", created_at: at(0),
     result: {model: fixture.model.name} };
-  const fixtureToolChecks = new Map<string, { groupCount?: number; timers?: [string, number][] }>([
-    ["C3", {groupCount:3, timers:[["正在检查素材",1]]}],
-    ["C4", {groupCount:4}],
-    ["C5", {groupCount:5, timers:[["正在检查素材",0]]}],
-    ["C6", {groupCount:6}],
-    ["C6b",{groupCount:10}],
-    ["C7", {groupCount:10, timers:[["正在查找配乐",3],["正在查找音效",3]]}],
-    ["C8", {groupCount:10}],
+  const fixtureToolChecks = new Map<string, { count: number; action?: string; seconds?: number }>([
+    ["C3", {count: 4, action: "正在检查素材", seconds: 1}],
+    ["C4", {count: 4}],
+    ["C5", {count: 7, action: "正在检查素材", seconds: 0}],
+    ["C6", {count: 7}],
+    ["C6b", {count: 11}],
+    ["C7", {count: 13, action: "正在查找音效 · 另 1 项", seconds: 3}],
+    ["C8", {count: 13}],
   ]);
   const panel = () => <AssistantConversationPanel state={state({conversation:saved, historyExpandedDetails:reading})}
     input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>;
@@ -4708,7 +4700,7 @@ it("replays the OpenFilm reference at C0–C8 and C6b with the production readin
       const wait = checkpoint.expect.statusLine?.match(/(\d+)s$/);
       if (wait) expect(activity, checkpoint.id).toHaveTextContent(`正在处理${wait[1]} 秒`);
       else expect(activity, checkpoint.id).toBeNull();
-      expect(within(turn).getByText(fixture.model.name), checkpoint.id).toBeVisible();
+      expect(within(turn).queryByText(fixture.model.name), checkpoint.id).not.toBeInTheDocument();
       expect(screen.getByRole("region", {name:`助手对话：${title.title}`}), checkpoint.id).toBeVisible();
       expect(turn.querySelector(".assistant-user-message"), checkpoint.id).toHaveTextContent(user.text);
       if (checkpoint.id === "C0" || checkpoint.id === "C1") {
@@ -4718,25 +4710,27 @@ it("replays the OpenFilm reference at C0–C8 and C6b with the production readin
       }
       if (checkpoint.id === "C2") {
         const narrative = Array.from(turn.querySelectorAll(".assistant-markdown-wrap, .assistant-inline-activity"));
-        expect(narrative.map(el => el.className)).toEqual(["assistant-markdown-wrap", "assistant-inline-activity", "assistant-markdown-wrap"]);
+        expect(narrative.map(el => el.classList.contains("assistant-inline-activity") ? "steps" : "text"))
+          .toEqual(["text", "steps", "text"]);
         expect(narrative[1]).toHaveTextContent("读取当前作品");
         expect(narrative[1]).not.toHaveTextContent(/×|已运行命令/);
       }
       const checks = fixtureToolChecks.get(checkpoint.id);
       if (checks) {
-        const group = within(turn).getByText(new RegExp(`^检查素材 ×${checks.groupCount}(?: |$)`)).closest("details")!;
+        const group = Array.from(turn.querySelectorAll<HTMLDetailsElement>("details.assistant-inline-completed")).at(-1)!;
+        const summary = group.querySelector("summary")!;
         expect(group.open, checkpoint.id).toBe(false);
-        if (checkpoint.id === "C8") {
-          expect(group.querySelector("summary")).toHaveTextContent("另 2 项");
-          expect(group.querySelectorAll("li")).toHaveLength(13);
-        }
+        expect(group.querySelectorAll("li"), checkpoint.id).toHaveLength(checks.count);
+        expect(summary, checkpoint.id).toHaveTextContent(checks.action ?? `已执行 ${checks.count} 项步骤`);
+        if (checks.seconds !== undefined) expect(summary, checkpoint.id).toHaveTextContent(`${checks.seconds} 秒`);
         if (checkpoint.id === "C5") {
-          expect(group.querySelector("summary")).toHaveTextContent("读取文件");
-          expect(group.querySelectorAll("li")).toHaveLength(6);
+          expect(within(group).getByText("读取文件")).not.toBeVisible();
           expect(turn).not.toHaveTextContent(/\/Users|MEMORY.md/);
         }
-        const timers = Array.from(turn.querySelectorAll(".assistant-activity-row:has([role=status])")).map(row => row.textContent);
-        expect(timers, checkpoint.id).toEqual((checks.timers ?? []).map(([action, seconds]) => `${action}${seconds} 秒`));
+        if (checkpoint.id === "C7") {
+          expect(within(group).getByText("查找配乐").closest("li")).toHaveTextContent("3 秒");
+          expect(within(group).getByText("查找音效", {exact: true}).closest("li")).toHaveTextContent("3 秒");
+        }
       }
       if (checkpoint.id === "C8") {
         expect(within(turn).getByRole("button",{name:"复制回复"})).toBeVisible();
@@ -4774,7 +4768,7 @@ it("places a repeated saved receipt and its action once, at the first event befo
   const timeline = view.container.querySelector("[data-turn-id=turn-one]")!;
   const answer = within(timeline as HTMLElement).getByText("已帮你保存了修改。");
   const open = within(timeline as HTMLElement).getByRole("button",{name:"查看当前剪辑"});
-  expect(open.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(answer.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(open);
   expect(action).toHaveBeenCalledWith("montage", turn);
 });
@@ -4815,10 +4809,10 @@ it.each(["error", "unknown"] as const)("keeps standalone %s in place without rep
     onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
   const notice = screen.getByText(type === "unknown" ? "这次请求的结果仍待核实。" : "这轮回复未能完成。");
   expect(document.body).not.toHaveTextContent(message);
-  expect(notice).toHaveClass("assistant-notice-message");
+  expect(notice).toHaveClass("assistant-turn-conclusion");
   expect(screen.getByText(turn.assistant_text).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByText("正在处理")).not.toBeInTheDocument();
-  if (type === "unknown") expect(screen.getByText("先查询原请求。")).toBeVisible();
+  if (type === "unknown") expect(screen.getByRole("button", {name: "先查询原请求"})).toBeVisible();
 });
 
 it("keeps a persisted confirmation waiting after reopening the settled turn", () => {
@@ -4881,17 +4875,13 @@ it("keeps success groups closed while running and omits empty tool receipt text"
   ];
   render(<AssistantConversationPanel state={state({conversation:saved})} input="" onInput={vi.fn()}
     onSend={vi.fn()} busy={false} configured scopeLabel="当前作品"/>);
-  const group = screen.getByText("读取文案 · 读取素材").closest("details")!;
+  const group = screen.getByText("正在检查时间线").closest("details")!;
   expect(group).not.toHaveAttribute("open");
   expect(screen.getByText("正在检查时间线")).toBeVisible();
-  fireEvent.click(group.querySelector("summary")!);
   expect(within(group).getByText("已读取 3 条素材。")).not.toBeVisible();
-  expect(group.querySelectorAll(".assistant-item-receipt")).toHaveLength(1);
-  fireEvent.click(group.querySelector(".assistant-item-receipt > summary")!);
+  fireEvent.click(group.querySelector("summary")!);
   expect(within(group).getByText("已读取 3 条素材。")).toBeVisible();
-  expect(within(group).queryByText(/工具已返回/)).not.toBeInTheDocument();
-  expect(group.querySelector(".assistant-activity-target.is-filename")).toHaveTextContent("script.md");
-  expect(group.querySelectorAll("li .assistant-activity-icon")).toHaveLength(2);
+  expect(within(group).queryByText(/工具已返回|script.md/)).not.toBeInTheDocument();
 });
 
 it("shows streaming prose immediately while its emphasis delimiter is incomplete", () => {

@@ -42,7 +42,6 @@ export function AssistantAgentRunStatusSlot({
   if (!trajectory) return null;
   const status = publicAgentRunStatus(trajectory);
   return <div className={styles.slot} data-state={status.state} role="status" aria-live="polite">
-    <span className={styles.dot} aria-hidden="true" />
     <span className={styles.label}>{status.label}</span>
     {status.progress !== null ? <span className={styles.progress}>{status.progress}%</span> : null}
     {onOpenDetails ? <button className={styles.details} type="button" onClick={onOpenDetails}>查看详情</button> : null}
