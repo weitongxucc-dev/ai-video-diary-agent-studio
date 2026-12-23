@@ -198,6 +198,7 @@ def plan_audio_assembly(timeline: AudioTimeline, duration_ms: int, *, workspace_
 
 
 PICTURE_ASSEMBLY_VERSION = 'hardcut-picture-windows/v1'
+PICTURE_SEEK_RECIPE = 'seek-v1:'
 
 
 @dataclass(frozen=True)
@@ -232,13 +233,31 @@ class PictureAssemblyWindow:
                 or self.timeline_end_frame - self.timeline_start_frame != self.frame_count):
             raise ValueError('画面窗口时钟或封存摘要无效')
 
+    @property
+    def seek_to_window(self):
+        return self.filter_recipe.startswith(PICTURE_SEEK_RECIPE)
 
-def iter_picture_windows(plan, *, source_identities: dict[str, object], max_frames_per_unit: int):
+    @property
+    def source_filter_recipe(self):
+        return self.filter_recipe.removeprefix(PICTURE_SEEK_RECIPE)
+
+    def input_clip(self):
+        clip = self.clip
+        if clip is None or not self.seek_to_window:
+            return clip
+        from app.media.video_track_picture import PictureSpan
+        from app.montage import _seek_visible_clip
+
+        return _seek_visible_clip(clip, PictureSpan(clip, self.timeline_start_frame, self.timeline_end_frame), 0)
+
+
+def iter_picture_windows(plan, *, source_identities: dict[str, object], max_frames_per_unit: int,
+                         seek_to_window: bool = False):
     """Partition the existing output frame clock; never restart a cut's fade clock."""
     from dataclasses import asdict
     from app.canvas import canvas_size
     from app.media.video_track_picture import black_picture_input, picture_frame, render_picture_spans
-    from app.visual_effects import clip_video_filters
+    from app.visual_effects import clip_playback_rate, clip_video_filters
     if type(max_frames_per_unit) is not int or max_frames_per_unit <= 0:
         raise ValueError('画面窗口需要实际有限的输出帧上界')
     if not plan.clips:
@@ -262,12 +281,16 @@ def iter_picture_windows(plan, *, source_identities: dict[str, object], max_fram
                 raise ValueError('画面窗口原来源区间无效')
             recipe = clip_video_filters(clip, width=width, height=height, select_before_framing=True)
             identity = source_identities[clip.source_path]
-        for first in range(span.start, span.end, max_frames_per_unit):
-            last = min(span.end, first + max_frames_per_unit)
+        limit = max_frames_per_unit
+        if seek_to_window and clip is not None:
+            limit = max(1, int(limit / max(1, clip_playback_rate(clip))))
+        for first in range(span.start, span.end, limit):
+            last = min(span.end, first + limit)
             offset = first - span.start + span.offset if clip is not None else 0
             data = {'clip_json': _json(asdict(clip) if clip is not None else None), 'source_identity_json': _json(identity),
                 'aspect_ratio': plan.aspect_ratio, 'first_frame_in_clip': offset, 'last_frame_in_clip': offset + last - first,
-                'timeline_start_frame': first, 'timeline_end_frame': last, 'filter_recipe': recipe}
+                'timeline_start_frame': first, 'timeline_end_frame': last,
+                'filter_recipe': PICTURE_SEEK_RECIPE + recipe if seek_to_window else recipe}
             yield PictureAssemblyWindow(_digest({'version': PICTURE_ASSEMBLY_VERSION, **data}), **data)
     if expected != picture_frame(plan.duration_seconds):
         raise ValueError('画面窗口未覆盖完整目标帧时钟')

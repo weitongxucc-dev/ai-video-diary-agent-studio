@@ -125,7 +125,8 @@ class PictureFragmentAssembly:
         read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
         previous_units = {unit['recipe']['digest']: unit for unit in previous[1]['units']} if previous else {}
         picture_recipe = self.packet.recipe(job, connection=connection)
-        for window in iter_picture_windows(montage, source_identities=sources, max_frames_per_unit=max_frames):
+        for window in iter_picture_windows(montage, source_identities=sources, max_frames_per_unit=max_frames,
+                                           seek_to_window=independent_sidecar):
             layers = picture_window_layers(window, captions=captions, graphic_overlays=graphics)
             recipe = picture_fragment_recipe(window, layers)
             identity = media_digest({'workspace_id': job.workspace_id, 'task_id': job.task_id,
@@ -134,9 +135,9 @@ class PictureFragmentAssembly:
             source = sources[clip.source_path] if clip is not None else None
             graphics_count = sum(layer.kind == 'graphic' for layer in layers)
             caption_count = sum(layer.kind == 'subtitle' for layer in layers)
-            # The current filter executor decodes from the original cut origin.
-            # Declare the full original input interval, including its prefix.
-            decode_seconds = clip.source_end_seconds-clip.source_start_seconds if clip is not None else window.frame_count/30
+            input_clip = window.input_clip()
+            decode_seconds = (round(input_clip.source_end_seconds - input_clip.source_start_seconds, 10)
+                              if input_clip is not None else window.frame_count / 30)
             overlay_count = graphics_count + caption_count
             template_count = sum(layer.kind == 'graphic' and layer.value.get('kind') == 'template' for layer in layers)
             if template_count > self.budget.max_template_count:
@@ -146,7 +147,7 @@ class PictureFragmentAssembly:
             if (decode_seconds > max_seconds
                     or input_bytes > self.budget.max_input_bytes
                     or self.budget.max_clip_count < 1):
-                raise ValueError(f'当前画面单元需从原镜头起点解码 {decode_seconds:g} 秒（准备覆盖 {max_seconds:g} 秒），'
+                raise ValueError(f'当前画面单元需解码 {decode_seconds:g} 秒（准备覆盖 {max_seconds:g} 秒），'
                     f'输入 {input_bytes} 字节（覆盖 {self.budget.max_input_bytes}），'
                     f'1 个镜头（覆盖 {self.budget.max_clip_count}）。'
                     '请回读当前设备能力，按真实解码范围和输入形状完成CPU媒体准备并核验结果后，沿原Job继续；'
@@ -185,11 +186,17 @@ class PictureFragmentAssembly:
         sidecar = {'sha256': subtitle_sha, 'size_bytes': sidecar_bytes,
             'id': media_digest([job.workspace_id, job.task_id, job.id, task.current_timeline_version_id,
                 scope, subtitle_sha, 'subtitle-sidecar/v2'])}
-        if not independent_sidecar:
-            last = units[-1]
-            last.update(subtitle_bytes=sidecar_bytes, subtitle_sha256=subtitle_sha)
-            last['id'] = media_digest([last['id'], subtitle_sha, 'subtitle-sidecar/v1'])
-            last['artifact_id'] = f'artifact_picture_fragment_{last["id"]}'
+        subtitle_unit = units[-1]
+        if independent_sidecar and sidecar_bytes:
+            subtitle_unit = next((unit for unit in reversed(units) if 'reuse' not in unit), subtitle_unit)
+            subtitle_unit.pop('reuse', None)
+        subtitle_unit.update(subtitle_bytes=sidecar_bytes, subtitle_sha256=subtitle_sha)
+        subtitle_unit['id'] = media_digest([subtitle_unit['id'], subtitle_sha, 'subtitle-sidecar/v1'])
+        subtitle_unit['artifact_id'] = f'artifact_picture_fragment_{subtitle_unit["id"]}'
+        if independent_sidecar:
+            # Charge the small text write to a picture unit. Its media
+            # grant already covers the file, so no additional queue is needed.
+            sidecar['embedded_unit_id'] = subtitle_unit['id']
         payload = {'version': 'picture-fragment-assembly/v3' if independent_sidecar else 'picture-fragment-assembly/v2',
             **scope, 'subtitle_text': subtitle_text, 'job_id': job.id, 'input_digest': job.input_digest,
             'task_id': task.id, 'head': task.current_timeline_version_id, 'subtitles': [asdict(cue) for cue in captions],
@@ -603,13 +610,14 @@ class PictureFragmentAssembly:
             # The renderer checks the grant before preparing input and after probing the output.
             probed, stream = render_granted_picture_fragment(window, source, output, video_context, frame_layers=layers)
             if unit.get('subtitle_bytes', 0) > 0:
+                from app.creation.subtitle_delivery_sidecar import atomic_write_subtitles
+
                 subtitle_path = directory/'subtitles.srt'
                 text = manifest['subtitle_text'].encode('utf-8')
                 if len(text) != unit['subtitle_bytes'] or hashlib.sha256(text).hexdigest() != unit['subtitle_sha256']:
                     raise ValueError('原字幕sidecar大小或SHA与许可不一致')
                 context.check()
-                with subtitle_path.open('xb') as subtitle_file:
-                    subtitle_file.write(text)
+                atomic_write_subtitles(subtitle_path, text, check=context.check)
                 if output.stat().st_size + len(text) > context.max_output_bytes:
                     raise ValueError('画面与字幕真实总输出超出本单元许可')
                 subtitle_publication_started = True
@@ -662,14 +670,17 @@ class PictureFragmentAssembly:
                 self.repository.lineage_records.create_transform_run(transform, connection=conn)
                 if published_subtitles is not None:
                     subtitle_id = f'artifact_subtitles_{unit["id"]}'
+                    embedded = manifest.get('sidecar', {}).get('embedded_unit_id') == unit['id']
+                    subtitle_refs = ([f"timeline:{manifest['head']}"] if embedded else
+                        [f'montage-plan://{job.task_id}/{self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id, connection=conn)["id"]}'])
                     subtitle_record = ArtifactRecord(subtitle_id, job.workspace_id, job.task_id, 'subtitle_track',
                         subtitle_logical, published_subtitles.sha256, published_subtitles.size_bytes, job.id,
-                        [f'montage-plan://{job.task_id}/{self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id, connection=conn)["id"]}'])
+                        subtitle_refs)
                     self.repository.execution_records.create_artifact_record(subtitle_record, connection=conn)
                     self.repository.lineage_records.create_transform_run(TransformRun(id=f'transform_{subtitle_id}',
                         workspace_id=job.workspace_id, task_id=job.task_id, job_id=job.id,
                         transform_type='subtitle_render', input_digest=unit['id'], input_refs=subtitle_record.input_refs,
-                        output_refs=[subtitle_logical], engine='subtitle-sidecar/v1', parameters={
+                        output_refs=[subtitle_logical], engine='subtitle-sidecar/v3' if embedded else 'subtitle-sidecar/v1', parameters={
                             **(stored_render_scope(manifest) or {}),
                             'manifest_digest': manifest['digest'], 'producer_request_id': context.grant.request_id,
                             'producer_generation': context.grant.generation, 'file_identity': _identity(self.store.resolve_file(subtitle_logical))},

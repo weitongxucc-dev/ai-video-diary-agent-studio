@@ -1,7 +1,8 @@
 """The full-timeline SRT is a bounded original-Job unit, not an encoded picture leaf."""
 import hashlib
+import os
 from pathlib import Path
-import time
+from tempfile import NamedTemporaryFile
 
 from app.audio_delivery_policy import SUBTITLE_SIDECAR_UNIT_PREFIX, subtitle_sidecar_resources
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
@@ -10,27 +11,54 @@ from app.creation.render_generation import settled_render_producer, stored_rende
 from app.models import utc_now
 
 
+def atomic_write_subtitles(path: Path, text: bytes, *, check=None) -> None:
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}-', delete=False) as target:
+            temporary = Path(target.name)
+            target.write(text)
+            target.flush()
+            os.fsync(target.fileno())
+        if check is not None:
+            check()
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def completed_sidecar(repo, store, job, manifest, *, connection, completing_in_transaction=False):
     sidecar = manifest['sidecar']
     if sidecar['size_bytes'] == 0:
         return None
-    identity = sidecar['id']
+    embedded = sidecar.get('embedded_unit_id')
+    identity = embedded or sidecar['id']
     record = repo.execution_records.get_artifact_record(job.workspace_id, f'artifact_subtitles_{identity}', connection=connection)
     transform = repo.lineage_records.get_transform_run(job.workspace_id, f'transform_{record.id}', connection=connection)
-    resources = settled_render_producer(repo, job, transform=transform, scope=stored_render_scope(manifest),
-        kind='creation_subtitle_sidecar', unit_key=SUBTITLE_SIDECAR_UNIT_PREFIX+identity,
-        measured_suffix='delivery_output', connection=connection, completing_in_transaction=completing_in_transaction)
     path = store.resolve_file(record.logical_ref)
+    if embedded:
+        resources = settled_render_producer(repo, job, transform=transform, scope=stored_render_scope(manifest),
+            kind='creation_render', unit_key=f'render:picture-fragment:v1:{identity}',
+            measured_suffix='picture_fragment_output', connection=connection)
+        binding = (any(unit['id'] == embedded and unit.get('subtitle_sha256') == record.sha256
+                       and unit.get('subtitle_bytes') == record.size_bytes for unit in manifest['units'])
+            and resources.get('picture_fragment_unit') == identity
+            and resources.get('picture_fragment_manifest_digest') == manifest['digest']
+            and resources.get('subtitle_sidecar_sha256') == record.sha256)
+    else:
+        resources = settled_render_producer(repo, job, transform=transform, scope=stored_render_scope(manifest),
+            kind='creation_subtitle_sidecar', unit_key=SUBTITLE_SIDECAR_UNIT_PREFIX+identity,
+            measured_suffix='delivery_output', connection=connection, completing_in_transaction=completing_in_transaction)
+        binding = (resources['manifest_digest'] == manifest['digest'] and resources['unit_id'] == identity
+            and resources['subtitle_sha256'] == record.sha256 and resources['publication_target']['path'] == str(path))
     if ((record.task_id, record.producer_job_id, record.kind) != (job.task_id, job.id, 'subtitle_track')
             or (record.sha256, record.size_bytes) != (sidecar['sha256'], sidecar['size_bytes'])
             or (transform.task_id, transform.job_id, transform.status, transform.transform_type, transform.engine)
-                != (job.task_id, job.id, 'succeeded', 'subtitle_render', 'subtitle-sidecar/v2')
+                != (job.task_id, job.id, 'succeeded', 'subtitle_render', 'subtitle-sidecar/v3' if embedded else 'subtitle-sidecar/v2')
             or transform.input_digest != identity or transform.output_refs != [record.logical_ref]
             or transform.input_refs != record.input_refs or record.input_refs != [f"timeline:{manifest['head']}"]
             or transform.parameters['manifest_digest'] != manifest['digest']
-            or resources['manifest_digest'] != manifest['digest'] or resources['unit_id'] != identity
-            or resources['subtitle_sha256'] != record.sha256 or resources['subtitle_sidecar_bytes'] != record.size_bytes
-            or resources['publication_target']['path'] != str(path)
+            or not binding or resources['subtitle_sidecar_bytes'] != record.size_bytes
             or file_identity(path) != transform.parameters['file_identity']):
         raise ValueError('整轨字幕缺少本代完整时钟、真实文件或独立成功回执')
     return record
@@ -52,7 +80,7 @@ class SubtitleDeliverySidecar:
         if manifest is None or manifest['version'] != 'picture-fragment-assembly/v3':
             return None
         sidecar = manifest['sidecar']
-        if sidecar['size_bytes'] == 0:
+        if sidecar['size_bytes'] == 0 or sidecar.get('embedded_unit_id'):
             return None
         key = SUBTITLE_SIDECAR_UNIT_PREFIX+sidecar['id']
         if request is None or request.unit_key != key or request.state not in {'granted', 'yield_requested'}:
@@ -70,14 +98,12 @@ class SubtitleDeliverySidecar:
             published_target=str(target), render_output_limit=render_output_limit, render_scope=stored_render_scope(manifest))
 
     def execute(self, job, *, actor, context, publication_guard, picture_fragments):
-        from app.granted_subprocess import run_granted_command
         request = context.scheduler._get(context.grant.request_id)
         with self.repo.execution_inputs.creation_execution_read() as conn:
             manifest = picture_fragments.manifest(job, actor=actor, connection=conn)
             if self.next_unit(job, manifest, request=request, connection=conn,
                     render_output_limit=picture_fragments.budget.max_output_bytes) != (request.unit_key, request.resources):
                 raise ValueError('整轨字幕真实输入不属于原许可')
-        resources = request.resources
         sidecar = manifest['sidecar']
         logical, target, files = self._layout(job, sidecar)
         if target.exists() or any(Path(path).exists() for path in files.values()):
@@ -91,14 +117,7 @@ class SubtitleDeliverySidecar:
         publication_attempted = False
         try:
             context.check()
-            with measured_paths[0].open('xb') as output:
-                output.write(text)
-            command = run_granted_command(context.scheduler, context.grant, ['/bin/cp', '-n', files['manifest'], files['staging']],
-                timeout_seconds=context.deadline_monotonic-time.monotonic(), max_stdout_bytes=resources['max_stdout_bytes'],
-                max_stderr_bytes=resources['max_stderr_bytes'], resource_purpose='subtitle_sidecar',
-                cancel_event=context.cancel_event, output_paths=(files['staging'],), max_output_file_bytes=len(text))
-            if command.returncode != 0 or file_identity(measured_paths[1])['size_bytes'] != len(text):
-                raise ValueError('整轨字幕worker未完成声明的写入')
+            atomic_write_subtitles(measured_paths[1], text, check=context.check)
             context.check()
             publication_attempted = True
             published = self.store.publish_file(logical, files['staging'], temporary_path=files['published'],
