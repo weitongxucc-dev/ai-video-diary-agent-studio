@@ -4,15 +4,15 @@ Electron 负责启动本地 Next.js 和 FastAPI API，并管理窗口、端口�
 
 本文件的现有构建命令针对macOS；Windows适配与独立实机验收要求见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)。不能仅增加electron-builder目标就宣称支持：媒体执行与进程回收、平台内存监测及模型后端必须满足[架构§3.12.1](../../docs/system-architecture.md#3121-内存压力任务预算与平台适配)，并取得本平台真实产物和恢复证据。
 
-**当前测试包现状（0.11）**：对话助手通过本机 Pi 1.10.0 的 coding-agent SDK 运行（需要 Node.js 22.19+）。开发和当前测试包会从 PATH、Pi 官方安装器或当前用户的 nvm 安装中寻找 `pi`；也可在私密运行配置中设置 `AI_VIDEO_DIARY_PI_EXECUTABLE`。业务工具、`agent_runtime` 会话桥、创作 Skills 和提示词模板随桌面包提供并进入构建标识，Pi 和 Node.js 尚未随包分发；缺失时对话入口会明确报错，原有精确编辑入口仍可使用。对话会话写在所配置模型盘的同级 `agent/` 目录。
+**随包运行时（R3）**：`build:runtime` 在打包前把匹配的 Node.js 22.24.0 与 Pi 1.10.0 物化到 `Contents/Resources/node` 与 `Contents/Resources/pi`（Pi 采用官方 managed-install 布局，`apps/api` 的 SDK 解析路径不变）。打包版把 `AI_VIDEO_DIARY_PI_EXECUTABLE` 固定到随包 `pi` 启动器、把 `AI_VIDEO_DIARY_PI_NODE_EXECUTABLE` 固定到随包 `node/bin/node`，并把随包 `node/bin` 前置到 `PATH`；体检、对话执行、模型目录、上下文容量与发送前读取全部按包内 Node 解析，包内 Node 缺失或不可执行时报 `pi_node=missing` 并停用对话，不回退到用户的全局安装或个人配置。开发模式仍从 PATH、Pi 官方安装器或 nvm 解析 `pi`（也可在私密运行配置中设置 `AI_VIDEO_DIARY_PI_EXECUTABLE`）。缺失时对话入口会明确报错，原有精确编辑入口仍可使用。对话会话写在所配置模型盘的同级 `agent/` 目录。
 
-**正式交付目标**：正式桌面产品须随包携带匹配的 Pi SDK、Node 运行时、生产依赖、工具与资源，启动检查和实际执行使用同一份经核验的包内资源，不回退到用户的全局安装或个人配置；验收须用真正交付的安装包，不得以开发机环境代替。要求见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)与[架构§5.1.2](../../docs/system-architecture.md#512-桌面助手独立交付)。当前测试包尚未满足该目标，缺口按此收敛。
+**正式交付目标**：正式桌面产品须随包携带匹配的 Pi SDK、Node 运行时、生产依赖、工具与资源，启动检查和实际执行使用同一份经核验的包内资源，不回退到用户的全局安装或个人配置；验收须用真正交付的安装包，不得以开发机环境代替。要求见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)与[架构§5.1.2](../../docs/system-architecture.md#512-桌面助手独立交付)。R3 已把随包资源接入构建与运行接线；干净机器双击安装包的端到端验收仍待独立测试者用真实安装包完成。
 
 业务工具入口为`apps/api/agent_tools/diary_tools.ts`，其`diary/`与`materials/`子目录须保持原结构一同打包；工具体检沿实际相对导入链核验文件。Python宿主入口为`apps/api/app/assistant_pi.py`，具体进程、停止、上下文及回执投影由`app/assistant/`拥有，HTTP工具仍消费原业务API。
 
-`build:programmatic`把CLI与MCP的运行依赖合并到两个独立ESM入口，构建时进入`Contents/Resources/programmatic/`并计入候选身份。使用外部Node.js22以上运行；身份配置、命令和限制见[CLI说明](../../docs/cli.md)。它们连接应用已启动的API，不启动第二套制作服务。当前未自动安装全局命令，也未随包提供Node.js（属于当前测试包现状；正式交付目标见上）；必须分别验生成入口与实际安装包。
+`build:programmatic`把CLI与MCP的运行依赖合并到两个独立ESM入口，构建时进入`Contents/Resources/programmatic/`并计入候选身份。它们连接应用已启动的API，不启动第二套制作服务。安装包为对话助手随带的 Node/Pi 不注册为全局命令；CLI 与 MCP 的安装和运行方式见[CLI说明](../../docs/cli.md)。必须分别验生成入口与实际安装包。
 
-**当前测试包/开发环境的临时准备**：安装 Node.js 22.19 或更高版本后，按运行桥要求安装 `@earendil-works/pi-coding-agent@1.10.0`，不要无版本安装或把本机最新版本当作兼容性证明。用 `node --version` 和 `pi --version` 核对实际程序，再重新打开应用。运行时升级和复用原则见[架构第3.15节](../../docs/system-architecture.md#315-pi-复用与视频创作-agent)；体检分别显示 Pi、Node 和业务工具文件状态，仅阻断所依赖能力。文件就绪和 Key 已保存都不等于模型请求或业务工具成功，仍需实际验证。以上是当前测试包的使用说明，不是正式产品的用户安装要求；正式包应随包提供匹配的 Node 与 Pi，见上文“正式交付目标”。
+**开发环境的临时准备**：打包版无需此步骤。开发模式安装 Node.js 22.19 或更高版本后，按运行桥要求安装 `@earendil-works/pi-coding-agent@1.10.0`，不要无版本安装或把本机最新版本当作兼容性证明。用 `node --version` 和 `pi --version` 核对实际程序，再重新打开应用。运行时升级和复用原则见[架构第3.15节](../../docs/system-architecture.md#315-pi-复用与视频创作-agent)；体检分别显示 Pi、Node 和业务工具文件状态，仅阻断所依赖能力。文件就绪和 Key 已保存都不等于模型请求或业务工具成功，仍需实际验证。
 
 ## 开发环境
 

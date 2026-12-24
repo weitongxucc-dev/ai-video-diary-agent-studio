@@ -26,6 +26,8 @@ const INPUT_SOURCES = [
   { identityPath: 'agent-tools', relativePath: 'apps/api/agent_tools', include: (relativePath) => relativePath.endsWith('.ts') },
   { identityPath: 'agent_runtime', relativePath: 'apps/api/agent_runtime', include: (relativePath) => !relativePath.startsWith('tests/') && /\.(mjs|md|json)$/.test(relativePath) },
   { identityPath: 'web', relativePath: 'apps/web/.next/standalone-bundled/apps/web' },
+  { identityPath: 'node', relativePath: 'apps/desktop/dist/node' },
+  { identityPath: 'pi', relativePath: 'apps/desktop/dist/pi' },
 ];
 
 // String relational comparison is locale-independent and matches runtime/build-identity.js.

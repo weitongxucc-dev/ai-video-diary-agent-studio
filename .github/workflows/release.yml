@@ -105,11 +105,8 @@ jobs:
           cd apps/api
           uv sync --locked --group dev --python 3.11.15
 
-      - name: Build web frontend (Next.js standalone)
-        run: pnpm --dir apps/desktop build:web
-
-      - name: Build API binary (PyInstaller — ${{ matrix.arch }})
-        run: pnpm --dir apps/desktop build:api
+      - name: Build desktop services (runtime + web + api + programmatic)
+        run: pnpm --dir apps/desktop build:services
 
       - name: Verify API binary architecture
         run: |
@@ -122,6 +119,18 @@ jobs:
             exit 1
           fi
           echo "API binary architecture verified: $EXPECTED"
+
+      - name: Verify bundled Node runtime architecture
+        run: |
+          NODE_BIN=apps/desktop/dist/node/bin/node
+          echo "Bundled Node binary info:"
+          file "$NODE_BIN"
+          EXPECTED="${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}"
+          if ! file "$NODE_BIN" | grep -q "$EXPECTED"; then
+            echo "::error::Bundled Node binary architecture mismatch: expected $EXPECTED"
+            exit 1
+          fi
+          echo "Bundled Node architecture verified: $EXPECTED"
 
       # ── Package (no publish) ─────────────────────────────────
 
@@ -145,6 +154,17 @@ jobs:
             echo "::error::Packaged .app bundle was not found"
             exit 1
           fi
+          PACKAGED_NODE="$APP_PATH/Contents/Resources/node/bin/node"
+          EXPECTED="${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}"
+          if [ ! -x "$PACKAGED_NODE" ]; then
+            echo "::error::Packaged Node runtime is missing: $PACKAGED_NODE"
+            exit 1
+          fi
+          if ! file "$PACKAGED_NODE" | grep -q "$EXPECTED"; then
+            echo "::error::Packaged Node runtime architecture mismatch: expected $EXPECTED"
+            exit 1
+          fi
+          echo "Packaged Node runtime verified: $PACKAGED_NODE ($EXPECTED)"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           spctl --assess --type execute --verbose=2 "$APP_PATH"
           xcrun stapler validate "$APP_PATH"

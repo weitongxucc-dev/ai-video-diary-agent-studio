@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -17,7 +16,7 @@ from app.assistant.turn_control import AssistantStopped, TurnControl
 from app.assistant.trace import runtime_receipt_fields
 from app.assistant.sessions import SessionLocks
 from app.assistant.runtime_context import prepare_runtime
-from app.assistant.runtime_checks import runtime_bundle
+from app.assistant.runtime_checks import runtime_bundle, _node_executable
 from app.assistant.final_output_review import bind_review_observation, output_request
 from app.assistant.model_context import (
     REFERENCED_SHOT_PROMPT, bind_task_capabilities, capability_envelope, creation_goal_context,
@@ -139,7 +138,7 @@ def run_turn(
                    "画面、音频内容和语义均未分析。不可用时长或轨道存在推断视频内容：\n"
                    + json.dumps(videos, ensure_ascii=False))
     bridge = runtime_bundle(extension) / "host.mjs"
-    node = shutil.which("node", path=env["PATH"])
+    node = _node_executable(pi_executable, env["PATH"])
     if not node or not bridge.is_file() or not env["AI_VIDEO_DIARY_AGENT_PI_MODULE"]:
         raise _fail(FAILURE_RUNTIME_MISSING, explanation="视频创作 SDK 运行桥未安装完整；尚未调用模型。")
     cmd = [node, str(bridge)]
