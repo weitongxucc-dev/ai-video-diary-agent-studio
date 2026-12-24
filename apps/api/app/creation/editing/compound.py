@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from app.audio_timeline import AudioTimeline
-from app.compound_edits import apply_compound_subtitles, compile_compound_edit
+from app.compound_edits import apply_compound_subtitles, compile_compound_edit, subtitle_review_effects
 from app.creation.contracts import EditCommand, EditIntent, EditProposal, SubtitleTrack
 from app.creation.editing.metadata import check_command
 from app.creation.editing.sources import EditSourceVerifier
@@ -47,10 +47,7 @@ def calculate_compound_edit(
     captions = apply_compound_subtitles(tracks, steps, plan.duration_seconds)
     if "字幕不变" in raw_command and captions != tracks:
         raise ValueError("字幕不变与字幕修改冲突，请明确要保留的内容")
-    effects = ["中文字幕内容已改变，旧英文翻译将失效；需要重新翻译后输出双语字幕。"] if (
-        any(track.language == "en-US" and track.source_language == "zh-CN" for track in tracks)
-        and not any(track.language == "en-US" and track.source_language == "zh-CN" for track in captions)
-    ) else []
+    effects = subtitle_review_effects(tracks, captions)
     effects.extend(
         f"{'中文' if before.language == 'zh-CN' else '英文'}字幕新增无字幕时段：{start:.2f}–{end:.2f} 秒。"
         for before in tracks for after in captions if before.id == after.id

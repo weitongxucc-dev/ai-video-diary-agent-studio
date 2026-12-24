@@ -74,7 +74,11 @@ export type GraphicSource = {
     sha256?: string;
     size_bytes?: number;
 };
+export type PictureLayout = { x: number; y: number; width: number; height: number; opacity: number };
+export type PictureSpan = { start_frame: number; end_frame: number; clip_ids: readonly string[] };
 export type CreationTaskMontageClip = {
+    layout?: PictureLayout | null;
+    compositing?: "replace" | "overlay";
     video_track_id?: string;
     linked_audio_clip_ids?: string[];
     transition_in_seconds?: number;

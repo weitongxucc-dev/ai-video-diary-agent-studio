@@ -209,6 +209,9 @@ export async function readSourceClipCutOutput(taskId: string, jobId: string, sig
 export function cancelCreationTaskMediaJob(taskId: string, jobId: string): Promise<TaskMediaJob> {
     return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/media-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: JSON.stringify({}) });
 }
+export function getCreationTaskNarrationWaveform(taskId: string, signal: AbortSignal): Promise<TaskMediaResultMap["waveform"] | TaskMediaJob> {
+    return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/narration/waveform`, { signal });
+}
 export function getCreationTaskAudioWaveform(taskId: string, clipId: string, signal?: AbortSignal): Promise<TaskMediaResultMap["waveform"] | TaskMediaJob> {
     return creationPlanRequest(`/api/creation-tasks/${encodeURIComponent(taskId)}/audio/waveform/${encodeURIComponent(clipId)}`, { signal });
 }

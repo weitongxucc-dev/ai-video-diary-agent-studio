@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from app.compound_edits import subtitle_review_effects, synchronize_subtitle_text
 from app.creation.contracts import EditCommand, EditIntent, EditProposal, SubtitleTrack
 from app.creation.editing.metadata import check_command
 from app.creation.editing.picture import EditConflict
@@ -38,17 +39,15 @@ def calculate_subtitle_content(
         changed, changes = merge_linked_subtitle_tracks(tracks, source, values["cue_id"])
     elif operation_type == "ReplaceSubtitleText":
         track, changes = replace_subtitle_text(source, values["find_text"], values["replacement_text"])
-        changed = [track]
+        tracks = synchronize_subtitle_text(tracks, track, {item["cue_id"] for item in changes})
+        changed = [item for item in tracks if item.id == source.id]
     else:
         track, changes = restructure_subtitle(source, operation_type, values["cue_id"],
             split_offset=values.get("split_offset"), split_time_seconds=values.get("split_time_seconds"))
         changed = [track]
     subtitle_schedule([replace(track, style={**track.style, "enabled": True}) for track in changed], duration_seconds)
     changed_ids = {track.id for track in changed}
-    retained = [track for track in tracks if track.id not in changed_ids and not (
-        operation_type == "ReplaceSubtitleText" and source.source_language is None
-        and track.source_language == source.language
-    )]
+    retained = [track for track in tracks if track.id not in changed_ids]
     return SubtitleContentChange(source, changed, retained, changes)
 
 
@@ -75,7 +74,8 @@ def prepare_subtitle_content_proposal(task, plan, tracks, command, *, output_ref
     if replacement:
         raw = f"全文把“{values['find_text']}”替换为“{values['replacement_text']}”"
         count = sum(item["occurrences"] for item in change.text_changes)
-        summary = f"替换当前{source.language}字幕轨的 {len(change.text_changes)} 条字幕，共 {count} 处；配音和时间不变。"
+        language = "中文" if source.language == "zh-CN" else "英文"
+        summary = f"替换 {len(change.text_changes)} 条{language}字幕中的 {count} 处文字，配音和时间不变。"
         refs = [f"subtitle-track:{source.id}"]
         selected_refs = refs
         intent_type = "subtitle_text_replace"
@@ -85,11 +85,9 @@ def prepare_subtitle_content_proposal(task, plan, tracks, command, *, output_ref
             "after": {"ref": refs[0], "label": "替换文字", "detail": values["replacement_text"] or "删除命中文字"},
             "text_changes": change.text_changes,
         }
-        dependent = [other for other in tracks if source.source_language is None and other.source_language == source.language]
-        invalidated = [source.artifact_ref, *(track.artifact_ref for track in dependent)]
-        effects = (["当前原文的译文将失效，需重新生成；旧译文可通过撤销恢复。"] if dependent else []) + [
-            "按文字精确匹配，不使用正则表达式；不改文案和配音。替换词内部的手动断行会移除。",
-        ]
+        invalidated = [source.artifact_ref]
+        effects = subtitle_review_effects(tracks, changed_tracks + change.retained_tracks)
+        effects.append("只替换完全相同的文字，不改文案和配音。替换词内部的手动断行会移除。")
     else:
         raw = {"SplitSubtitleCue": "拆分字幕", "MergeSubtitleCue": "与下一条字幕合并", "DeleteSubtitleCue": "删除字幕"}[command.operation_type]
         bilingual = len(changed_tracks) == 2

@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 
@@ -12,7 +13,7 @@ from app.packet_copy_policy import (
     packet_copy_output_allocation, packet_copy_resources, packet_manifest_fits, packet_publication_mode,
 )
 from app.creation.render_generation import current_render_generation, render_namespace, render_generation_fields, stored_render_scope
-from app.creation.picture_leaf_reuse import picture_leaf_reader
+from app.creation.picture_leaf_reuse import file_identity, layered_revisions, picture_leaf_reader
 from app.creation.staged_publication import StagedPublication
 
 
@@ -60,11 +61,23 @@ class PacketCopyAssembly:
             task = self.repository.task_records.get_creation_task(job.workspace_id, job.task_id, connection=conn)
             plan = self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id, connection=conn)
             plan = dict(plan)
-            for transient in ('status', 'message', 'output_path', 'subtitle_path', 'updated_at'):
-                plan.pop(transient, None)
             payload = {**render_generation_fields(current_render_generation(self.repository, job, connection=conn)),
                 'input_digest': job.input_digest, 'head': task.current_timeline_version_id,
                 'script_id': task.confirmed_script_id, 'montage': plan}
+            if any(clip.get('compositing') == 'overlay' or clip.get('layout') is not None
+                   for clip in plan['clips']):
+                from app.montage import creation_task_montage_plan_from_payload
+
+                montage = creation_task_montage_plan_from_payload(plan)
+                revisions = layered_revisions(self.repository, montage, connection=conn)
+                if revisions:
+                    payload['layered_sources'] = {ref: {
+                        'revisions': revision, 'file_identity': file_identity(
+                            self.repository.resolve_workspace_media_reference(job.workspace_id, ref,
+                                require_registered=True, connection=conn))}
+                        for ref, revision in revisions.items()}
+            for transient in ('status', 'message', 'output_path', 'subtitle_path', 'updated_at'):
+                plan.pop(transient, None)
             return _digest(payload)
 
     def manifest_id(self, job, *, connection=None):
@@ -104,9 +117,19 @@ class PacketCopyAssembly:
             if (resources.get('kind') != 'creation_render' or resources.get('picture_recipe_digest') != recipe
                     or resources.get('picture_fragment') != {key: facts[key] for key in ('first_frame', 'packet_count', 'contract')}):
                 raise ValueError('画面父产物与原许可片段时钟不一致')
-            if (resources.get('picture_fragment_recipe') is not None
-                    and transform.parameters.get('picture_fragment_recipe') != resources['picture_fragment_recipe']):
+            sealed_recipe = resources.get('picture_fragment_recipe')
+            if sealed_recipe is not None and transform.parameters.get('picture_fragment_recipe') != sealed_recipe:
                 raise ValueError('画面父产物未封存原许可的实际烧录图层与合同')
+            refs = sealed_recipe.get('video_refs') if sealed_recipe is not None else None
+            if refs is not None:
+                refs = list(dict.fromkeys(refs))
+                hashes = facts.get('source_sha256_by_ref', {})
+                if (transform.input_digest != resources['picture_fragment_unit']
+                        or transform.parameters.get('manifest_digest') != resources['picture_fragment_manifest_digest']
+                        or record.input_refs[:len(refs)] != refs or set(hashes) != set(refs)
+                        or any(not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value)
+                               for value in hashes.values())):
+                    raise ValueError('分段画面的来源与制作记录不一致，请重新制作。')
         elif (resources.get('kind') != 'creation_packet_copy'
                 or resources.get('unit_id') != transform.parameters.get('packet_copy_unit_id')
                 or resources.get('unit_id') != transform.input_digest

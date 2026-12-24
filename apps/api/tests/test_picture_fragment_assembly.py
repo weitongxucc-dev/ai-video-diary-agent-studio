@@ -678,3 +678,187 @@ def test_probe_cannot_certify_replaced_output_or_different_digest(tmp_path):
     identity = file_identity(path)
     facts = {'file_identity': identity, 'packet_probe_v1': {'sha256': 'b' * 64, 'stream': {}}}
     assert _verified_streams([(record, path, facts)], {record.id: identity}) == {}
+
+
+@pytest.mark.parametrize('tail', [False, True])
+def test_multisource_granted_fragment_recovery(tmp_path, tail):
+    from uuid import uuid4
+    from app.creation.source_task_use_case import SourceTaskCommand, SourceTaskUseCase
+    from app.creation_execution import CreationExecutionActor, CreationJobOwnerVerifier
+    from app.device_scheduler import DeviceScheduler
+    from app.host_resource_probes import HostBudget, HostProcessProbe, HostResourceProbe
+    from app.local_members import LocalMemberService
+    from app.member_permits import MemberDeviceAccess
+    from app.montage import creation_task_montage_plan_from_payload
+    from app.production import ProductionRepository
+    from test_creation_execution import _execution
+    from test_host_resource_probes import _render_budget
+    from tests.host_memory_boundary import IsolatedMemoryMonitor
+
+    library = tmp_path/'library'
+    library.mkdir()
+    repo = ProductionRepository(tmp_path/'studio.sqlite', library)
+    members = LocalMemberService(repo.database_path)
+    actor = CreationExecutionActor('local', members.add_member('picture owner').member_id)
+    access = MemberDeviceAccess(members)
+    def asset(name, color):
+        path = library/f'{name}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:r=30:d=1:c='+color,
+                        '-c:v', 'libx264', '-an', str(path)], check=True)
+        item = repo._save_asset(MaterialAsset(name, 'local', path.name, str(path), path.stat().st_size,
+            datetime.fromtimestamp(path.stat().st_mtime, timezone.utc), duration_seconds=1,
+            usage_role='b_roll', review_status='approved', analysis_status='ready', owner_user_id=actor.member_id,
+            segments=[MaterialSegment('seg-'+name, name, 0, 1, description=name, review_status='approved')]))
+        ref = repo.workspace_media_reference_for_asset('local', name)
+        with repo._connect() as conn:
+            repo._claim_workspace_media_reference(conn, workspace_id='local', reference=ref)
+        return item, ref
+
+    red, ref = asset('red', 'red')
+    blue, blue_ref = asset('blue', 'blue')
+    top, top_ref = asset('top', "lime,drawbox=color=white:t=fill:enable='gte(n,15)'")
+    receipt = SourceTaskUseCase(repo, access.verify_identity).create(
+        SourceTaskCommand(str(uuid4()), red.id, red.updated_at, 0, 1, '画面', '1:1', False), actor)
+    task_id = receipt['task_id']
+    plan = creation_task_montage_plan_from_payload(repo.get_creation_task_montage_plan('local', task_id))
+    cut = .633 if tail else .5
+    base = plan.clips[0]
+    plan.clips = [replace(base, timeline_end_seconds=cut, source_end_seconds=cut),
+        replace(base, id='blue', asset_id=blue.id, segment_id='seg-blue', source_path=blue_ref,
+                timeline_start_seconds=cut, source_end_seconds=1-cut),
+        replace(base, id='top', asset_id=top.id, segment_id='seg-top', source_path=top_ref, video_track_id='v2',
+                timeline_start_seconds=.15 if tail else 0, timeline_end_seconds=.65 if tail else 1,
+                source_end_seconds=.5 if tail else 1, compositing='overlay',
+                layout=dict(x=.5, y=0, width=.5, height=.5, opacity=.5))]
+    if tail:
+        plan.graphic_overlays = [dict(kind='arrow', id='marker', name='A', x=.4, y=.8, position='left-bottom',
+                                      start_seconds=.2, end_seconds=.65)]
+    else:
+        from app.video_tracks import VideoTrack
+        plan.video_tracks.append(VideoTrack('v3', '视频 3'))
+        plan.clips.append(replace(plan.clips[-1], id='again', video_track_id='v3',
+                                  layout=dict(x=0, y=0, width=1, height=1, opacity=0)))
+    if not tail:
+        from app.creation.picture_leaf_reuse import layered_revisions
+        repo.update_segment('local', top.id, 'seg-top', description='top', transcript='', review_status='rejected')
+        with pytest.raises(ValueError, match='片段'):
+            layered_revisions(repo, plan, connection=None)
+        repo.update_segment('local', top.id, 'seg-top', description='top', transcript='', review_status='approved')
+    payload = creation_task_montage_plan_to_payload(plan)
+    version = TimelineVersion('layered', 'local', task_id, receipt['timeline_version_id'], 2,
+                              {'montage': payload, 'subtitle_track_ids': []}, None)
+    repo.montage_plan_adoption.save_creation_task_montage_plan('local', task_id, plan.id, payload,
+        expected_current_version_id=receipt["timeline_version_id"], result_version=version)
+    store = ArtifactStore(tmp_path/'artifacts')
+    work = tmp_path/'work'
+    audio = TaskAudio(repo, store, work)
+    metadata = MetadataEditUseCase(repo, store, output_root=work, audio_service=audio)
+    renderer = PicturePreviewRenderer(repo, store, audio, metadata, MontageRenderer(work),
+        verify_identity=access.verify_identity, presenter_model_ids={}, output_root=work,
+        portrait_worker_path=tmp_path/'unused', temporary_root=work)
+    budget = replace(_render_budget(), max_width_px=1080, max_height_px=1080, max_pixel_seconds=1080**2,
+        max_input_bytes=1_000_000, max_clip_count=3, max_overlay_count=2, max_timeout_seconds=30,
+        max_process_threads=64, additional_memory_bytes=512*1024**2)
+    packet = PacketCopyAssembly(repo, store, work, reserve_bytes=1024,
+        budget=PacketCopyBudget('a'*64, 1024**3, 1024**3, 32, 1, .1, 65536, 262144, 65536, 30))
+    service = PictureFragmentAssembly(repo, store, work, metadata=metadata, picture_renderer=renderer,
+        render_budget=replace(budget, max_clip_count=1), packet_copy_assembly=packet)
+    owner = CreationJobOwnerVerifier(repo, cpu_render_limits=CpuRenderLimits(budget.max_output_bytes, 1, 30),
+                                     verify_identity=access.verify_identity)
+    owner.picture_fragments, owner.packet_copy_assembly = service, packet
+    host = HostResourceProbe(repo.database_path, disk_paths=(tmp_path,),
+        budget=HostBudget(100, 1, 2**63, 1, 2**63, 1_000_000, sample_seconds=.01, cpu_render=budget,
+                          packet_copy=packet.budget),
+        memory_monitor=IsolatedMemoryMonitor())
+    scheduler = DeviceScheduler(repo.database_path, tmp_path/'device.lock', owners=owner, resources=host,
+                                processes=HostProcessProbe())
+    try:
+        snapshot = repo.execution_inputs.read_creation_execution_snapshot('local', task_id)
+        job = _execution(repo, render_ready=lambda *_: False).start('local', task_id, None, snapshot.input_digest, actor=actor)
+        with pytest.raises(ValueError, match='镜头'):
+            service.prepare(job, actor=actor, write_guard=lambda conn: None, independent_sidecar=True)
+        assert service.manifest(job, actor=actor) is None
+        service.budget = budget
+        manifest = service.prepare(job, actor=actor, write_guard=lambda conn: None, independent_sidecar=True)
+        for unit in manifest['units']:
+            key, resources = service.next_unit(job, actor=actor)
+            assert resources['picture_fragment_unit'] == unit['id']
+            first = unit['window']['timeline_start_frame']
+            layered = not tail or first in (4, 19)
+            if layered:
+                uses = 1 if tail else 2
+                assert resources['clip_count'] == uses + 1 and resources['overlay_count'] == 2
+                assert resources['input_bytes'] == uses * top.size_bytes + (red if first < 15 else blue).size_bytes
+                assert 'reuse' not in unit and 'reuse_basis' not in unit
+            scheduler.submit(SubmissionIntent('local', 'creation_job', job.id, job.input_digest, key, SchedulePolicy()), actor)
+            grant = scheduler.pick_and_grant()
+            assert grant is not None
+            context = CpuRenderGrantContext(scheduler, grant, time.monotonic()+30, budget.max_output_bytes, 1, None)
+            def guard(conn):
+                assert owner.check_current(scheduler._get(grant.request_id), conn) == 'ready'
+            if layered and first < 15:
+                from app.montage import render_granted_picture_fragment
+                other = next(item for item in manifest['units'] if 'video_refs' in item['recipe'] and item != unit)
+                stale, layers = service._window_and_layers(other)
+                with pytest.raises(PermissionError):
+                    render_granted_picture_fragment(stale, {}, work/'wrong.mp4', context, frame_layers=layers)
+                if tail:
+                    # A single-source window must not silently consume a layered grant.
+                    plain, _ = service._window_and_layers(manifest['units'][0])
+                    with pytest.raises(PermissionError):
+                        render_granted_picture_fragment(plain, work/'unopened.mp4', work/'wrong.mp4', context)
+                assert not (work/'wrong.mp4').exists()
+            record = service.execute(job, actor=actor, context=context, publication_guard=guard)
+            scheduler.complete_unit(grant, checkpoint_database_path=repo.database_path,
+                                    checkpoint_write=lambda conn, current: record.logical_ref)
+            assert packet._parent(job, record.id, packet.recipe(job))[0] == record
+            if layered:
+                assert record.input_refs == [ref if first < 15 else blue_ref, top_ref]
+                facts = repo.lineage_records.get_transform_run('local', f'transform_{record.id}').parameters
+                assert facts['picture_fragment']['source_sha256_by_ref'][top_ref] == hashlib.sha256(Path(top.path).read_bytes()).hexdigest()
+            service = PictureFragmentAssembly(repo, store, work, metadata=metadata, picture_renderer=renderer,
+                render_budget=budget, packet_copy_assembly=packet)
+            owner.picture_fragments = service
+        with repo._connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            assert service.next_unit(job, actor=actor, connection=conn, write_guard=lambda conn: None) is None
+        key, resources = packet.next_unit(job, prepare=True)
+        scheduler.submit(SubmissionIntent('local', 'creation_job', job.id, job.input_digest, key, SchedulePolicy()), actor)
+        deadline = time.monotonic() + host.io_window_seconds + 2
+        grant = scheduler.pick_and_grant()
+        while grant is None and time.monotonic() < deadline:
+            time.sleep(.1)
+            grant = scheduler.pick_and_grant()
+        assert grant is not None
+        context = CpuRenderGrantContext(scheduler, grant, time.monotonic()+30, resources['max_output_bytes'], 1)
+        record = packet.execute(job, actor=actor, context=context, publication_guard=guard)
+        scheduler.complete_unit(grant, checkpoint_database_path=repo.database_path,
+                                checkpoint_write=lambda conn, current: record.logical_ref)
+        assert packet.master(job) == record
+        if tail:
+            # The arrow is a separate input above both video sources across a one-frame tail.
+            mark = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(store.resolve_file(record.logical_ref)),
+                '-vf', 'crop=40:40:406:850', '-pix_fmt', 'gray', '-f', 'rawvideo', '-an', 'pipe:1'])
+            assert max(mark[19*1600:20*1600]) > 200 and max(mark[20*1600:21*1600]) < 100
+        frames = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(store.resolve_file(record.logical_ref)),
+            '-vf', 'scale=8:8', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-an', 'pipe:1'])
+        assert len(frames) == 30*64*3
+        def pixel(n, x):
+            offset = (n*64 + 8 + x)*3
+            return tuple(frames[offset:offset+3])
+        change = 19 if tail else 15
+        assert pixel(change-1, 1)[0] > 235 and pixel(change, 1)[2] > 235
+        assert all(95 < value < 160 for value in pixel(change-1, 6)[:2])
+        if tail:
+            assert pixel(19, 6)[0] < 20 and all(95 < value < 160 for value in pixel(19, 6)[1:])
+            assert pixel(20, 6)[2] > 235 and pixel(20, 6)[1] < 20
+        else:
+            assert all(95 < value < 160 for value in pixel(15, 6)[:2]) and pixel(15, 6)[2] > 235
+        changed = top if tail else blue
+        Path(changed.path).write_bytes(Path(red.path).read_bytes())
+        with pytest.raises(ValueError):
+            service.next_unit(job, actor=actor)
+        with pytest.raises(ValueError):
+            packet.master(job)
+    finally:
+        scheduler.close()

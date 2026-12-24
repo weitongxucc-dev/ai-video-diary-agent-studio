@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
 import { useEditorDockHost } from "./workbench/EditorDock";
 import { IconButton } from "./ui/icon-button";
 import { useWorkspaceViewState } from "./workbench/context";
 import ui from "./VideoEditor.module.css";
+
+export type TimelineWindow = { left: number; right: number; pixelsPerSecond: number };
+export const TimelineWindowContext = createContext<TimelineWindow | null>(null);
 
 function tickInterval(pixelsPerSecond: number) {
   const target = 88 / pixelsPerSecond;
@@ -96,15 +99,17 @@ export function TimelineViewport({ duration, time, playing, selectedTime, select
     <div ref={viewport} className={ui.timelineScroll} data-workspace-scroll="timeline" onScroll={event => setScroll(event.currentTarget.scrollLeft)}>
       <div className={ui.tracks} style={{ width: size.width && hasTimelineRange ? size.label + laneWidth + rightPad : "100%" }}>
         {hasTimelineRange ? <>
-        <div className={ui.ruler}><span aria-hidden /><div ref={ruler} className={ui.timeRuler} role="slider" tabIndex={0} aria-label="时间线播放位置" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.min(duration, time)} aria-valuetext={formatTime(time)}
+        <div className={ui.ruler}><span aria-hidden>轨道</span><div ref={ruler} className={ui.timeRuler} role="slider" tabIndex={0} aria-label="时间线播放位置" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.min(duration, time)} aria-valuetext={formatTime(time)}
           onPointerDown={event => { setScrubbing(true); event.currentTarget.setPointerCapture(event.pointerId); seekAt(event.clientX); }}
           onPointerMove={event => { if (drag.current) seekAt(event.clientX); }}
           onPointerUp={() => setScrubbing(false)} onPointerCancel={() => setScrubbing(false)} onLostPointerCapture={() => setScrubbing(false)}
           onKeyDown={event => { const step = event.shiftKey ? 10 : 1; const next = event.key === "Home" ? 0 : event.key === "End" ? duration : event.key === "ArrowRight" ? time + step : event.key === "ArrowLeft" ? time - step : null; if (next !== null) { event.preventDefault(); onSeek(Math.max(0, Math.min(duration, next))); } }}>
-          {ticks.filter(tick => tick === 0 || laneWidth - tick * pixelsPerSecond > 55).map(tick => <time key={tick} style={{ left: tick / duration * 100 + "%" }}>{formatTime(tick)}</time>)}
+          {ticks.filter(tick => tick === 0 || laneWidth - tick * pixelsPerSecond > 55).map(tick => <time key={tick} style={{ left: tick / duration * 100 + "%", width: Math.min(interval, duration - tick) * pixelsPerSecond }}>{formatTime(tick)}</time>)}
         </div></div>
         <div className={ui.timelinePlayhead} aria-hidden style={{ left: size.label + Math.min(laneWidth - 1, time * pixelsPerSecond) }}/>
-        {children}</> : null}
+        <TimelineWindowContext.Provider value={{left: scroll, right: scroll + size.width - size.label, pixelsPerSecond}}>
+          {children}
+        </TimelineWindowContext.Provider></> : null}
       </div>
     </div>
   </section>;

@@ -49,7 +49,7 @@ from app.graphic_sources import resolve_graphic_source
 from app.graphic_overlays import validate_overlays
 from app.media.video_track_picture import track_picture_spans
 from app.visual_effects import fade_filters, clip_playback_rate
-from app.linked_timeline import LINKED_EDIT_OPERATIONS, PLAYHEAD_OPERATIONS, reorder_linked_group
+from app.linked_timeline import LINKED_EDIT_OPERATIONS, reorder_linked_group
 from app.subtitle_edits import normalize_subtitle_text_and_breaks
 from app.subtitle_schedule import narration_schedule, retime_subtitle_tracks
 from app.subtitle_tracks import (SubtitleTrack as SubtitleExecutionTrack,
@@ -505,7 +505,10 @@ class MetadataEditUseCase:
             (intent, proposal), changed = prepare_audio_command(task, plan, command,
                 edit=audio_edit, validate_sources=lambda graph, duration: self.audio_service.validate(task.workspace_id, task.id, graph, duration, draft_only=True))
         proposal = replace(proposal, invalidated_refs=logical_montage_output_refs(plan))
-        command = verifier.bind_affected(command, plan, changed)
+        try:
+            command = verifier.bind_affected(command, plan, changed)
+        except FileNotFoundError as exc:
+            raise EditPreviewRejected(409, '找不到这次修改需要的素材。请重新连接素材后再试。') from exc
         message = ('字幕已修改；请重新渲染以写入成片。' if edited_tracks is not None else
             '字幕已修改；配音和镜头保持不变，可以重新渲染。') if command.operation_type == 'UpdateSubtitleCue' else '修改已保存到草稿；明确生成后更新成片。'
         prepare_changed_montage(changed, message=message)
@@ -778,9 +781,7 @@ class MetadataEditUseCase:
                     carried_tracks = retime_subtitle_tracks(carried_tracks, source_plan.cues, updated_plan.cues)
                     carried_tracks = [replace(track, status='unavailable', artifact_ref=None, transform_id=None, failure_reason='局部配音已更新，字幕时间尚未复核。', impact='原字幕文字已保留，旧字幕产物不能作为新旁白的有效输出。', repair_action='核对字幕文字和时间后重新生成字幕与成片。') if track.status == 'valid' else track for track in carried_tracks]
                 for index, track in enumerate(carried_tracks):
-                    if operation_type == 'RegenerateNarrationSegment' or track.artifact_ref is not None:
-                        continue
-                    if operation_type in PLAYHEAD_OPERATIONS and track.status != 'valid':
+                    if operation_type == 'RegenerateNarrationSegment' or track.status != 'valid' or track.artifact_ref is not None:
                         continue
                     input_refs = [f'timeline:{source_version.id}']
                     if updated_plan.narration_audio_path and updated_plan.narration_audio_path.strip():

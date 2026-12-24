@@ -40,3 +40,50 @@
   color: var(--text-1);
   font: inherit;
 }
+
+.tools { display: flex; gap: var(--space-1); }
+.tools button[aria-pressed="true"] { color: var(--accent); background: var(--selection-bg); }
+.lane > button[data-editable="true"] { touch-action: none; user-select: none; cursor: grab; }
+.lane > button[data-editable="true"]:active { cursor: grabbing; }
+.grip {
+  position: absolute;
+  inset-block: 0;
+  z-index: 2;
+  width: min(25%, var(--space-2));
+  cursor: ew-resize;
+}
+.grip:last-child { right: 0; }
+.grip:not(:last-child) { left: 0; }
+.lane > button:is(:hover, :focus-visible, [aria-pressed="true"]) .grip {
+  background: var(--accent);
+  border-block: var(--space-2) solid transparent;
+}
+.grip::after {
+  content: "";
+  position: absolute;
+  inset: 25% 40%;
+  background: var(--accent-contrast);
+  opacity: 0;
+}
+button:is(:hover, :focus-visible, [aria-pressed="true"]) .grip::after { opacity: 1; }
+.ghost, .guide { position: absolute; inset-block: 0; z-index: 3; pointer-events: none; }
+.ghost {
+  --ink: var(--accent);
+  display: grid;
+  align-items: center;
+  border: thin solid var(--ink);
+  background: color-mix(in srgb, var(--ink) 24%, var(--surface-1) 60%);
+  border-radius: var(--control-radius);
+}
+.ghost[data-conflict="true"] { --ink: var(--warning); }
+.ghost > span {
+  width: max-content;
+  position: sticky;
+  left: var(--timeline-label-width);
+  padding-inline: var(--space-2);
+  color: var(--text-1);
+  background: var(--surface-1);
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--control-radius);
+}
+.guide { border-inline-start: thin solid var(--accent); }

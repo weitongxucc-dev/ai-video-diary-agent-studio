@@ -47,6 +47,16 @@ def test_linked_subtitles_preserve_hidden_manual_text_and_remove_deleted_interva
         splice_intervals(6000, 2000, 4000, "delete"), 4) == []
 
 
+def test_spliced_translation_follows_its_source_even_when_listed_first():
+    original, = subtitles()
+    translated = replace(original, id='en', language='en-US', source_language='zh-CN',
+        cues=[replace(original.cues[0], id='ec', source_cue_id='c', text='Keep this', needs_review=True)])
+    en, zh = splice_subtitles([translated, original], splice_intervals(6000, 2000, 4000, 'delete'), 4)
+    assert len(zh.cues) == len(en.cues) == 2
+    assert [cue.source_cue_id for cue in en.cues] == [cue.id for cue in zh.cues]
+    assert all(cue.needs_review and cue.text == 'Keep this' for cue in en.cues)
+
+
 def test_locked_audio_changes_fail_without_mutating_source():
     original = audio()
     original.tracks[0].locked = True
@@ -150,6 +160,17 @@ def test_remove_multiple_ranges_keeps_one_clock_and_fade_offsets():
     assert sum(c.duration_ms for c in result.audio_timeline.tracks[0].clips)==5000
     assert all(c.text=='保留用户文字' for c in tracks[0].cues)
     assert max(o['end_seconds'] for o in result.graphic_overlays)==5
+    from app.video_tracks import validate_track_change
+    plan.audio_timeline = audio()
+    plan.clips[0].linked_audio_clip_ids = ['v']
+    cut, _ = remove_time_ranges(plan, subtitles(), plan.audio_timeline, [[1000, 1500], [3000, 3500]])
+    validate_track_change(plan, cut)
+    assert [part.linked_audio_clip_ids for part in cut.clips] == [[sound.id] for sound in cut.audio_timeline.tracks[0].clips]
+    assert plan.clips[0].linked_audio_clip_ids == ['v']
+    plan.video_tracks[0] = replace(plan.video_tracks[0], locked=True)
+    with pytest.raises(ValueError, match='锁定'):
+        remove_time_ranges(plan, subtitles(), plan.audio_timeline, [[1000, 1500]])
+    plan.video_tracks[0] = replace(plan.video_tracks[0], locked=False)
     plan.clips[0].locked=True
     with pytest.raises(ValueError,match='锁定'):
         remove_time_ranges(plan,subtitles(),audio(),[[1000,1500]])

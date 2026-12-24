@@ -2,10 +2,11 @@
 from dataclasses import dataclass, replace
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.audio_timeline import effective_audio_timeline
-from app.media.video_track_picture import track_picture_spans
+from app.media.video_track_picture import picture_frame, track_picture_spans
+from app.visual_effects import clip_playback_rate
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,39 @@ def default_video_tracks():
 class TrackAction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     track_id: str = Field(min_length=1, max_length=120)
+
+
+class TrackStructure(TrackAction):
+    action: Literal["add", "remove"]
+
+
+class PictureLayout(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    x: float = Field(ge=0, lt=1)
+    y: float = Field(ge=0, lt=1)
+    width: float = Field(gt=0, le=1)
+    height: float = Field(gt=0, le=1)
+    opacity: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def within_canvas(self):
+        if self.x + self.width > 1 or self.y + self.height > 1:
+            raise ValueError("请将画面放在画布内")
+        return self
+
+
+class TrackLayout(TrackAction):
+    action: Literal["layout"]
+    clip_id: str = Field(min_length=1, max_length=120)
+    compositing: Literal["replace", "overlay"]
+    layout: PictureLayout | None
+
+
+class TrackTrim(TrackAction):
+    action: Literal["trim"]
+    clip_id: str = Field(min_length=1, max_length=120)
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(gt=0)
 
 
 class TrackVisibility(TrackAction):
@@ -53,7 +87,7 @@ class TrackLink(TrackAction):
     audio_clip_id: str = Field(min_length=1, max_length=120)
 
 
-VideoTrackEdit = Annotated[TrackVisibility | TrackLock | TrackOrder | TrackMove | TrackLink, Field(discriminator="action")]
+VideoTrackEdit = Annotated[TrackStructure | TrackLayout | TrackTrim | TrackVisibility | TrackLock | TrackOrder | TrackMove | TrackLink, Field(discriminator="action")]
 
 
 def video_interval(clip):
@@ -80,11 +114,25 @@ def edit_video_track(plan, edit):
 def _edit_video_track(plan, edit):
     tracks = list(plan.video_tracks)
     track = next((item for item in tracks if item.id == edit.track_id), None)
+    if edit.action == "add":
+        if len(tracks) >= 6:
+            raise VideoTrackConflict("最多可以使用六条视频轨")
+        if track is not None or edit.track_id not in {f"v{i}" for i in range(2, 7)}:
+            raise VideoTrackConflict("视频轨编号不可用，请重新选择")
+        tracks.append(VideoTrack(edit.track_id, f"视频 {edit.track_id[1:]}"))
+        return replace(plan, video_tracks=tracks)
     if track is None:
         raise VideoTrackConflict("此视频轨不在当前时间线版本中")
     index = tracks.index(track)
     if track.locked and edit.action != "lock":
         raise VideoTrackConflict("视频轨已锁定，请先解锁")
+    if edit.action == "remove":
+        if track.id == "v1" or len(tracks) == 1:
+            raise VideoTrackConflict("请保留主视频轨")
+        if any(c.video_track_id == track.id for c in plan.clips):
+            raise VideoTrackConflict("请先移走这条视频轨上的镜头")
+        tracks.pop(index)
+        return replace(plan, video_tracks=tracks)
     if isinstance(edit, (TrackVisibility, TrackLock)):
         new_track = replace(track, visible=edit.visible) if isinstance(edit, TrackVisibility) else replace(track, locked=edit.locked)
         if new_track == track:
@@ -101,6 +149,14 @@ def _edit_video_track(plan, edit):
     clip = next((item for item in plan.clips if item.id == edit.clip_id and item.video_track_id == track.id), None)
     if clip is None or clip.locked:
         raise VideoTrackConflict("镜头不在指定视频轨上，或已锁定")
+    if isinstance(edit, (TrackLayout, TrackTrim)):
+        if isinstance(edit, TrackLayout):
+            changed = replace(clip, compositing=edit.compositing, layout=edit.layout.model_dump() if edit.layout else None)
+            if changed == clip:
+                raise VideoTrackConflict("镜头布局没有变化")
+        else:
+            changed = _trim_picture(clip, edit)
+        return replace(plan, clips=[changed if item.id == clip.id else item for item in plan.clips])
     graph = effective_audio_timeline(plan)
     audio = _audio_items(graph)
     linked = clip.linked_audio_clip_ids
@@ -151,6 +207,27 @@ def _edit_video_track(plan, edit):
         changed = replace(clip, video_track_id=destination.id, timeline_start_seconds=edit.timeline_start_ms / 1000,
                           timeline_end_seconds=moved_end / 1000)
     return replace(plan, clips=[changed if item.id == clip.id else item for item in plan.clips])
+
+
+def _trim_picture(clip, edit):
+    start, end = video_interval(clip)
+    if clip.linked_audio_clip_ids:
+        raise VideoTrackConflict("请先解除音画关联，再单独裁剪画面")
+    if not start <= edit.start_ms < edit.end_ms <= end or edit.end_ms - edit.start_ms < 40:
+        raise VideoTrackConflict("请在当前镜头内裁剪，至少保留 0.04 秒")
+    if (edit.start_ms, edit.end_ms) == (start, end):
+        raise VideoTrackConflict("镜头范围没有变化")
+    left, right = edit.start_ms / 1000, edit.end_ms / 1000
+    rate = clip_playback_rate(clip)
+    envelope = clip.fade_envelope_duration_frames
+    if envelope is None and (clip.visual_effects.get("fade_in_seconds") or clip.visual_effects.get("fade_out_seconds")):
+        envelope = picture_frame(clip.timeline_end_seconds) - picture_frame(clip.timeline_start_seconds)
+    offset = picture_frame(left) - picture_frame(clip.timeline_start_seconds)
+    return replace(clip, timeline_start_seconds=left, timeline_end_seconds=right,
+                   source_start_seconds=clip.source_start_seconds + (edit.start_ms - start) / 1000 * rate,
+                   source_end_seconds=clip.source_end_seconds - (end - edit.end_ms) / 1000 * rate,
+                   fade_envelope_duration_frames=envelope,
+                   fade_envelope_offset_frames=clip.fade_envelope_offset_frames + offset * clip.fade_envelope_rate)
 
 
 def validate_track_change(before, after):

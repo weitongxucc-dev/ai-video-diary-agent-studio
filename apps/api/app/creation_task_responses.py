@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from app.media.video_track_picture import picture_composition_plan
 from app.creation.editing.metadata_use_case import effective_audio_timeline as metadata_effective_audio_timeline
 from app.creation.projection import project_task_summary
 from app.schemas import (
@@ -163,6 +164,7 @@ class CreationTaskResponseAdapter:
                 "duration_seconds": plan.duration_seconds,
                 "low_confidence_clip_count": plan.low_confidence_clip_count,
                 "narration_reference": plan.narration_audio_path,
+                "picture_spans": picture_composition_plan(plan),
                 "video_tracks": [asdict(track) for track in plan.video_tracks],
                 "graphic_overlays": plan.graphic_overlays,
                 "audio_timeline": self.effective_audio_timeline(plan).model_dump(),

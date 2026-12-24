@@ -686,7 +686,8 @@ class TimelineRestoreUseCase:
             raise EditConflict('原操作包含全局时间线变化，需核对完整依赖后恢复')
         # Use the same lane and link defaults as timeline reads, including for legacy clips.
         current_clips, expected_clips, desired_clips = (
-            [dict(saved, video_track_id=clip.video_track_id, linked_audio_clip_ids=clip.linked_audio_clip_ids)
+            [dict(saved, video_track_id=clip.video_track_id, linked_audio_clip_ids=clip.linked_audio_clip_ids,
+                  compositing=clip.compositing, layout=clip.layout)
                 for saved, clip in zip(montage['clips'], plan.clips, strict=True)]
             for montage, plan in zip(snapshots, plans, strict=True)
         )

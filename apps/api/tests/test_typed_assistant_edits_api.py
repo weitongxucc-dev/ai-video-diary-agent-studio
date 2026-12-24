@@ -1812,7 +1812,10 @@ def test_subtitle_family_public_preview_confirm_fixed_read_preserves_other_facts
     assert cover.title == state.cover.title and cover.artifact_ref == state.cover.artifact_ref
     tracks = state.repo.subtitle_records.list_subtitle_tracks('local', state.task.id, timeline_version_id=version.id)
     if operation == 'ReplaceSubtitleText':
-        assert len(tracks) == 1 and tracks[0].cues[0].text == '新字幕'
+        saved = {track.language: track for track in tracks}
+        assert saved['zh-CN'].cues[0].text == '新字幕'
+        assert saved['en-US'].cues == [replace(state.en.cues[0], needs_review=True), state.en.cues[1]]
+        assert saved['en-US'].style == state.en.style and saved['en-US'].artifact_ref == state.en.artifact_ref
     elif operation == 'ConfigureSubtitleTrack':
         assert [track.style['font_size'] for track in tracks] == [64, 64]
         assert next(track for track in tracks if track.language == 'en-US').style['enabled'] is False

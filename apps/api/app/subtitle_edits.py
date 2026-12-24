@@ -65,6 +65,7 @@ def restructure_subtitle(track, operation: str, cue_id: str, *, split_offset=Non
         separator = " " if track.language == "en-US" and not cue.text[-1].isspace() and not following.text[0].isspace() else ""
         offset = len(cue.text) + len(separator)
         pieces = [replace(cue, text=cue.text + separator + following.text, end_seconds=following.end_seconds,
+            needs_review=cue.needs_review or following.needs_review,
             line_breaks=[*cue.line_breaks, *[offset+p for p in following.line_breaks]],
             emphasis=list(dict.fromkeys([*cue.emphasis, *following.emphasis])))]
         before.append(following)

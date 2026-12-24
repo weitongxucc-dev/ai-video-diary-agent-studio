@@ -12,7 +12,8 @@ from app.canvas import canvas_size
 from app.creation.assembly_manifest import PictureAssemblyWindow, iter_picture_windows
 from app.creation.contracts import ArtifactRecord, DependencyEdge, TaskEvent, TransformRun
 from app.creation.picture_fragment_layers import PictureFrameLayer, picture_captions, picture_fragment_recipe, picture_window_layers
-from app.creation.picture_leaf_reuse import file_identity as _identity, picture_basis, picture_history, picture_leaf_reader
+from app.creation.picture_leaf_reuse import (file_identity as _identity, layered_revisions, picture_basis,
+                                             picture_history, picture_leaf_reader)
 from app.creation.source_task_use_case import resolve_adopted_manual_source
 from app.creation.staged_publication import StagedPublication
 from app.packet_copy_policy import packet_publication_mode
@@ -23,6 +24,21 @@ from app.montage import creation_task_montage_plan_from_payload, render_granted_
 from app.subtitle_schedule import TimedCaption, subtitle_schedule, schedule_srt
 from app.task_audio import media_digest
 from app.creation.render_generation import current_render_generation, latest_adopted_render, render_namespace, render_generation_fields, stored_render_scope
+
+
+def _window_load(window, sources, images, layers):
+    clips = window.clips
+    if window.layered:
+        # Duration caps the longest decoder and the output clock. Every simultaneous
+        # input is charged separately, even if two layers read the same file.
+        durations = [float(item['duration']) for item in window.composition['inputs'] if item is not None]
+        seconds = max(window.frame_count / 30, *durations)
+    else:
+        clip = window.input_clip()
+        seconds = round(clip.source_end_seconds - clip.source_start_seconds, 10) if clip else window.frame_count / 30
+    input_bytes = sum(sources[item.source_path]['file_identity']['size_bytes'] for item in clips if item)
+    return dict(decode_seconds=seconds, input_bytes=input_bytes + sum(item['size_bytes'] for item in images.values()),
+                overlay_count=len(layers) + len(clips) - 1)
 
 
 def _sealed_threads(basis):
@@ -94,6 +110,8 @@ class PictureFragmentAssembly:
             sources[clip.source_path] = {'path': str(path), 'file_identity': _identity(path)}
             if adopted:
                 sources[clip.source_path]['manual_window'] = manual_source.window_binding()
+        for ref, revisions in layered_revisions(self.repository, montage, connection=connection).items():
+            sources[ref]['revision_digest'] = media_digest(revisions)
         sidecar = (subtitle_schedule([replace(track, style={**track.style, 'enabled': True}) for track in tracks],
             montage.duration_seconds) if tracks is not None else captions)
         return task, montage, captions, graphics, sources, image_facts, files, schedule_srt(sidecar)
@@ -131,22 +149,21 @@ class PictureFragmentAssembly:
             recipe = picture_fragment_recipe(window, layers)
             identity = media_digest({'workspace_id': job.workspace_id, 'task_id': job.task_id,
                 'job_id': job.id, 'recipe': recipe, 'picture_recipe': picture_recipe})
-            clip = window.clip
+            clip = None if window.layered else window.clip
             source = sources[clip.source_path] if clip is not None else None
             graphics_count = sum(layer.kind == 'graphic' for layer in layers)
             caption_count = sum(layer.kind == 'subtitle' for layer in layers)
-            input_clip = window.input_clip()
-            decode_seconds = (round(input_clip.source_end_seconds - input_clip.source_start_seconds, 10)
-                              if input_clip is not None else window.frame_count / 30)
-            overlay_count = graphics_count + caption_count
+            load = _window_load(window, sources, images, layers)
+            clip_count = len(window.clips)
+            decode_seconds, input_bytes = load['decode_seconds'], load['input_bytes']
             template_count = sum(layer.kind == 'graphic' and layer.value.get('kind') == 'template' for layer in layers)
             if template_count > self.budget.max_template_count:
                 raise ValueError(f'当前单元含 {template_count} 个HTML动画图层；请按真实动画图层数准备媒体能力')
-            input_bytes = (source['file_identity']['size_bytes'] if source else 0) + sum(facts['size_bytes'] for facts in images.values())
-            required_overlay_count = max(required_overlay_count, overlay_count)
-            if (decode_seconds > max_seconds
-                    or input_bytes > self.budget.max_input_bytes
-                    or self.budget.max_clip_count < 1):
+            required_overlay_count = max(required_overlay_count, load['overlay_count'])
+            if (decode_seconds > max_seconds or input_bytes > self.budget.max_input_bytes
+                    or clip_count > self.budget.max_clip_count):
+                if window.layered:
+                    raise ValueError(f'这段画面需要同时处理 {clip_count} 个镜头，超出当前设备能力。请缩短素材或减少叠层后再试。')
                 raise ValueError(f'当前画面单元需解码 {decode_seconds:g} 秒（准备覆盖 {max_seconds:g} 秒），'
                     f'输入 {input_bytes} 字节（覆盖 {self.budget.max_input_bytes}），'
                     f'1 个镜头（覆盖 {self.budget.max_clip_count}）。'
@@ -154,8 +171,7 @@ class PictureFragmentAssembly:
                     '不能靠再切小输出窗口缩报解码前缀，也不提高资源阈值。')
             unit = {'id': identity, 'artifact_id': f'artifact_picture_fragment_{identity}',
                 'window': asdict(window), 'layers': [asdict(layer) for layer in layers], 'recipe': recipe,
-                'source': source, 'decode_seconds': decode_seconds, 'input_bytes': input_bytes,
-                'overlay_count': overlay_count, 'template_count': template_count, 'graphics': graphics_count, 'captions': caption_count}
+                'source': source, **load, 'template_count': template_count, 'graphics': graphics_count, 'captions': caption_count}
             if independent_sidecar and clip is not None:
                 unit['source_ref'] = window.clip.source_path
                 unit['reuse_basis'] = self._basis(job, window, layers, recipe, source=source, connection=connection)
@@ -202,6 +218,8 @@ class PictureFragmentAssembly:
             'task_id': task.id, 'head': task.current_timeline_version_id, 'subtitles': [asdict(cue) for cue in captions],
             'picture_recipe': picture_recipe, 'sources': sources, 'images': images,
             'qualified_files': files, 'units': units}
+        if any('video_refs' in unit['recipe'] for unit in units):
+            payload['layered_frame_limit'] = max_frames
         if independent_sidecar:
             payload['sidecar'] = sidecar
         payload = json.loads(json.dumps(payload, default=str))
@@ -267,7 +285,7 @@ class PictureFragmentAssembly:
         except KeyError:
             return None
         payload = event.payload
-        task, montage, captions, _graphics, sources, images, files, subtitle_text = self._inputs(job, actor, connection=connection)
+        task, montage, captions, graphics, sources, images, files, subtitle_text = self._inputs(job, actor, connection=connection)
         if (stored_render_scope(payload) != (render_generation_fields(current_render_generation(self.repository, job, connection=connection)) or None)
                 or payload['digest'] != media_digest({key: value for key, value in payload.items() if key != 'digest'})
                 or payload['job_id'] != job.id or payload['task_id'] != job.task_id or payload['input_digest'] != job.input_digest
@@ -277,10 +295,24 @@ class PictureFragmentAssembly:
                 or payload.get('subtitle_text', subtitle_text) != subtitle_text
                 or payload['picture_recipe'] != self.packet.recipe(job, connection=connection)):
             raise ValueError('原画面窗口身份、授权来源或实际字幕已变化')
+        if any('revision_digest' in source for source in sources.values()):
+            # Rebuild with the original split limit. A later device profile must
+            # neither change the cut points nor legitimize an old single-input unit.
+            expected = iter_picture_windows(montage, source_identities=sources,
+                max_frames_per_unit=payload.get('layered_frame_limit'), seek_to_window='sidecar' in payload)
+            for unit, window in zip(payload['units'], expected, strict=True):
+                if unit['window'] != asdict(window):
+                    raise ValueError('分段画面与当前剪辑不一致，请重新制作。')
+                if window.layered:
+                    layers = picture_window_layers(window, captions=captions, graphic_overlays=graphics)
+                    if (unit.get('reuse') is not None or unit.get('reuse_basis') is not None
+                            or unit['recipe'] != picture_fragment_recipe(window, layers)
+                            or any(unit[key] != value for key, value in _window_load(window, sources, images, layers).items())):
+                        raise ValueError('叠层画面或制作范围已变化，请重新制作。')
         manual = any('manual_window' in source for source in sources.values())
         read_leaf = picture_leaf_reader(self.repository, self.store, job, connection=connection)
         for unit in payload['units']:
-            if manual:
+            if manual and 'video_refs' not in unit['recipe']:
                 clip = PictureAssemblyWindow(**unit['window']).clip
                 if clip is None:
                     if unit['source'] is not None:
@@ -362,7 +394,7 @@ class PictureFragmentAssembly:
                 'picture_fragment': {'first_frame': window.timeline_start_frame,
                     'packet_count': window.frame_count, 'contract': 'h264-crf20-b0-fmp4/v1'},
                 'duration_seconds': unit['decode_seconds'], 'width_px': width, 'height_px': height,
-                'input_bytes': unit['input_bytes'], 'clip_count': 1, 'overlay_count': unit['overlay_count'],
+                'input_bytes': unit['input_bytes'], 'clip_count': len(window.clips), 'overlay_count': unit['overlay_count'],
                 'template_count': unit.get('template_count', 0),
                 'max_output_bytes': output_limit, 'threads': threads,
                 'timeout_seconds': timeout,
@@ -566,10 +598,14 @@ class PictureFragmentAssembly:
         staged = None
         subtitle_publication_started = False
         try:
-            source = Path(unit['source']['path']) if unit['source'] is not None else None
-            source_sha256 = None
+            # A repeated file costs one decoder per layer, but lineage uses unique references.
+            refs = list(dict.fromkeys(clip.source_path for clip in window.clips if clip is not None))
+            sources = ({ref: manifest['sources'][ref] for ref in refs} if window.layered
+                       else {refs[0]: unit['source']} if refs else {})
+            paths = {ref: Path(item['path']) for ref, item in sources.items()}
+            digests = {}
             context.check()
-            if source is not None:
+            for ref, source in paths.items():
                 with context.scheduler.stream_dependency_check(context.grant) as check_current:
                     digest = hashlib.sha256()
                     descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -578,7 +614,7 @@ class PictureFragmentAssembly:
                         opened = os.fstat(reader.fileno())
                         opened_identity = {'device': opened.st_dev, 'inode': opened.st_ino, 'size_bytes': opened.st_size,
                             'mtime_ns': opened.st_mtime_ns, 'ctime_ns': opened.st_ctime_ns}
-                        if opened_identity != before:
+                        if opened_identity != before or before != sources[ref]['file_identity']:
                             raise ValueError('原画面来源文件描述符与封存stat不一致')
                         # Bound the reusable input buffer by the original CPU memory
                         # allowance. Do not retain source bytes across commands.
@@ -595,20 +631,21 @@ class PictureFragmentAssembly:
                             digest.update(block[:count])
                         del block
                         after = os.fstat(reader.fileno())
-                        if (before != unit['source']['file_identity'] or _identity(source) != before
+                        if (_identity(source) != before
                                 or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
                                    (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                             raise ValueError('原画面来源在完整SHA期间已变化')
-                if (manual := unit['source'].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
+                if (manual := sources[ref].get('manual_window')) is not None and digest.hexdigest() != manual['sha256']:
                     raise ValueError('原画面来源内容与用户采用摘要不一致')
-                source_sha256 = digest.hexdigest()
+                digests[ref] = digest.hexdigest()
             if manifest['images']:
                 context.check()
                 montage = creation_task_montage_plan_from_payload(self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
                 self.renderer.graphic_source_paths(job.workspace_id, job.task_id, montage.graphic_overlays, context)
             video_context = replace(context, max_output_bytes=request.resources.get('picture_video_output_bytes', context.max_output_bytes))
             # The renderer checks the grant before preparing input and after probing the output.
-            probed, stream = render_granted_picture_fragment(window, source, output, video_context, frame_layers=layers)
+            inputs = paths if window.layered else next(iter(paths.values()), None)
+            probed, stream = render_granted_picture_fragment(window, inputs, output, video_context, frame_layers=layers)
             if unit.get('subtitle_bytes', 0) > 0:
                 from app.creation.subtitle_delivery_sidecar import atomic_write_subtitles
 
@@ -624,7 +661,7 @@ class PictureFragmentAssembly:
                 published_subtitles = self.store.publish_file(subtitle_logical, subtitle_path,
                     temporary_path=subtitle_temporary, check=context.check, retain_failed_temporary=True)
                 context.check()
-            if source is not None and _identity(source) != unit['source']['file_identity']:
+            if any(_identity(path) != sources[ref]['file_identity'] for ref, path in paths.items()):
                 raise ValueError('画面来源在编码期间已变化')
             # The grant still covers both copies. Only the video is consumed here.
             # The leaf manifest is in SQLite and subtitle files settle separately.
@@ -641,10 +678,14 @@ class PictureFragmentAssembly:
                 published = self.store.publish_file(logical, output, temporary_path=publication_file,
                     check=context.check, retain_failed_temporary=True)
             record = ArtifactRecord(unit['artifact_id'], job.workspace_id, job.task_id, 'picture_fragment', logical,
-                published.sha256, published.size_bytes, job.id, ([window.clip.source_path] if window.clip is not None else []) + list(manifest['images']))
+                published.sha256, published.size_bytes, job.id, refs + list(manifest['images']))
             facts = {**request.resources['picture_fragment'], 'recipe_digest': manifest['picture_recipe'],
                 'producer_request_id': context.grant.request_id, 'producer_generation': context.grant.generation,
-                'file_identity': _identity(self.store.resolve_file(logical)), 'source_sha256': source_sha256}
+                'file_identity': _identity(self.store.resolve_file(logical))}
+            if window.layered:
+                facts['source_sha256_by_ref'] = digests
+            else:
+                facts['source_sha256'] = next(iter(digests.values()), None)
             if staged is not None:
                 # Only an uninterrupted probe -> seal -> hash of the same inode
                 # can certify the stream for another grant. Do not persist tags.

@@ -199,6 +199,18 @@ def plan_audio_assembly(timeline: AudioTimeline, duration_ms: int, *, workspace_
 
 PICTURE_ASSEMBLY_VERSION = 'hardcut-picture-windows/v1'
 PICTURE_SEEK_RECIPE = 'seek-v1:'
+LAYERED_PICTURE_VERSION = 'layered-picture-windows/v1'
+
+
+def layered_recipe(clips, first, last, aspect_ratio):
+    from app.canvas import canvas_size
+    from app.media.video_track_picture import PictureSpan
+    from app.montage import picture_span_recipe
+
+    span = PictureSpan(clips[0], first, last, tuple(clips[1:]))
+    inputs, graph = picture_span_recipe(base=span.clip, span=span, size=canvas_size(aspect_ratio),
+                                       first_input=0, output='[composed]', direct=True)
+    return {'inputs': inputs, 'graph': graph}
 
 
 @dataclass(frozen=True)
@@ -218,16 +230,31 @@ class PictureAssemblyWindow:
         return self.last_frame_in_clip - self.first_frame_in_clip
 
     @property
-    def clip(self):
+    def layered(self):
+        return self.filter_recipe.startswith(LAYERED_PICTURE_VERSION + ':')
+
+    @property
+    def clips(self):
         from app.montage import MontageClip
         data = json.loads(self.clip_json)
-        return MontageClip(**data) if data is not None else None
+        return tuple(MontageClip(**item) if item is not None else None
+                     for item in (data if self.layered else [data]))
+
+    @property
+    def clip(self):
+        clip, = self.clips
+        return clip
+
+    @property
+    def composition(self):
+        return json.loads(self.filter_recipe.removeprefix(LAYERED_PICTURE_VERSION + ':'))
 
     def validate(self):
         from dataclasses import asdict
         identity = asdict(self)
         identity.pop('id')
-        if (_digest({'version': PICTURE_ASSEMBLY_VERSION, **identity}) != self.id
+        version = LAYERED_PICTURE_VERSION if self.layered else PICTURE_ASSEMBLY_VERSION
+        if (_digest({'version': version, **identity}) != self.id
                 or type(self.first_frame_in_clip) is not int or type(self.last_frame_in_clip) is not int
                 or self.first_frame_in_clip < 0 or self.frame_count <= 0
                 or self.timeline_end_frame - self.timeline_start_frame != self.frame_count):
@@ -256,6 +283,7 @@ def iter_picture_windows(plan, *, source_identities: dict[str, object], max_fram
     """Partition the existing output frame clock; never restart a cut's fade clock."""
     from dataclasses import asdict
     from app.canvas import canvas_size
+    from app.montage import omit_default_composition
     from app.media.video_track_picture import black_picture_input, picture_frame, render_picture_spans
     from app.visual_effects import clip_playback_rate, clip_video_filters
     if type(max_frames_per_unit) is not int or max_frames_per_unit <= 0:
@@ -270,6 +298,25 @@ def iter_picture_windows(plan, *, source_identities: dict[str, object], max_fram
         if span.start != expected or span.end <= span.start or (clip is not None and clip.needs_confirmation):
             raise ValueError('硬切画面必须已确认且帧区间连续、无洞无重叠')
         expected = span.end
+        if span.overlays:
+            clips = (clip, *span.overlays)
+            media = [item for item in clips if item is not None]
+            if any(item.needs_confirmation or item.transition_in_seconds or item.source_start_seconds < 0
+                   or item.source_path not in source_identities for item in media):
+                raise ValueError('叠层镜头缺少已确认的素材或含有叠化，请检查后再试。')
+            limit = max(1, int(max_frames_per_unit / max(1, *(clip_playback_rate(item) for item in media))))
+            encoded = _json([asdict(item) if item else None for item in clips])
+            identities = _json([source_identities[item.source_path] if item else
+                                {'generated_input': black_picture_input((width, height))} for item in clips])
+            for first in range(span.start, span.end, limit):
+                last = min(span.end, first + limit)
+                recipe = layered_recipe(clips, first, last, plan.aspect_ratio)
+                data = dict(clip_json=encoded, source_identity_json=identities, aspect_ratio=plan.aspect_ratio,
+                            first_frame_in_clip=0, last_frame_in_clip=last-first,
+                            timeline_start_frame=first, timeline_end_frame=last,
+                            filter_recipe=LAYERED_PICTURE_VERSION + ':' + _json(recipe))
+                yield PictureAssemblyWindow(_digest({'version': LAYERED_PICTURE_VERSION, **data}), **data)
+            continue
         if clip is None:
             recipe, identity = 'null', {'generated_input': black_picture_input((width, height))}
         else:
@@ -281,13 +328,14 @@ def iter_picture_windows(plan, *, source_identities: dict[str, object], max_fram
                 raise ValueError('画面窗口原来源区间无效')
             recipe = clip_video_filters(clip, width=width, height=height, select_before_framing=True)
             identity = source_identities[clip.source_path]
+        clip_json = _json(omit_default_composition(asdict(clip)) if clip is not None else None)
         limit = max_frames_per_unit
         if seek_to_window and clip is not None:
             limit = max(1, int(limit / max(1, clip_playback_rate(clip))))
         for first in range(span.start, span.end, limit):
             last = min(span.end, first + limit)
             offset = first - span.start + span.offset if clip is not None else 0
-            data = {'clip_json': _json(asdict(clip) if clip is not None else None), 'source_identity_json': _json(identity),
+            data = {'clip_json': clip_json, 'source_identity_json': _json(identity),
                 'aspect_ratio': plan.aspect_ratio, 'first_frame_in_clip': offset, 'last_frame_in_clip': offset + last - first,
                 'timeline_start_frame': first, 'timeline_end_frame': last,
                 'filter_recipe': PICTURE_SEEK_RECIPE + recipe if seek_to_window else recipe}

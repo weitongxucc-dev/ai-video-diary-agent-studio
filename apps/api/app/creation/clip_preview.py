@@ -97,6 +97,53 @@ class ClipPreviewUseCase:
                 raise ClipPreviewConflict("人物口型镜头不能只改变画面速度；请调整配音后重新对口型。")
         return task, version, plan, before, after
 
+    def _picture_snapshot(self, task, version_id):
+        if task.current_timeline_version_id != version_id:
+            raise ClipPreviewConflict("作品已更新，请刷新后再预览")
+        version = self.repository.timeline_records.get_timeline_version(task.workspace_id, version_id)
+        if version.task_id != task.id:
+            raise ClipPreviewConflict("请刷新作品后再预览")
+        return version.snapshot["montage"]
+
+    def picture_image(self, task, version_id, overlay_id, store):
+        from app.graphic_sources import resolve_graphic_source
+
+        snapshot = self._picture_snapshot(task, version_id)
+        overlay = next((item for item in snapshot.get('graphic_overlays', [])
+                        if item['id'] == overlay_id and item.get('kind') == 'image'), None)
+        if overlay is None:
+            raise KeyError(overlay_id)
+        path = resolve_graphic_source(self.repository, store, task.workspace_id, task.id, overlay['source_ref'])
+        if self.repository.task_records.get_creation_task(task.workspace_id, task.id).current_timeline_version_id != version_id:
+            raise ClipPreviewConflict("作品已更新，请刷新后再预览")
+        return path
+
+    def picture_source(self, task, member_id, version_id, clip_id):
+        from app.media.video_track_picture import picture_composition_plan
+
+        repo = self.repository
+        snapshot = self._picture_snapshot(task, version_id)
+        plan = creation_task_montage_plan_from_payload(snapshot)
+        if not any(clip_id in span["clip_ids"] for span in picture_composition_plan(plan)):
+            raise KeyError(clip_id)
+        clip = next(item for item in plan.clips if item.id == clip_id)
+        selection = repo.clip_sources.resolve(task.workspace_id, task.id, clip, {},
+            user_id=member_id, local_diagnostic=False)
+        if not (selection.start_seconds - 1e-6 <= clip.source_start_seconds < clip.source_end_seconds
+                <= selection.end_seconds + 1e-6):
+            raise ClipPreviewConflict("镜头已超出可用片段，请检查素材范围")
+        if clip.person_render_id:
+            path = self.resolve_presenter_source(task, clip)
+        else:
+            facts = repo.clip_sources.facts(task.workspace_id, task.id, clip_ids=[clip_id], replacement=None,
+                user_id=member_id, local_diagnostic=False, montage=snapshot)
+            if facts[0]["reference"] != clip.source_path:
+                raise PermissionError("镜头素材已变化")
+            path = repo.resolve_clip_media_reference(task.workspace_id, clip.asset_id, clip.source_path)
+        if repo.task_records.get_creation_task(task.workspace_id, task.id).current_timeline_version_id != version_id:
+            raise ClipPreviewConflict("作品已更新，请刷新后再预览")
+        return path
+
     def authorized_source(self, actor, task, clip):
         if clip.person_render_id:
             return self.resolve_presenter_source(task, clip), None
@@ -117,7 +164,7 @@ class ClipPreviewUseCase:
         plan = creation_task_montage_plan_from_payload(
             self.repository.get_creation_task_montage_plan(job.workspace_id, job.task_id))
         clip = next((item for item in plan.clips if item.id == facts["clip"]["id"]), None)
-        if clip is None or asdict(clip) != facts["clip"] or plan.aspect_ratio != facts["aspect_ratio"]:
+        if clip is None or asdict(clip) != {"compositing":"replace", "layout":None, **facts["clip"]} or plan.aspect_ratio != facts["aspect_ratio"]:
             return False
         source, _asset = self.authorized_source(actor, task, clip)
         if source is None:

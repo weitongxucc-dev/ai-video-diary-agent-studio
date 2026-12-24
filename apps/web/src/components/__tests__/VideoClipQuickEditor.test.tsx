@@ -183,7 +183,8 @@ it("shows source and timeline ranges and routes playhead edits", async () => {
   expect(screen.getByText("当前播放头").parentElement).toHaveTextContent("00:01.3");
 
   fireEvent.click(screen.getByRole("button", { name:"属性" }));
-  expect(screen.getByText("当前播放头 00:01.3。选择操作后会锁定当前播放头，保存沿现有版本和撤销入口回退。")).toBeInTheDocument();
+  expect(screen.getByText(/当前播放头 00:01.3/)).toHaveTextContent(/锁定.*位置.*撤销/);
+  expect(screen.queryByText(/服务端/)).toBeNull();
   expect(screen.getByRole("button", { name:"插入到播放头" })).toBeEnabled();
   expect(screen.getByRole("button", { name:"覆盖到播放头" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name:"插入到播放头" }));

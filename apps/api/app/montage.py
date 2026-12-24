@@ -48,7 +48,8 @@ from app.graphic_overlays import validate_overlays, write_graphic_overlay
 from app.font_coverage import resolve_subtitle_font as _resolve_subtitle_font
 from app.media.picture_layers import picture_window_layer_arguments
 from app.media.video_track_picture import (PictureSpan, black_picture_input, extend_visible_dissolve_sources,
-    picture_frame, track_picture_spans, trim_picture_frames, visible_transition_frames)
+    FULL_FRAME, needs_composition, picture_frame, picture_input_count, reject_layered_window,
+    track_picture_spans, trim_picture_frames, video_overlay_count, visible_transition_frames)
 from app.subtitle_schedule import subtitle_schedule, schedule_srt, narration_schedule
 from app.material_speech import speech_text_for_range
 from app.media_encoder import (DIRECT_EXPORT, SOFTWARE_H264, VideoEncoder, hardware_initialization_failed,
@@ -131,6 +132,8 @@ class MontageClip:
     source_adoption_id: str | None = None
     video_track_id: str = "v1"
     linked_audio_clip_ids: list[str] = field(default_factory=list)
+    compositing: Literal["replace", "overlay"] = "replace"
+    layout: dict[str, float] | None = None
 
 
 @dataclass
@@ -857,8 +860,9 @@ def _seek_visible_clip(clip, span, transition_handle):
                    fade_envelope_offset_frames=clip.fade_envelope_offset_frames + span.offset * clip.fade_envelope_rate)
 
 
-def _direct_picture_filters(clip, width, height):
-    recipe = clip_video_filters(clip, width=width, height=height, select_before_framing=True)
+def _direct_picture_filters(clip, width, height, *, original_rate=None):
+    recipe = clip_video_filters(clip, width=width, height=height, select_before_framing=True,
+                                original_rate=original_rate)
     # Select 30 fps before expensive framing. The spatial filters are frame-local.
     spatial, separator, clock = recipe.partition(",setpts=(PTS-STARTPTS)/")
     if separator:
@@ -935,6 +939,92 @@ def probe_original_video_copy(plan, size, resolved_source) -> bool:
         return False
 
 
+def _picture_source(path):
+    source = Path(path).expanduser().resolve()
+    if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
+        raise ValueError("画面素材无法读取，请检查文件后再试。")
+    return source
+
+
+def picture_span_recipe(*, base, span, size, first_input, output, handle=0, direct=False):
+    """One output clock, independent source clocks. Keep video layers below titles."""
+    inputs, filters = [], []
+    width, height = size
+    overlays = span.overlays if span is not None else ()
+    for layer, clip in enumerate((base, *overlays)):
+        number = first_input + layer
+        window = span
+        w, h = width, height
+        if layer:
+            window = PictureSpan(clip, span.start, span.end)
+            layout = clip.layout or FULL_FRAME
+            # 4:2:0 samples share chroma in 2x2 blocks. Quantize edges on that grid.
+            x, y = round(width * layout['x'] / 2) * 2, round(height * layout['y'] / 2) * 2
+            w = round(width * (layout['x'] + layout['width']) / 2) * 2 - x
+            h = round(height * (layout['y'] + layout['height']) / 2) * 2 - y
+            if not w or not h:
+                raise ValueError('叠层画面太小，请放大后再试。')
+        offset = 0
+        if clip is None:
+            inputs.append(None)
+            recipe = 'null'
+        else:
+            original_rate = None
+            if window is not None:
+                if direct:
+                    original_rate = clip_playback_rate(clip)
+                    # One output frame may contain no source frame at 24 fps, or
+                    # only the rounded tail. Decode a short lead-in before trimming.
+                    count = window.end - window.start + handle
+                    # Bound the lead-in in source time as well as output time.
+                    # Slow motion can map several output frames to one source frame.
+                    minimum = max(3, math.ceil(3 / original_rate))
+                    offset = min(window.offset, max(0, minimum - count))
+                    seek = replace(window, start=window.start-offset)
+                    clip = _seek_visible_clip(clip, seek, handle)
+                else:
+                    offset = window.offset
+            duration = clip.source_end_seconds - clip.source_start_seconds
+            inputs.append({'ref': clip.source_path, 'start': f'{clip.source_start_seconds:.10f}',
+                           'duration': f'{duration:.10f}'})
+            recipe = (_direct_picture_filters(clip, w, h, original_rate=original_rate) if direct
+                      else clip_video_filters(clip, width=w, height=h))
+        if window is not None:
+            recipe = trim_picture_frames(recipe, offset, offset + window.end - window.start + handle)
+        if overlays:
+            # Fades can leave a 90 kHz clock. Pair frames by their exact window index.
+            recipe += ',settb=1/30,setpts=N'
+        result = output if layer == len(overlays) else f'[canvas{number}]'
+        if layer:
+            opacity = layout['opacity']
+            filters.append(f'[{number}:v]{recipe},format=yuva420p,lut=a=val*{opacity:.12f}[layer{number}]')
+            filters.append(f'[canvas{number-1}][layer{number}]overlay={x}:{y}:shortest=1{result}')
+        else:
+            filters.append(f'[{number}:v]{recipe}{result}')
+    return inputs, filters
+
+
+def _span_inputs(command, specs, size, resolve, *, hardware=False, threads=None):
+    for spec in specs:
+        if spec is None:
+            command.extend(black_picture_input(size))
+            continue
+        if hardware:
+            command.extend(['-hwaccel', 'auto'])
+        if threads is not None:
+            command.extend(['-protocol_whitelist', 'file,pipe', '-threads', str(threads)])
+        command.extend(['-ss', spec['start'], '-t', spec['duration'], '-i', str(resolve(spec['ref']))])
+
+
+def _append_picture_span(inputs, filters, *, base, span, size, first_input, output, handle=0,
+                         direct=False, hardware=False, serial_threads=None):
+    specs, graph = picture_span_recipe(base=base, span=span, size=size, first_input=first_input,
+                                       output=output, handle=handle, direct=direct)
+    _span_inputs(inputs, specs, size, _picture_source, hardware=direct and hardware, threads=serial_threads)
+    filters.extend(graph)
+    return len(specs)
+
+
 class MontageRenderer:
     def __init__(
         self,
@@ -987,7 +1077,7 @@ class MontageRenderer:
             try:
                 admit_creation_render(
                     source_duration_s=plan.duration_seconds,
-                    input_count=len(spans) if spans is not None else len(plan.clips),
+                    input_count=picture_input_count(spans) if spans is not None else len(plan.clips),
                     cpu_threads=threads,
                     wall_clock_s=deadline_monotonic - time.monotonic(),
                 )
@@ -1000,6 +1090,11 @@ class MontageRenderer:
             resources = scheduler.resources._grant_resources(grant)
             if resources is None or resources.get("kind") not in {"creation_render", "creation_presenter_render"}:
                 raise PermissionError("成片临时文件缺少同一许可的资源事实")
+        if resources is not None and spans and any(span.overlays for span in spans):
+            if (picture_input_count(spans) > resources.get('dynamic_clip_count_limit', resources.get('clip_count', 0))
+                    or len(plan.graphic_overlays) + video_overlay_count(spans)
+                    > resources.get('dynamic_overlay_count_limit', resources.get('overlay_count', 0))):
+                raise PermissionError('叠层画面超出本次制作范围，请按当前作品重新准备后再试。')
         video_only = (resources is not None and resources.get('kind') == 'creation_render'
                       and resources.get('video_only') is True and 'audio_mix' not in resources)
         if (audio_path is None) != video_only:
@@ -1239,9 +1334,7 @@ class MontageRenderer:
         directory.mkdir()
         for index, (span, frames) in enumerate(zip(spans, frame_counts, strict=True)):
             clip = span.clip
-            source = Path(clip.source_path).expanduser().resolve() if clip is not None else None
-            if source is not None and (not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS):
-                raise ValueError(f"混剪镜头文件不存在或格式不支持：{source.name}")
+            source = _picture_source(clip.source_path) if clip is not None else None
             target = directory / f"clip-{index:03}{extension}"
             paths = self._temporary_render_paths(output_path, temporary_disk_bytes)
             remaining_bytes = temporary_disk_bytes - sum(path.stat().st_size for path in paths)
@@ -1249,7 +1342,7 @@ class MontageRenderer:
                 raise ValueError("成片中间文件已耗尽同一许可磁盘上限")
             command = serial_picture_command(clip, source, target, size=(width, height),
                 frames=frames, threads=threads, max_bytes=remaining_bytes, picture_format=picture_format,
-                first_frame=span.offset)
+                first_frame=span.offset, layered_span=span if span.overlays else None)
             _run_granted_media_command(scheduler, grant, command, timeout_seconds=None, cancel_event=cancel_event,
                 deadline_monotonic=deadline_monotonic, output_paths=(*paths, target), max_output_file_bytes=temporary_disk_bytes)
             self._temporary_render_paths(output_path, temporary_disk_bytes)
@@ -1300,31 +1393,15 @@ class MontageRenderer:
                 by_id = {clip.id: clip for clip in extended}
                 render_clips = [by_id[span.clip.id] if span.clip is not None else None for span in spans]
                 ends = [span.end for span in spans]
+            picture_inputs = 0
             for index, clip in enumerate(render_clips):
                 span = spans[index] if spans is not None else None
                 handle = transitions[index + 1] if span is not None and index + 1 < len(spans) else 0
-                if clip is None:
-                    command.extend(black_picture_input((width, height)))
-                    recipe = 'null'
-                else:
-                    source = Path(clip.source_path).expanduser().resolve()
-                    if not source.is_file() or source.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
-                        raise ValueError(f"混剪镜头文件不存在或格式不支持：{source.name}")
-                    if direct and span is not None:
-                        clip = _seek_visible_clip(clip, span, handle)
-                    duration = clip.source_end_seconds - clip.source_start_seconds
-                    if direct and encoder.hardware_accelerated:
-                        command.extend(["-hwaccel", "auto"])
-                    command.extend(["-ss", f"{clip.source_start_seconds:.10f}", "-t", f"{duration:.10f}", "-i", str(source)])
-                    recipe = (_direct_picture_filters(clip, width, height) if direct else
-                              clip_video_filters(clip, width=width, height=height))
-                if span is not None:
-                    offset = 0 if direct else span.offset
-                    recipe = trim_picture_frames(recipe, offset, offset + span.end - span.start + handle)
-                filters.append(f"[{index}:v]{recipe}[v{index}]")
                 labels.append(f"[v{index}]")
+                picture_inputs += _append_picture_span(command, filters, base=clip, span=span, size=(width, height),
+                    first_input=picture_inputs, output=labels[-1], handle=handle, direct=direct,
+                    hardware=encoder.hardware_accelerated)
 
-            picture_inputs = len(render_clips)
             output_label = "[v0]"
             if any(transitions):
                 output_label = "[vbase]"
@@ -2173,9 +2250,15 @@ def picture_concat_manifest(frame_counts, extension):
     return "\n".join(lines) + "\n"
 
 
-def serial_picture_command(clip, source: Path | None, target: Path, *, size, frames, threads, max_bytes, picture_format=None, first_frame=0):
+def serial_picture_command(clip, source: Path | None, target: Path, *, size, frames, threads, max_bytes,
+                           picture_format=None, first_frame=0, layered_span=None):
     width, height = size
-    if clip is None:
+    if layered_span is not None:
+        inputs, graph = [], []
+        _append_picture_span(inputs, graph, base=clip, span=layered_span, size=size, first_input=0,
+                             output='[composed]', serial_threads=threads)
+        filters = 'null'
+    elif clip is None:
         inputs = black_picture_input(size)
         filters = 'null'
     else:
@@ -2193,9 +2276,14 @@ def serial_picture_command(clip, source: Path | None, target: Path, *, size, fra
         # conversion before wrapping frames, including full-range inputs.
         filters += ",scale=iw:ih:out_range=tv,format=yuv420p,setfield=prog"
         max_bytes = min(max_bytes, y4m_picture_bytes(width, height, frames))
+    if layered_span is not None:
+        graph.append(f'[composed]{filters}[picture]')
+        filtering = ['-filter_complex', ';'.join(graph), '-map', '[picture]']
+    else:
+        filtering = ['-vf', filters]
     return ["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file,pipe",
         "-filter_threads", str(threads), "-filter_complex_threads", str(threads),
-        *inputs, "-vf", filters,
+        *inputs, *filtering,
         "-an", *codec, "-pix_fmt", "yuv420p",
         "-frames:v", str(frames), "-threads:v", str(threads), "-fs", str(max_bytes),
         "-f", "yuv4mpegpipe" if fixed else "nut", str(target)]
@@ -2359,11 +2447,21 @@ def _json_default(value: object) -> str:
     raise TypeError(f"cannot serialize {type(value).__name__}")
 
 
+def omit_default_composition(clip):
+    # Preserve the original serialized clip and sealed window digest for legacy cuts.
+    if clip["compositing"] == "replace":
+        del clip["compositing"]
+    if clip["layout"] is None:
+        del clip["layout"]
+    return clip
+
+
 def creation_task_montage_plan_to_payload(
     plan: CreationTaskMontagePlan,
 ) -> dict[str, object]:
     payload = asdict(plan)
     for clip in payload["clips"]:
+        omit_default_composition(clip)
         if clip["source_adoption_id"] is None:
             del clip["source_adoption_id"]
     payload["audio_timeline"] = plan.audio_timeline.model_dump() if plan.audio_timeline else None
@@ -2403,12 +2501,34 @@ def _plan_from_payload(data: dict[str, object]) -> MontagePlan:
     )
 
 
-def _picture_window_input(window, source: Path | None, *, threads: int):
+def _picture_window_input(window, source: Path | dict[str, Path] | None, *, threads: int):
     window.validate()
-    clip = window.clip
     width, height = canvas_size(window.aspect_ratio)
     command = ['ffmpeg', '-v', 'error', '-y', '-protocol_whitelist', 'file,pipe',
                '-filter_threads', str(threads), '-filter_complex_threads', str(threads)]
+    if window.layered:
+        from app.creation.assembly_manifest import layered_recipe
+        from app.creation.picture_leaf_reuse import file_identity
+
+        clips = window.clips
+        recipe = layered_recipe(clips, window.timeline_start_frame, window.timeline_end_frame, window.aspect_ratio)
+        if recipe != window.composition:
+            raise ValueError('叠层画面处理方式已变化，请重新制作。')
+        paths = {}
+        for clip, identity in zip(clips, json.loads(window.source_identity_json), strict=True):
+            if clip is None:
+                if identity != {'generated_input': black_picture_input((width, height))}:
+                    raise ValueError('叠层底色已变化，请重新制作。')
+                continue
+            path = _picture_source(source[clip.source_path])
+            if str(path) != identity['path'] or file_identity(path) != identity['file_identity']:
+                raise PermissionError('叠层素材已变化，请核对素材后再试。')
+            paths[clip.source_path] = path
+        _span_inputs(command, recipe['inputs'], (width, height), paths.__getitem__, threads=threads)
+        return command, (width, height), recipe['graph']
+    clip = window.clip
+    if clip is not None and needs_composition(clip):
+        reject_layered_window()
     recipe = window.source_filter_recipe
     first_frame = window.first_frame_in_clip
     if clip is None:
@@ -2435,11 +2555,26 @@ def _picture_window_input(window, source: Path | None, *, threads: int):
     return command, (width, height), filters
 
 
+def _verify_picture_grant(window, context, frame_layers, *, diagnostic=False):
+    from app.creation.picture_fragment_layers import picture_fragment_recipe
+
+    resources = context.scheduler._get(context.grant.request_id).resources
+    sealed = resources.get('picture_fragment_recipe')
+    if window.layered or (sealed and 'video_refs' in sealed):
+        if (not window.layered or not resources.get('picture_fragment_unit')
+                or sealed != picture_fragment_recipe(window, frame_layers)
+                or resources.get('clip_count') != len(window.clips)
+                or resources.get('overlay_count') != len(window.clips) - 1 + len(frame_layers)):
+            raise PermissionError('叠层画面不属于本次制作范围，请按当前作品重新准备。')
+    elif not diagnostic and (frame_layers or sealed is not None):
+        if sealed != picture_fragment_recipe(window, frame_layers):
+            raise PermissionError('烧录窗口的实际图层内容或栅格合同不属于原许可配方')
 
 
-def render_granted_picture_window(window, source: Path, output: Path, context, *, frame_layers=()):
+def render_granted_picture_window(window, source: Path | dict[str, Path], output: Path, context, *, frame_layers=()):
     """Select a lossless diagnostic window on the original clip's filter clock."""
     context.check()
+    _verify_picture_grant(window, context, frame_layers, diagnostic=True)
     command, (width, height), filters = _picture_window_input(window, source, threads=context.threads)
     command += picture_window_layer_arguments(window, output, context, frame_layers, filters, (width, height))
     command += ['-an', '-c:v', 'ffv1', '-level', '3', '-coder', '0', '-context', '0', '-g', '1',
@@ -2457,14 +2592,10 @@ PICTURE_FRAGMENT_CONTRACT = 'h264-crf20-b0-fmp4/v1'
 _PICTURE_FRAGMENT_FLAGS = '+empty_moov+frag_keyframe+default_base_moof+negative_cts_offsets+skip_trailer+skip_sidx'
 
 
-def render_granted_picture_fragment(window, source: Path | None, output: Path, context, *, frame_layers=()):
+def render_granted_picture_fragment(window, source: Path | dict[str, Path] | None, output: Path, context, *, frame_layers=()):
     """Encode each selected frame once; fragments use a fixed 90 kHz packet clock."""
     context.check()
-    if frame_layers:
-        from app.creation.picture_fragment_layers import picture_fragment_recipe
-        request = context.scheduler._get(context.grant.request_id)
-        if request.resources.get('picture_fragment_recipe') != picture_fragment_recipe(window, frame_layers):
-            raise PermissionError('烧录窗口的实际图层内容或栅格合同不属于原许可配方')
+    _verify_picture_grant(window, context, frame_layers)
     command, size, filters = _picture_window_input(window, source, threads=context.threads)
     command += picture_window_layer_arguments(window, output, context, frame_layers, filters, size)
     command += ['-an', '-map_metadata', '-1', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',

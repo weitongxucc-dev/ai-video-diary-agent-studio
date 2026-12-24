@@ -3193,7 +3193,10 @@ def test_subtitle_exact_edit_uses_typed_operation_and_keeps_segmented_narration(
             workspace_id, task.id
         ).current_timeline_version_id,
     )
-    assert len(edited_track) == (2 if visual_only else 1)
+    assert len(edited_track) == 2
+    manual = next(track for track in edited_track if track.language == "en-US")
+    assert manual.cues[0].text == "MANUAL TEST"
+    assert manual.cues[0].needs_review is (not visual_only)
     edited_track = next(track for track in edited_track if track.language == "zh-CN")
     assert edited_track.cues[0].line_breaks == ([2] if visual_only else [6])
     assert saved.narration_audio_path == montage.narration_audio_path
@@ -3285,6 +3288,15 @@ def test_subtitle_exact_edit_uses_typed_operation_and_keeps_segmented_narration(
         "cue_id": current_chinese["cues"][0]["id"], "text": "测试新的翻译来源",
     })
     assert changed_source.status_code == 200, changed_source.text
+    # Preserve the manual translation until the user explicitly deletes its only cue.
+    blocked = client.post(f"/api/creation-tasks/{task.id}/edits/exact/preview", json={"operation_type": "ConfigureSubtitleTrack"})
+    assert blocked.status_code == 409
+    bilingual = client.get(f"/api/creation-tasks/{task.id}").json()
+    english = next(track for track in bilingual["subtitle_tracks"] if track["language"] == "en-US")
+    assert english["cues"][0]["text"] == "MANUAL TEST" and english["cues"][0]["needs_review"]
+    removed = client.post(f"/api/creation-tasks/{task.id}/edits/exact", json={
+        "operation_type": "DeleteSubtitleCue", "track_id": english["id"], "cue_id": "english-cue"})
+    assert removed.status_code == 200, removed.text
     before = client.get(f"/api/creation-tasks/{task.id}").json()
     preview = client.post(f"/api/creation-tasks/{task.id}/edits/exact/preview", json={"operation_type": "ConfigureSubtitleTrack"})
     assert preview.status_code == 200, preview.text
@@ -4458,6 +4470,151 @@ def test_video_tracks_share_audio_version_and_restore(person_render_edit_state):
     snapshot = reopened.timeline_records.get_timeline_version(state.workspace_id, reopened_task.current_timeline_version_id).snapshot
     assert positions(snapshot["montage"]) == positions(restored["montage"])
 
+    track("remove", "v1", status=409)
+    track("remove", "v2", status=409)
+    for number in range(3, 7):
+        track("add", f"v{number}")
+    assert len(workspace()["montage"]["video_tracks"]) == 6
+    track("add", "v7", status=409)
+    track("lock", "v4", locked=True)
+    track("remove", "v4", status=409)
+    track("lock", "v4", locked=False)
+    track("remove", "v4")
+    assert [t["id"] for t in workspace()["montage"]["video_tracks"]] == ["v1", "v2", "v3", "v5", "v6"]
+    assert state.client.post(base + "/timeline/undo", json={"request_id": str(uuid4())}).status_code == 200
+    assert workspace()["montage"]["video_tracks"][3]["id"] == "v4"
+
+
+def test_picture_layout_scope_roundtrip_and_authorized_preview(person_render_edit_state):
+    from uuid import uuid4
+    from app.creation.editing.affected import affected_source_clip_ids
+    from app.montage import creation_task_montage_plan_from_payload
+    state = person_render_edit_state
+    client = state.client
+    base = f"/api/creation-tasks/{state.task.id}"
+    assert client.post(base + "/timeline/initialize").status_code == 200
+    initial = client.get(base).json()["montage"]
+    lower, upper = initial["clips"]
+    assert lower["compositing"] == "replace" and lower["layout"] is None
+
+    def plan():
+        return creation_task_montage_plan_from_payload(state.production.get_creation_task_montage_plan(state.workspace_id, state.task.id))
+
+    def edit(action, status=200):
+        task = client.get(base).json()["task"]
+        response = client.post(base + "/edits/exact", json={
+            "operation_type": "EditVideoTrack", "video_track_edit": action, "request_id": str(uuid4()),
+            "expected_timeline_version_id": task["current_timeline_version_id"],
+            "expected_timeline_sequence": task["timeline_sequence"]})
+        assert response.status_code == status, response.text
+
+    original_task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
+    edit(dict(action="move", track_id="v1", clip_id=upper["id"], destination_track_id="v2", timeline_start_ms=0))
+    stale = main_module._task_workspace_read_use_case().read(state.workspace_id, original_task)
+    assert stale.picture_foreground() is None
+    before = plan()
+    layout = dict(x=.65, y=.49, width=.3, height=.3, opacity=.7)
+    action = dict(action="layout", clip_id=upper["id"], track_id="v2", compositing="overlay", layout=layout)
+    for invalid in (dict(width=0), dict(x=.8), dict(height=1), dict(opacity=1.1), dict(x=True), dict(extra=1)):
+        edit(dict(action, layout=layout | invalid), 422)
+    edit(dict(action="lock", track_id="v2", locked=True))
+    edit(action, 409)
+    edit(dict(action="lock", track_id="v2", locked=False))
+    edit(action)
+    edit(action, 409)
+    workspace = client.get(base).json()
+    saved = workspace["montage"]
+    assert saved["clips"][1]["layout"] == layout
+    assert saved["picture_spans"][0]["clip_ids"] == [lower["id"], upper["id"]]
+    assert set(affected_source_clip_ids(before, plan())) == {lower["id"], upper["id"]}
+    from app.creation.editing.affected import affected_clip_facts
+    assert "layout" not in affected_clip_facts(before, [upper["id"]])[0]["clip"]
+    assert affected_clip_facts(plan(), [upper["id"]])[0]["clip"]["layout"] == layout
+    assert saved["cues"] == initial["cues"] and saved["audio_timeline"] == initial["audio_timeline"]
+    url = base + "/picture/" + upper["id"] + "?expected_version_id=" + workspace["task"]["current_timeline_version_id"]
+    response = client.get(url, headers={"Range": "bytes=0-3"})
+    assert response.status_code == 206 and len(response.content) == 4, response.text[:100]
+    assert "no-store" in response.headers["cache-control"]
+    for operation, expected in (("undo", None), ("redo", layout)):
+        assert client.post(base + "/timeline/" + operation, json={"request_id": str(uuid4())}).status_code == 200
+        assert client.get(base).json()["montage"]["clips"][1]["layout"] == expected
+        assert client.get(url).status_code == 409
+        assert client.get(base + "/narration/audio?expected_version_id=" + workspace["task"]["current_timeline_version_id"]).status_code == 409
+    edit(dict(action="visibility", track_id="v2", visible=False))
+    hidden = client.get(base).json()
+    assert hidden["montage"]["picture_spans"][0]["clip_ids"] == [lower["id"]]
+    assert client.get(base + "/picture/" + upper["id"] + "?expected_version_id=" + hidden["task"]["current_timeline_version_id"]).status_code == 404
+
+
+def test_unlink_overlay_with_offline_lower_shot(person_render_edit_state):
+    from uuid import uuid4
+    state = person_render_edit_state
+    base = f'/api/creation-tasks/{state.task.id}'
+    assert state.client.post(base + '/timeline/initialize').status_code == 200
+    initial = state.client.get(base).json()['montage']
+    upper, lower = initial['clips']
+    sound = initial['audio_timeline']['tracks'][0]['clips'][0]['id']
+
+    def apply(action, track_id='v2', **kwargs):
+        task = state.client.get(base).json()['task']
+        return state.client.post(base + '/edits/exact', json={
+            'operation_type': 'EditVideoTrack', 'request_id': str(uuid4()),
+            'video_track_edit': dict(action=action, clip_id=upper['id'], track_id=track_id, **kwargs),
+            'expected_timeline_version_id': task['current_timeline_version_id'],
+            'expected_timeline_sequence': task['timeline_sequence']})
+
+    assert apply('move', 'v1', destination_track_id='v2', timeline_start_ms=4000).status_code == 200
+    layout = dict(x=0, y=0, width=.5, height=.5, opacity=.8)
+    assert apply('layout', compositing='overlay', layout=layout).status_code == 200
+    assert apply('link', audio_clip_id=sound).status_code == 200
+    source = state.production.resolve_clip_media_reference(state.workspace_id, lower['asset_id'], lower['source_reference'])
+    source.rename(source.with_suffix('.offline'))
+    result = apply('unlink', audio_clip_id=sound)
+    assert result.status_code == 200, result.text
+    assert state.client.get(base).json()['montage']['clips'][0]['linked_audio_clip_ids'] == []
+    dim = dict(layout, opacity=.4)
+    denied = apply('layout', compositing='overlay', layout=dim)
+    assert denied.status_code == 409 and str(source) not in denied.text
+    assert state.client.get(base).json()['montage']['clips'][0]['layout'] == layout
+    source.with_suffix('.offline').rename(source)
+    assert apply('layout', compositing='overlay', layout=dim).status_code == 200
+
+
+def test_trim_picture_edges_keeps_other_media_and_history(person_render_edit_state):
+    from uuid import uuid4
+    client = person_render_edit_state.client
+    base = f"/api/creation-tasks/{person_render_edit_state.task.id}"
+    assert client.post(base + "/timeline/initialize").status_code == 200
+    initial = client.get(base).json()["montage"]
+    original = initial["clips"][1]
+
+    def trim(left, right, status=200):
+        task = client.get(base).json()["task"]
+        response = client.post(base + "/edits/exact", json={
+            "operation_type": "EditVideoTrack", "video_track_edit": {"action": "trim", "track_id": "v1",
+                "clip_id": original["id"], "start_ms": left, "end_ms": right}, "request_id": str(uuid4()),
+            "expected_timeline_version_id": task["current_timeline_version_id"],
+            "expected_timeline_sequence": task["timeline_sequence"]})
+        assert response.status_code == status, response.text
+
+    start = round(original["timeline_start_seconds"] * 1000)
+    end = round(original["timeline_end_seconds"] * 1000)
+    trim(start, start + 10, 409)
+    trim(start, end + 100, 409)
+    trim(start + 250, end - 500)
+    edited = client.get(base).json()["montage"]
+    shot = edited["clips"][1]
+    assert shot["source_start_seconds"] == original["source_start_seconds"] + .25
+    assert shot["source_end_seconds"] == original["source_end_seconds"] - .5
+    assert shot["timeline_start_seconds"] == (start + 250) / 1000
+    assert shot["timeline_end_seconds"] == (end - 500) / 1000
+    assert edited["clips"][0] == initial["clips"][0]
+    for key in ("cues", "audio_timeline", "duration_seconds"):
+        assert edited[key] == initial[key]
+    for operation, expected in (("undo", initial), ("redo", edited)):
+        assert client.post(base + "/timeline/" + operation, json={"request_id": str(uuid4())}).status_code == 200
+        assert client.get(base).json()["montage"]["clips"] == expected["clips"]
+
 
 def test_playhead_candidates_include_shorter_approved_segments(person_render_edit_state):
     state = person_render_edit_state
@@ -4672,9 +4829,11 @@ def test_full_subtitle_replace_respects_language_preserves_voice_and_undo(person
     zh = next(t for t in current["subtitle_tracks"] if t["language"] == "zh-CN")
     preview = state.client.post(base + "/edits/exact/preview", json={"operation_type":"ReplaceSubtitleText","track_id":zh["id"],"find_text":"AI","replacement_text":"本地AI"})
     assert preview.status_code == 200, preview.text
-    assert any("译文将失效" in x for x in preview.json()["proposal"]["external_effects"])
+    assert any("对应" in x and "核对" in x for x in preview.json()["proposal"]["external_effects"])
     assert state.client.post(base + f"/edits/{preview.json()['proposal']['id']}/confirm").status_code == 200
-    assert [t["language"] for t in state.client.get(base).json()["subtitle_tracks"]] == ["zh-CN"]
+    saved = {t["language"]: t for t in state.client.get(base).json()["subtitle_tracks"]}
+    assert saved["zh-CN"]["cues"][0]["text"] == "本地AI工具 本地AI记录"
+    assert saved["en-US"]["cues"] == next(t["cues"] for t in before["subtitle_tracks"] if t["language"] == "en-US")
     assert state.client.post(base + "/timeline/undo", json={'request_id': 'test_full_subtitle_replace_respects_language_preserves_voice_and_undo:31'}).status_code == 200
     assert len(state.client.get(base).json()["subtitle_tracks"]) == 2
 
@@ -5065,12 +5224,24 @@ def test_graphic_import_ownership_and_image_layer_roundtrip(person_render_edit_s
     preview=state.client.post(base+'/edits/preview',json={'raw_command':'前3秒加图片“logo.png”','context_stage':'montage','selected_object_refs':[]})
     assert preview.status_code==200,preview.text
     assert state.client.post(base+'/edits/'+preview.json()['proposal']['id']+'/confirm').status_code==200
-    result=state.client.get(base).json()['montage']['graphic_overlays'][0]
+    current=state.client.get(base).json()
+    result=current['montage']['graphic_overlays'][0]
     assert result['kind']=='image' and result['source_ref']==source['source_ref']
+    foreground=current['montage']['foreground']
+    assert foreground['version_id']==current['task']['current_timeline_version_id']
+    assert foreground['layers'][0]==dict(start_frame=0,end_frame=90,graphic_id=result['id'])
+    assert any(layer.get('caption',{}).get('text') for layer in foreground['layers'][1:])
+    from urllib.parse import urlencode
+    url=base+'/picture-image?'+urlencode(dict(overlay_id=result['id'],expected_version_id=foreground['version_id']))
+    image=state.client.get(url)
+    assert image.status_code==200 and 'no-store' in image.headers['cache-control']
+    assert Image.open(io.BytesIO(image.content)).getpixel((0,0))==(255,0,0,128)
+    assert state.client.get(url.replace(result['id'], 'absent')).status_code==404
     contextual=state.client.post(base+'/edits/preview',json={'raw_command':'当前图片不透明度改为50%','context_stage':'montage','selected_object_refs':[f"overlay:{result['id']}"]})
     assert contextual.status_code==200,contextual.text
     assert contextual.json()['proposal']['target_refs']==[f"overlay:{result['id']}"]
     assert state.client.post(base+'/timeline/undo',json={'request_id': 'test_graphic_import_ownership_and_image_layer_roundtrip:44'}).status_code==200
+    assert state.client.get(url).status_code==409
     assert state.client.get(base).json()['montage']['graphic_overlays']==[]
     invalid=state.client.post(base+'/edits/exact/preview',json={'operation_type':'EditGraphicOverlay','overlay_action':'add',
         'graphic_overlay':{**result,'source_ref':'/etc/passwd'}})
@@ -5321,9 +5492,12 @@ def test_compound_caption_text_time_and_translation_boundary(person_render_edit_
     assert [t['cues'] for t in state.client.get(base).json()['subtitle_tracks']]==[t['cues'] for t in before['subtitle_tracks']]
     response=preview('当前镜头亮一点，同时中文字幕1改成“真实修改”')
     assert response.status_code==200,response.text
-    assert any('英文翻译' in effect for effect in response.json()['proposal']['external_effects'])
+    assert any('英文' in effect and '核对' in effect for effect in response.json()['proposal']['external_effects'])
     assert state.client.post(base+'/edits/'+response.json()['proposal']['id']+'/confirm').status_code==200
-    assert [t['language'] for t in state.client.get(base).json()['subtitle_tracks']]==['zh-CN']
+    saved = {t['language']: t for t in state.client.get(base).json()['subtitle_tracks']}
+    assert saved['zh-CN']['cues'][0]['text'] == '真实修改'
+    assert saved['en-US']['cues'][0]['text'] == 'Local video'
+    assert saved['en-US']['cues'][0]['needs_review'] is True
 
 
 @pytest.mark.parametrize('command', ['不要重新配音', '读慢一点，同时字幕变黄', '重新配音，开心一点', '读快一点，同时读慢一点'])

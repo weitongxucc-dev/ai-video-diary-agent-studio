@@ -69,18 +69,20 @@ def test_compound_selection_recompiles_against_original_objects(compound_values)
     assert selected.subtitle_tracks[0].cues == zh.cues
 
 
-def test_compound_source_text_invalidates_translation_and_reports_only_new_gaps(compound_values):
+def test_compound_source_text_marks_translation_and_reports_only_new_gaps(compound_values):
     task, plan, zh, audio = compound_values
     en = replace(zh, id="en", language="en-US", source_language="zh-CN", generation_method="translation",
         cues=[replace(zh.cues[0], id="translation", source_cue_id="sentence", text="original")])
     changed = calculate(compound_values, "中文字幕1改成“新中文”，中文字幕1显示0.5到3.5秒", tracks=[zh, en])
-    assert [track.language for track in changed.subtitle_tracks] == ["zh-CN"]
+    assert [track.language for track in changed.subtitle_tracks] == ["zh-CN", "en-US"]
     assert changed.subtitle_tracks[0].cues[0].text == "新中文"
-    assert changed.subtitle_tracks[0].artifact_ref is None
+    assert changed.subtitle_tracks[1].cues == [replace(en.cues[0], start_seconds=0.5, end_seconds=3.5, needs_review=True)]
+    assert all(track.artifact_ref is None for track in changed.subtitle_tracks)
     assert changed.plan.audio_timeline == audio
-    assert any("旧英文翻译将失效" in effect for effect in changed.external_effects)
+    assert any("核对" in effect for effect in changed.external_effects)
     assert [effect for effect in changed.external_effects if "新增无字幕时段" in effect] == [
         "中文字幕新增无字幕时段：0.00–0.50 秒。", "中文字幕新增无字幕时段：3.50–4.00 秒。",
+        "英文字幕新增无字幕时段：0.00–0.50 秒。", "英文字幕新增无字幕时段：3.50–4.00 秒。",
     ]
 
 

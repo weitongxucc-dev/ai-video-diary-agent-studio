@@ -13,7 +13,7 @@ from app.graphic_overlays import TextOverlay, ImageOverlay, ArrowOverlay
 from app.creation.visual_template_contracts import TemplateProvenance, VisualTemplate, VisualTemplateOverlay
 from app.database_migrations import CONTENT_VISIBILITY_DEFAULT, CONTENT_VISIBILITY_LEGACY
 from app.visual_effects import VisualEffects
-from app.video_tracks import VideoTrack, VideoTrackEdit, default_video_tracks
+from app.video_tracks import PictureLayout, VideoTrack, VideoTrackEdit, default_video_tracks
 from app.audio_timeline import AudioTimeline, TimelineAudioTrack, TimelineAudioClip, AudioGainPoint, visible_gain_points
 from app.visual_understanding import OCR_RETRIEVAL_MIN_CONFIDENCE
 from app.source_types import ContentUseState
@@ -2039,7 +2039,15 @@ class CreationTaskVoiceOptionResponse(BaseModel):
     runnable_reason: str | None
 
 
+class PictureSpanResponse(BaseModel):
+    start_frame: int
+    end_frame: int
+    clip_ids: list[str]
+
+
 class CreationTaskMontageClipResponse(BaseModel):
+    compositing: Literal["replace", "overlay"] = "replace"
+    layout: PictureLayout | None = None
     video_track_id: str = "v1"
     linked_audio_clip_ids: list[str] = Field(default_factory=list)
     transition_in_seconds: float = 0
@@ -2253,7 +2261,35 @@ class KnowledgeSearchResponse(BaseModel):
     next_offset: int | None
 
 
+class PictureCaptionResponse(BaseModel):
+    text: str
+    style: dict[str, object]
+    ranges: list[tuple[int, int]] | None
+    terms: list[str]
+
+
+class PictureGraphicRange(BaseModel):
+    start_frame: int
+    end_frame: int
+    graphic_id: str
+
+
+class PictureCaptionRange(BaseModel):
+    start_frame: int
+    end_frame: int
+    caption: PictureCaptionResponse
+
+
+class PictureForegroundResponse(BaseModel):
+    version_id: str
+    width: int
+    height: int
+    layers: list[PictureGraphicRange | PictureCaptionRange]
+
+
 class CreationTaskMontagePlanResponse(BaseModel):
+    foreground: PictureForegroundResponse | None = None
+    picture_spans: list[PictureSpanResponse] = Field(default_factory=list)
     video_tracks: list[VideoTrack] = Field(default_factory=default_video_tracks)
     graphic_overlays: list[TextOverlay | ImageOverlay | ArrowOverlay | VisualTemplateOverlay] = Field(default_factory=list)
     aspect_ratio: Literal["9:16", "16:9", "1:1"] = "9:16"
@@ -2318,7 +2354,7 @@ EXACT_EDIT_FIELDS = {
     "SetClipTransition": {"clip_id", "transition_seconds"},
     "EditGraphicOverlay": {"overlay_action", "graphic_overlay", "overlay_id"},
     "AddFirstSubtitleCue": {"text", "start_seconds", "end_seconds", "language"},
-    "UpdateSubtitleCue": {"track_id", "cue_id", "text", "start_seconds", "end_seconds", "line_breaks", "emphasis", "style"},
+    "UpdateSubtitleCue": {"track_id", "cue_id", "text", "start_seconds", "end_seconds", "line_breaks", "emphasis", "style", "confirm_review"},
     "ReplaceSubtitleText": {"track_id", "find_text", "replacement_text"},
     "SplitSubtitleCue": {"track_id", "cue_id", "split_offset", "split_time_seconds"},
     "MergeSubtitleCue": {"track_id", "cue_id"}, "DeleteSubtitleCue": {"track_id", "cue_id"},
@@ -2424,6 +2460,7 @@ class CreationTaskExactEditRequest(BaseModel):
     start_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     end_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     text: str | None = Field(default=None, min_length=1, max_length=96)
+    confirm_review: bool = Field(default=False, strict=True)
     language: Literal["zh-CN", "en-US"] | None = None
     title: str | None = Field(default=None, min_length=1, max_length=80)
     title_position: Literal["center", "bottom"] = "bottom"
@@ -2456,6 +2493,8 @@ class CreationTaskExactEditRequest(BaseModel):
     @model_validator(mode="after")
     def exact_action_fields(self):
         allowed = EXACT_EDIT_FIELDS.get(self.operation_type)
+        if self.confirm_review and (not self.track_id or not self.cue_id):
+            raise ValueError("请选择要核对的英文字幕。")
         if "language" in self.model_fields_set and self.operation_type != "AddFirstSubtitleCue":
             raise ValueError("字幕语言仅用于添加首条字幕")
         if allowed is not None and self.model_fields_set - allowed - EXACT_EDIT_ENVELOPE_FIELDS - {"operation_type"}:
@@ -3634,6 +3673,7 @@ class SubtitleCueTrackResponse(BaseModel):
     speaker: str | None
     line_breaks: list[int]
     emphasis: list[str]
+    needs_review: bool = False
 
 
 class SubtitleTrackResponse(BaseModel):

@@ -1096,11 +1096,13 @@ beforeEach(() => {
   sessionStorage.clear();
   mocks.memberId = "member-1";
   mocks.authChanges.clear();
-  mocks.readEditRequest.mockReset().mockImplementation(async (taskId: string, requestId: string) => ({
-    task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture-digest", status: "recorded",
-    submitted_input: mocks.exactEdit.mock.calls.find(([, input]) => input.request_id === requestId)?.[1],
-    result_status_code: 200, result: { operation: { id: "operation-subtitle" } },
-  }));
+  mocks.readEditRequest.mockReset().mockImplementation(async (taskId: string, requestId: string) => {
+    const input = mocks.exactEdit.mock.calls.find(([, value]) => value.request_id === requestId)?.[1];
+    return { task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture-digest", status: "recorded",
+      submitted_input: input, result_status_code: 200, result: { operation: { id: "operation-subtitle", status: "applied",
+        task_id: taskId, workspace_id: "local", operation_type: input.operation_type,
+        base_version_id: input.expected_timeline_version_id, result_version_id: `timeline-version-${input.expected_timeline_sequence + 1}` } } };
+  });
 });
 
 afterEach(() => {
@@ -3130,7 +3132,7 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
     fireEvent.click(getWorkspaceViewControl('字幕与封面：已完成'));
     fireEvent.click(screen.getByRole('button',{name:'撤销'}));
-    await screen.findByText('原修改未完成');
+    await screen.findByText(effect === 'not_submitted' ? /撤销.*未提交/ : /撤销结果尚未核实/);
     if (effect==='not_submitted') {
       mocks.undoTimeline.mockResolvedValue({});
       fireEvent.click(screen.getByRole('button',{name:'撤销'}));
@@ -3142,7 +3144,8 @@ describe("CreationTaskWorkspace", () => {
       const requestId=mocks.undoTimeline.mock.calls[0][1].request_id;
       mocks.readTimelineRestore.mockRejectedValueOnce(new mocks.MockCreationPlanApiError(404,null,'原回执未取得'));
       fireEvent.click(screen.getByRole('button',{name:'查询原撤销重做结果'}));
-      await screen.findByText('原回执未取得');
+      await screen.findByText(/暂时无法查询撤销结果/);
+      expect(document.body).not.toHaveTextContent('原回执未取得');
       expect(mocks.readTimelineRestore).toHaveBeenCalledWith(initial.task.id,requestId);
       expect(screen.getByRole('button',{name:'查询原撤销重做结果'})).toBeInTheDocument();
       expect(mocks.undoTimeline).toHaveBeenCalledTimes(1);
@@ -3157,7 +3160,8 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
     fireEvent.click(getWorkspaceViewControl('字幕与封面：已完成'));
     fireEvent.click(screen.getByRole('button',{name:'撤销'}));
-    await screen.findByText('读取原回执失败');
+    await screen.findByText(/暂时无法查询撤销结果/);
+    expect(document.body).not.toHaveTextContent('读取原回执失败');
     await waitFor(()=>expect(screen.getByRole('button',{name:'查询原撤销重做结果'})).toBeEnabled());
     fireEvent.click(screen.getByRole('button',{name:'撤销'}));
     expect(mocks.undoTimeline).toHaveBeenCalledTimes(1);
@@ -3193,7 +3197,8 @@ describe("CreationTaskWorkspace", () => {
     try {
       await clickAndSettle(redoControl());
       expect(storageGuard.mock.calls.filter(([key]) => key.startsWith("timeline-restore:"))).toHaveLength(1);
-      expect(screen.getAllByText(/^本次撤销重做没有提交：/).length).toBeGreaterThan(0);
+      expect(screen.getByText(/重做.*未提交/)).toBeVisible();
+      expect(document.body).not.toHaveTextContent(/session quota|QuotaExceededError/);
       expect(mocks.redoTimeline).not.toHaveBeenCalled();
       expect(mocks.readTimelineRestore).not.toHaveBeenCalled();
     } finally { storageGuard.mockRestore(); }
@@ -3235,7 +3240,8 @@ describe("CreationTaskWorkspace", () => {
     expect(queryReceipt).toBeEnabled();
     mocks.readTimelineRestore.mockRejectedValueOnce(new CreationPlanApiError(404, null, "原重做回执未取得"));
     await clickAndSettle(queryReceipt);
-    expect(screen.getByText("原重做回执未取得")).toBeVisible();
+    expect(screen.getByText(/暂时无法查询重做结果/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/原重做回执未取得|redo response lost/);
     expect(sessionStorage.getItem(key)).not.toBeNull();
     const restored = structuredClone(initial);
     restored.task = { ...restored.task, current_timeline_version_id: "redo-version", timeline_sequence: initial.task.timeline_sequence + 1, can_redo: false, output_ready: false };
@@ -3905,6 +3911,55 @@ describe("CreationTaskWorkspace", () => {
     }
   });
 
+  it.each(["export", "later version", "rejection"])("protects pending speech cuts on %s", async scenario => {
+    const initial=canvasWorkspace();
+    initial.montage!.picture_spans=[{start_frame:0,end_frame:360,clip_ids:[]}];
+    initial.montage!.foreground={version_id:"timeline-version-6",width:1080,height:1920,layers:[]};
+    const ctx=vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue({clearRect:vi.fn(),save:vi.fn(),restore:vi.fn()} as unknown as CanvasRenderingContext2D);
+    const pause=vi.spyOn(HTMLMediaElement.prototype,"pause").mockImplementation(()=>{});
+    try {
+      mocks.getWorkspace.mockResolvedValue(initial);
+      renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial}/>);
+      await clickAndSettle(getWorkspaceViewControl(/^视频剪辑：/));
+      const save=()=>screen.getByRole("button", {name:"保存视频"});
+      if (scenario === "export") {
+        await clickAndSettle(screen.getByRole("button", { name: /^定位镜头 1：/ }));
+        expect(screen.getByRole("button", { name: "比较候选" })).toBeEnabled();
+      }
+      expect(save()).toBeEnabled();
+      await clickAndSettle(await screen.findByRole("button",{name:"跳过当前句"}));
+      if(scenario==="export") {
+        expect(save()).toBeDisabled();
+        expect(screen.getByRole("status", {name:"修改尚未应用"})).toBeInTheDocument();
+        expect(screen.getByRole("button",{name:"撤销"})).toBeDisabled();
+        const replacements = () => ["电脑录音替换旁白", "比较候选"].map(name => screen.getByRole("button", {name}));
+        expect(replacements().map(button => button.hasAttribute("disabled"))).toEqual([true, true]);
+        await clickAndSettle(screen.getByRole("button",{name:"恢复当前句"}));
+        for (const button of replacements()) expect(button).toBeEnabled();
+        expect(save()).toBeEnabled();
+        expect(mocks.exactEdit).not.toHaveBeenCalled();
+      } else if (scenario==="rejection") {
+        mocks.readEditRequest.mockImplementationOnce(async (taskId,requestId)=>({task_id:taskId, request_id:requestId,phase:"apply",
+          status:"recorded",submitted_input:mocks.exactEdit.mock.calls[0][1],result_status_code:409,result:{detail:"private error"}}));
+        await clickAndSettle(screen.getByRole("button",{name:"采用剪辑"}));
+        await clickAndSettle(await screen.findByRole("button",{name:"确认剪掉"}));
+        expect(mocks.exactEdit).toHaveBeenCalledOnce();
+        expect(document.body).not.toHaveTextContent("private error");
+        expect(save()).toBeDisabled();
+        await clickAndSettle(screen.getByRole("button",{name:"恢复全部跳过内容"}));
+        expect(save()).toBeEnabled();
+        expect(mocks.exactEdit).toHaveBeenCalledOnce();
+      } else {
+        const next=subtitleCoverWorkspace();next.task={...next.task,timeline_sequence:8,current_timeline_version_id:"timeline-version-8"};
+        mocks.getWorkspace.mockResolvedValue(next);
+        await clickAndSettle(screen.getByRole("button",{name:"采用剪辑"}));
+        await clickAndSettle(await screen.findByRole("button",{name:"确认剪掉"}));
+        expect(mocks.exactEdit).toHaveBeenCalledOnce();
+        expect(await screen.findByText(/文稿剪辑已保存.*历史版本/)).toBeVisible();
+      }
+    } finally {ctx.mockRestore();pause.mockRestore();}
+  });
+
   it("binds the displayed timeline version to the native save boundary", async () => {
     const task = { ...baseTask, stage: "review" as const, stage_status: "waiting_for_user" as const, status: "waiting_for_user" as const, progress: 90, output_ready: true, current_timeline_version_id: "timeline-version-save" };
     const initial = workspace(task, {
@@ -4176,8 +4231,8 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "选择中文字幕 1" }));
     const inspector = screen.getByLabelText("当前选择");
     expect(inspector).toHaveTextContent("时间0.0–3.2 秒");
-    expect(inspector).toHaveTextContent("字幕产物artifact:subtitle:zh:v6");
-    expect(inspector).toHaveTextContent("运行证据transform:subtitle:v6");
+    expect(inspector).toHaveTextContent("字幕文件已生成");
+    expect(inspector).not.toHaveTextContent(/artifact:subtitle|transform:subtitle|运行证据/);
 
     fireEvent.change(screen.getByLabelText("字幕 1 文本"), { target: { value: "真实运行\n不是口号" } });
     fireEvent.change(screen.getByLabelText("字幕 1 出现时间"), { target: { value: "0.4" } });
@@ -4302,22 +4357,42 @@ describe("CreationTaskWorkspace", () => {
     expect(queryReceipt).toBeEnabled();
     mocks.readEditRequest.mockRejectedValueOnce(new CreationPlanApiError(404, null, "receipt not found"));
     await clickAndSettle(queryReceipt);
-    expect(screen.getAllByText(/response lost；原请求查询：receipt not found/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("alert")).toHaveTextContent(/暂时无法查询.*保存结果/);
+    expect(document.body).not.toHaveTextContent(/response lost|receipt not found/);
+    expect(queryReceipt).toBeEnabled();
     expect(screen.getByLabelText("字幕 1 文本")).toBeDisabled();
     const saved = subtitleCoverWorkspace();
     saved.task = { ...saved.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 };
     saved.subtitle_tracks = [{...saved.subtitle_tracks[0],timeline_version_id:"timeline-version-7",
       cues:[{...saved.subtitle_tracks[0].cues[0],text:"原请求字幕"}]}];
-    mocks.getWorkspace.mockResolvedValue(saved);
+    mocks.getWorkspace.mockRejectedValueOnce(new CreationPlanApiError(500, null, "Internal Server Error")).mockResolvedValue(saved);
     mocks.readEditRequest.mockResolvedValue({ task_id:"task-1",request_id:original.request_id,phase:"apply",status:"recorded",
-      input_digest:"fixture",submitted_input:original,result_status_code:200,result:{operation:{id:"saved-subtitle"}} });
+      input_digest:"fixture",submitted_input:original,result_status_code:200,result:{operation:{id:"saved-subtitle",
+        operation_type: "UpdateSubtitleCue", status: "applied", task_id: initial.task.id, workspace_id: initial.task.workspace_id,
+        base_version_id: original.expected_timeline_version_id, result_version_id: saved.task.current_timeline_version_id }} });
     await clickAndSettle(queryReceipt);
+    expect(document.body).toHaveTextContent(/已保存.*尚未刷新/);
+    expect(document.body).not.toHaveTextContent(/Internal Server Error|500|结果待核对|是否已保存还不能确定/);
+    expect(queryReceipt).toBeEnabled();
+    expect(screen.getByLabelText("字幕 1 文本")).toBeDisabled();
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
+    reopened.unmount();
+    const afterFailure = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    const retry = await screen.findByRole("button", { name: "查询原保存结果" });
+    expect(document.body).toHaveTextContent(/已保存.*尚未刷新/);
+    expect(document.body).not.toHaveTextContent(/结果待核对/);
+    mocks.readEditRequest.mockRejectedValueOnce(new Error("read unavailable"));
+    await clickAndSettle(retry);
+    expect(document.body).toHaveTextContent(/已保存.*尚未刷新/);
+    expect(document.body).not.toHaveTextContent(/read unavailable|结果待核对|保存结果尚未核实/);
+    expect(retry).toBeEnabled();
+    await clickAndSettle(retry);
     expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
     expect(mocks.readEditRequest).toHaveBeenLastCalledWith("task-1",original.request_id);
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("原请求字幕");
     expect(sessionStorage.getItem(`subtitle-save:${initial.task.workspace_id}:task-1:member-1`)).toBeNull();
-    reopened.unmount();
+    afterFailure.unmount();
   });
 
   it("allows correction after a recorded subtitle validation rejection", async () => {
@@ -4360,12 +4435,15 @@ describe("CreationTaskWorkspace", () => {
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
     fireEvent.change(screen.getByLabelText("字幕 1 文本"),{target:{value:"冲突草稿"}});
     fireEvent.click(screen.getByRole("button",{name:"保存字幕草稿"}));
-    await screen.findAllByText(/version conflict；原请求查询：receipt not found/);
+    await screen.findAllByText(/暂时无法查询.*保存结果/);
+    expect(document.body).not.toHaveTextContent(/version conflict|receipt not found/);
+    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("冲突草稿");
     expect(screen.getByLabelText("字幕 1 文本")).toBeDisabled();
     fireEvent.blur(screen.getByLabelText("字幕 1 文本"));
     fireEvent.click(screen.getByRole("button",{name:"查询原保存结果"}));
     await waitFor(() => expect(mocks.readEditRequest).toHaveBeenCalledTimes(2));
-    await screen.findByText(/原字幕保存返回 409/);
+    await screen.findByText(/字幕是否已保存还不能确定/);
+    expect(screen.queryByText(/原字幕保存返回 409/)).toBeNull();
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(mocks.exactEdit.mock.calls[0][1]).toMatchObject({expected_timeline_version_id:"timeline-version-6",expected_timeline_sequence:6});
   });
@@ -4566,6 +4644,38 @@ describe("CreationTaskWorkspace", () => {
     const choices = within(screen.getByRole("listbox", { name: select }));
     fireEvent.click(choices.getByRole("option", { name: option }));
   }
+
+  it("switches montage modes without losing the open canvas draft or showing controls in another view", async () => {
+    const { preview, views, panel } = await openCanvasDraft(canvasWorkspace());
+    const video = preview.getByLabelText("剪辑成片预览");
+    selectCanvasOption(panel, "成片画幅", "1:1 方形");
+    expect(preview.getByRole("button", { name: "极简模式", pressed: true })).toBeVisible();
+    fireEvent.click(preview.getByRole("button", { name: "专业模式" }));
+    expect(panel.getByRole("button", { name: "成片画幅" })).toHaveTextContent("1:1");
+    expect(preview.getByLabelText("剪辑成片预览")).toBe(video);
+    expect(preview.getByText(/未含当前修改/)).toBeVisible();
+    fireEvent.click(views.getByRole("tab", { name: /^字幕与封面：/ }));
+    expect(preview.queryByRole("group", { name: "剪辑模式" })).toBeNull();
+    fireEvent.click(views.getByRole("tab", { name: /^视频剪辑：/ }));
+    expect(preview.getByRole("button", { name: "专业模式", pressed: true })).toBeVisible();
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+  });
+
+  it("blocks timeline undo until an unresolved save for the same work has been checked", async () => {
+    const initial = canvasWorkspace();
+    initial.task.can_undo = true;
+    sessionStorage.setItem(`subtitle-save:${initial.task.workspace_id}:${initial.task.id}:member-1`, JSON.stringify({
+      taskId: initial.task.id, workspaceId: initial.task.workspace_id, memberId: "member-1",
+      input: { operation_type: "ChangeCanvas", aspect_ratio: "1:1", request_id: "pending-save",
+        expected_timeline_version_id: initial.task.current_timeline_version_id, expected_timeline_sequence: initial.task.timeline_sequence },
+    }));
+    mocks.getWorkspace.mockResolvedValue(initial);
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    await screen.findByRole("button", { name: "查询原保存结果" });
+    fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+    expect(screen.queryByText(/pending-save/)).toBeNull();
+  });
 
   it("tries the canvas at the current playhead and restores the same draft after Escape without saving", async () => {
     const { preview, tools, views, panel } = await openCanvasDraft(canvasWorkspace());
@@ -4929,6 +5039,77 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.confirmEdit).not.toHaveBeenCalled();
   });
 
+  it("edits the selected subtitle in professional mode without saving on mode switch", async () => {
+    const initial = subtitleCoverWorkspace();
+    const zh = initial.subtitle_tracks[0];
+    zh.cues.push({ ...zh.cues[0], id: "another", text: "下一条字幕", start_seconds: 3.2, end_seconds: 4 });
+    initial.montage!.clips = [{
+      id: "clip-1", cue_id: "cue-1", asset_id: "asset-1", segment_id: "segment-1",
+      source_reference: "workspace://clip.mp4", source_start_seconds: 0, source_end_seconds: 4,
+      timeline_start_seconds: 0, timeline_end_seconds: 4, match_score: .9,
+      match_reasons: [], needs_confirmation: false, role: "b_roll", locked: false, manually_selected: false,
+    }];
+    mocks.getWorkspace.mockResolvedValue(initial);
+    render(<WorkspacePageContext.Provider value={{
+      id: "/tasks/task-1", href: "/tasks/task-1", active: true, updateShell: vi.fn(), viewState: new Map(),
+    }}><CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} /></WorkspacePageContext.Provider>);
+    await clickAndSettle(getWorkspaceViewControl(/^视频剪辑：/));
+    await clickAndSettle(screen.getByRole("button", { name: "专业模式" }));
+    await clickAndSettle(screen.getByRole("button", { name: "定位字幕：真实运行不是口号" }));
+    const text = screen.getByLabelText("字幕 1 文本");
+    fireEvent.change(text, { target: { value: "保留修改中的字幕" } });
+    const simple = screen.getByRole("button", { name: "极简模式" });
+    fireEvent.blur(text, { relatedTarget: simple });
+    await clickAndSettle(simple);
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+    await clickAndSettle(screen.getByRole("button", { name: "专业模式" }));
+    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("保留修改中的字幕");
+    await clickAndSettle(screen.getByRole("button", { name: "定位字幕：下一条字幕" }));
+    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("保留修改中的字幕");
+    expect(screen.getByRole("status", { name: "修改尚未应用" })).toBeVisible();
+    await clickAndSettle(screen.getByRole("button", { name: "编辑字幕" }));
+    expect(screen.getByRole("button", { name: "还原本句" })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("字幕 1 文本"), { target: { value: "真实运行不是口号" } });
+    expect(screen.queryByRole("button", { name: "还原本句" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("字幕 1 出现时间"), { target: { value: "" } });
+    await clickAndSettle(screen.getByRole("button", { name: "还原本句" }));
+    expect(screen.getByLabelText("字幕 1 出现时间")).toHaveValue(initial.subtitle_tracks[0].cues[0].start_seconds);
+    await clickAndSettle(screen.getByRole("button", { name: "定位字幕：下一条字幕" }));
+    expect(screen.getByLabelText("字幕 2 文本")).toHaveValue("下一条字幕");
+    expect(mocks.exactEdit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the reviewed English subtitle selected when saving creates new track IDs", async () => {
+    const initial = subtitleCoverWorkspace();
+    const zh = initial.subtitle_tracks[0];
+    const en = { ...zh, id: "en", language: "en-US" as const, source_language: "zh-CN" as const,
+      cues: [{ ...zh.cues[0], id: "en-first", text: "First" },
+        { ...zh.cues[0], id: "en-second", source_cue_id: zh.cues[0].id, start_seconds: 4, end_seconds: 6, text: "Second", needs_review: true }] };
+    initial.subtitle_tracks = [zh, en];
+    const saved = { ...initial, task: { ...initial.task, timeline_sequence: 7, current_timeline_version_id: "timeline-version-7" },
+      subtitle_tracks: initial.subtitle_tracks.map(track => ({ ...track, id: `${track.id}-7`, timeline_version_id: "timeline-version-7",
+        cues: track.cues.map(cue => ({ ...cue, needs_review: false })) })) };
+    mocks.getWorkspace.mockResolvedValue(initial);
+    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
+    await clickAndSettle(getWorkspaceViewControl(/^字幕与封面：/));
+    await clickAndSettle(screen.getByRole("button", { name: /核对英文字幕/ }));
+    expect(screen.getByLabelText("字幕 2 文本")).toHaveValue("Second");
+    mocks.getWorkspace.mockResolvedValue(saved);
+    mocks.exactEdit.mockResolvedValue({ operation: { id: "review" } });
+    await clickAndSettle(screen.getByRole("button", { name: "保留原译文" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /核对英文字幕/ })).not.toBeInTheDocument());
+    expect(screen.getByLabelText("字幕 2 文本")).toHaveValue("Second");
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
+    mocks.getWorkspace.mockResolvedValue({ ...initial, task: { ...initial.task, timeline_sequence: 8 } });
+    mocks.undoTimeline.mockResolvedValue({});
+    mocks.readTimelineRestore.mockImplementationOnce(async (taskId, requestId) => ({ task_id: taskId, request_id: requestId,
+      action: "undo", status: "applied", result_version_id: initial.task.current_timeline_version_id }));
+    await clickAndSettle(screen.getByRole("button", { name: "撤销" }));
+    expect(await screen.findByRole("button", { name: /核对英文字幕/ })).toBeEnabled();
+    expect(screen.getByLabelText("字幕 2 文本")).toHaveValue("Second");
+    expect(screen.getByRole("button", { name: "保留原译文" })).toBeEnabled();
+  });
+
   it("toggles Chinese and English subtitle tracks independently using current workspace facts", async () => {
     const initial = subtitleCoverWorkspace();
     const english = {
@@ -4982,7 +5163,13 @@ describe("CreationTaskWorkspace", () => {
       .mockResolvedValueOnce({ operation: { id: "cover-generation" } });
 
     renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    fireEvent.click(getWorkspaceViewControl("字幕与封面：已完成"));
+    await clickAndSettle(getWorkspaceViewControl("字幕与封面：已完成"));
+    const translated = structuredClone(initial);
+    translated.task.current_timeline_version_id = "timeline-version-7";
+    translated.task.timeline_sequence = 7;
+    translated.subtitle_tracks[0].timeline_version_id = "timeline-version-7";
+    translated.cover_asset!.timeline_version_id = "timeline-version-7";
+    mocks.getWorkspace.mockResolvedValue(translated);
     fireEvent.click(screen.getByRole("button", { name: "生成英文字幕" }));
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenNthCalledWith(1, "task-1", {
       operation_type: "ConfigureSubtitleTrack",
@@ -5011,8 +5198,10 @@ describe("CreationTaskWorkspace", () => {
       title_position: "center",
     }));
     const inspector = screen.getByLabelText("当前选择");
-    expect(inspector).toHaveTextContent("选帧能力可用 · ffmpeg+Pillow");
-    expect(inspector).toHaveTextContent("AI 生图不可用 · 未配置模型");
+    expect(inspector).toHaveTextContent("从画面选取可用");
+    expect(inspector).toHaveTextContent("AI 生图不可用");
+    expect(inspector).toHaveTextContent("封面文件已生成");
+    expect(inspector).not.toHaveTextContent(/ffmpeg|Pillow|artifact:cover|transform:cover|运行证据/);
     expect(inspector).not.toHaveTextContent("AI 生图已生成");
     expect(screen.queryByRole("button", { name: /AI 生成封面/ })).not.toBeInTheDocument();
   });
@@ -5047,8 +5236,10 @@ describe("CreationTaskWorkspace", () => {
       expect(within(issue).getByText(detail.impact)).toBeVisible();
       const receipt = within(issue).getByText("原请求回执");
       if (!receipt.closest("details")?.open) fireEvent.click(receipt);
-      expect(within(issue).getByText(`请求编号：${original.request_id}`)).toBeVisible();
-      expect(within(issue).getByText("原操作结果：HTTP 503 · 未应用")).toBeVisible();
+      expect(issue).not.toHaveTextContent(original.request_id);
+      expect(issue).not.toHaveTextContent(/HTTP|503|http_503/);
+      expect(within(issue).getByText("原操作结果：未应用")).toBeVisible();
+      expect(within(issue).getByText("翻译服务暂时不可用。" )).toBeVisible();
       expect(screen.queryByText("文案没有生成成功")).not.toBeInTheDocument();
       expect(screen.queryByText("视频剪辑没有完成")).not.toBeInTheDocument();
     }
@@ -5165,7 +5356,9 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.change(screen.getByLabelText("镜头分割位置"), { target: { value: "0" } });
     expect(screen.getByRole("button", { name: "切开镜头" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("镜头分割位置"), { target: { value: "1.2" } });
-    fireEvent.click(screen.getByRole("button", { name: "切开镜头" }));
+    mocks.getWorkspace.mockResolvedValue({ ...refreshed, task: { ...task, current_timeline_version_id: "timeline-version-4", timeline_sequence: 4 } });
+    await clickAndSettle(screen.getByRole("button", { name: "切开镜头" }));
+    await expectTaskVersion(/版本 4$/);
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenLastCalledWith("task-1", {
       request_id: expect.any(String), expected_timeline_version_id: "timeline-version-3", expected_timeline_sequence: 3,
       operation_type: "SplitClip", clip_id: "clip-1", split_time_seconds: 1.2,
@@ -5176,10 +5369,11 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenLastCalledWith("task-1", {
       operation_type: "DuplicateClip", clip_id: "clip-1",
     }));
+    mocks.getWorkspace.mockResolvedValue({ ...refreshed, task: { ...task, current_timeline_version_id: "timeline-version-5", timeline_sequence: 5 } });
     fireEvent.change(screen.getByLabelText("画面倍速"), { target: { value: "1.5" } });
     fireEvent.blur(screen.getByLabelText("画面倍速"));
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenLastCalledWith("task-1", {
-      request_id: expect.any(String), expected_timeline_version_id: "timeline-version-3", expected_timeline_sequence: 3,
+      request_id: expect.any(String), expected_timeline_version_id: "timeline-version-4", expected_timeline_sequence: 4,
       operation_type: "ChangeClipSpeed", clip_id: "clip-1", playback_rate: 1.5,
     }));
     fireEvent.change(screen.getByLabelText("关联倍速"), { target: { value: "2" } });
@@ -5275,14 +5469,17 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.readEditRequest).toHaveBeenLastCalledWith(task.id, original.request_id);
     mocks.readEditRequest.mockRejectedValueOnce(new CreationPlanApiError(404, null, "clip receipt not found"));
     clickRecovery();
-    expect(await within(await screen.findByRole("alert")).findByText("clip response lost；原请求查询：clip receipt not found")).toBeVisible();
+    expect(await within(await screen.findByRole("alert")).findByText(/暂时无法查询.*保存结果/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/clip response lost|clip receipt not found/);
     expect(JSON.parse(sessionStorage.getItem(key)!).input).toEqual(original);
     let resolveReceipt!: (receipt: unknown) => void;
     mocks.readEditRequest.mockImplementationOnce(() => new Promise(resolve => { resolveReceipt = resolve; }));
     clickRecovery();
     await waitFor(() => expect(mocks.readEditRequest).toHaveBeenCalledTimes(3));
     const recorded = { task_id: task.id, request_id: original.request_id, phase: "apply", submitted_input: original,
-      status: "recorded", result_status_code: 200, result: { operation: { id: "clip-saved" } } };
+      status: "recorded", result_status_code: 200, result: { operation: { id: "clip-saved", status: "applied",
+        task_id: task.id, workspace_id: task.workspace_id, operation_type: original.operation_type,
+        base_version_id: original.expected_timeline_version_id, result_version_id: "timeline-version-3" } } };
     mocks.memberId = "member-other";
     reopened.rerender(page(reopened.slot));
     await waitFor(() => expect(queryRecovery()).not.toBeInTheDocument());
@@ -5522,6 +5719,7 @@ describe("CreationTaskWorkspace", () => {
     const montage = {
       id: "montage-1", task_id: task.id, script_id: "script-1", script_title: "故事板",
       status: "ready" as const, cues: [],
+      video_tracks: [{id:"v1",name:"视频 1",visible:true,locked:false}],
       clips: [clip, { ...clip, id: "clip-2", timeline_start_seconds: 3, timeline_end_seconds: 6 }],
       duration_seconds: 6, low_confidence_clip_count: 0,
       narration_reference: "narration://artifact/audio-1", output_url: null, subtitle_url: null,
@@ -5548,6 +5746,8 @@ describe("CreationTaskWorkspace", () => {
     await user.click(openStoryboardClip(2));
     expect(mocks.exactEdit).not.toHaveBeenCalled();
     expect(screen.getByLabelText("镜头 2 快速裁剪起点")).toHaveValue(1);
+    expect(screen.getByRole("button", {name:"添加视频轨"})).toBeDisabled();
+    expect(screen.getByRole("button", {name:/^定位镜头 2/})).toHaveAttribute("data-editable", "false");
     await user.click(openStoryboardClip(1));
     const returned = screen.getByLabelText("镜头 1 快速裁剪起点");
     expect(returned).toHaveValue(1.5);
@@ -5566,7 +5766,8 @@ describe("CreationTaskWorkspace", () => {
     }));
     expect(mocks.exactEdit).toHaveBeenCalledOnce();
     expect(mocks.exactPreview).not.toHaveBeenCalled();
-    expect(await screen.findByRole("alert")).toHaveTextContent("草稿暂不可用");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/保存结果尚未核实/);
+    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
     fireEvent.click(openStoryboardClip(2));
     expect(screen.getByLabelText("镜头 2 快速裁剪起点")).toHaveValue(1);
     fireEvent.click(openStoryboardClip(1));
@@ -5577,6 +5778,14 @@ describe("CreationTaskWorkspace", () => {
     fireEvent.click(restoredQuick.getByRole("button", { name: "换素材" }));
     fireEvent.click(restoredQuick.getByRole("button", { name: "打开镜头详情" }));
     expect(mocks.openQuickDetails).toHaveBeenCalledOnce();
+    mocks.readEditRequest.mockImplementationOnce(async (taskId, requestId) => ({
+      task_id: taskId, request_id: requestId, phase: "apply", status: "recorded",
+      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 409,
+      result: { detail: { error: "source_revision_recovery_required", submission_effect: "not_submitted" } },
+    }));
+    await clickAndSettle(screen.getByRole("button", { name: "查询原保存结果" }));
+    expect(mocks.exactEdit).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "撤销" })).toBeEnabled();
     mocks.undoTimeline.mockResolvedValue({});
     mocks.getWorkspace.mockResolvedValue(workspace(
       { ...task, current_timeline_version_id: "timeline-version-1", timeline_sequence: 1 },
@@ -5769,7 +5978,7 @@ describe("CreationTaskWorkspace", () => {
 
       fireEvent.click(openStoryboardClip(2));
       expect(openStoryboardClip(2)).toHaveAttribute("aria-pressed", "true");
-      mocks.getWorkspace.mockResolvedValue({...initial, task:{...task, current_timeline_version_id:"timeline-v5", timeline_sequence:5},
+      mocks.getWorkspace.mockResolvedValue({...initial, task:{...task, current_timeline_version_id:"timeline-version-5", timeline_sequence:5},
         montage:{...montage, clips:[
           {...clip, timeline_end_seconds:1.25, source_end_seconds:2.25},
           {...clip, id:"clip-1-tail", timeline_start_seconds:1.25, source_start_seconds:2.25},
@@ -5893,14 +6102,21 @@ describe("CreationTaskWorkspace", () => {
       }));
       return;
     }
+    const version = (sequence: number) => ({ ...initial, task: { ...task,
+      current_timeline_version_id: `timeline-version-${sequence}`, timeline_sequence: sequence } });
     if (scenario === "reorder, lock and confirmation") {
+      let sequence = task.timeline_sequence;
       for (const [label, operation] of [
         ["向后移动", { operation_type: "ReorderClip", clip_id: "clip-1", position: 1 }],
         ["锁定镜头", { operation_type: "SetClipLock", clip_id: "clip-1", locked: true }],
         ["确认镜头", { operation_type: "ConfirmClip", clip_id: "clip-1" }],
       ] as const) {
-        fireEvent.click(screen.getByRole("button", { name: label }));
-        await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", { ...operation, request_id: expect.any(String), expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: task.timeline_sequence }));
+        mocks.getWorkspace.mockResolvedValue(version(sequence + 1));
+        await clickAndSettle(screen.getByRole("button", { name: label }));
+        expect(mocks.exactEdit).toHaveBeenLastCalledWith("task-1", { ...operation, request_id: expect.any(String),
+          expected_timeline_version_id: `timeline-version-${sequence}`, expected_timeline_sequence: sequence });
+        sequence += 1;
+        await expectTaskVersion(new RegExp(`版本 ${sequence}$`));
         expect(screen.queryByLabelText("变更预览")).not.toBeInTheDocument();
       }
       return;
@@ -5908,6 +6124,7 @@ describe("CreationTaskWorkspace", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "换素材" })[0]);
     await waitFor(() => expect(mocks.getCandidates).toHaveBeenCalledWith("task-1", "clip-1"));
+    mocks.getWorkspace.mockResolvedValue(version(5));
     await chooseSelectValue(await screen.findByLabelText("替换为已审核镜头"), "asset-3:segment-3");
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", {
       request_id: expect.any(String), expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: task.timeline_sequence,
@@ -5931,18 +6148,20 @@ describe("CreationTaskWorkspace", () => {
     expect(insertCall).not.toHaveProperty("duration_seconds");
     expect(screen.queryByLabelText("变更预览")).not.toBeInTheDocument();
 
+    mocks.getWorkspace.mockResolvedValue({ ...initial, task: { ...task, timeline_sequence: 6 } });
     fireEvent.click(screen.getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(mocks.undoTimeline).toHaveBeenCalledWith("task-1", {
-      expected_timeline_version_id: "timeline-version-4", expected_timeline_sequence: 4, request_id: expect.any(String),
+      expected_timeline_version_id: "timeline-version-5", expected_timeline_sequence: 5, request_id: expect.any(String),
     }));
     await waitFor(() => expect(mocks.getWorkspace).toHaveBeenCalledWith("task-1"));
     await waitFor(() => expect(screen.getByRole("button", { name: "撤销" })).toBeEnabled());
     expect(screen.queryByText("不直接采用 exact 响应")).not.toBeInTheDocument();
     expect(screen.queryByText("不直接采用 undo 响应")).not.toBeInTheDocument();
     fireEvent.click(openStoryboardClip(1));
+    mocks.getWorkspace.mockResolvedValue(version(7));
     await chooseSelectValue(screen.getAllByLabelText("画面显示方式")[0], "fit");
     await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith("task-1", {
-      request_id: expect.any(String), expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: task.timeline_sequence,
+      request_id: expect.any(String), expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: 6,
       operation_type: "ChangeCrop", clip_id: "clip-1", fit_mode: "fit", crop_x: .5, crop_y: .5,
     }));
     expect(screen.queryByLabelText("变更预览")).not.toBeInTheDocument();
