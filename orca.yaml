@@ -1,0 +1,8 @@
+scripts:
+  setup: |
+    pnpm install --frozen-lockfile
+    if command -v uv >/dev/null 2>&1; then
+      (cd apps/api && uv sync --locked --group dev)
+    else
+      echo "uv not found; skipped apps/api Python dependency sync"
+    fi
