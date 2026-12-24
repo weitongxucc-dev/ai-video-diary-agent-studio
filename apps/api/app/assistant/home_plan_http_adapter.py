@@ -38,20 +38,59 @@ class HomePlanTurnHTTPAdapter:
         return [evidence if ref['kind'] == 'turn_pdf' and ref['attachment_id'] == evidence['attachment_id']
                 else ref for ref in references]
 
+    def _snapshot_default_connection(self, workspace_id):
+        from app.llm_connections import LlmConnectionSelectionError
+        from app.workspace_settings import workspace_connection_revision
+        settings_for = self.workspace_settings_for_for()
+        try:
+            revision = workspace_connection_revision(workspace_id)
+            if not revision:
+                raise LlmConnectionSelectionError(
+                    503, 'llm_connection_unavailable', '暂时无法读取文字服务连接，请到设置中核对后重试。')
+            settings = settings_for(workspace_id)
+            if workspace_connection_revision(workspace_id) != revision:
+                raise LlmConnectionSelectionError(409, 'llm_connection_changed', '文字服务连接已变化，请重新选择后再试。')
+        except LlmConnectionSelectionError:
+            raise
+        return settings, {
+            'connection_id': 'default', 'provider': settings.effective_llm_provider,
+            'model': settings.effective_llm_model, 'revision': revision,
+        }
+
     def execute(self, request: Request, payload: WorkspaceAssistantPlanTurnRequest, on_event, *, material_selection: dict | None=None) -> WorkspaceAssistantPlanTurnResponse:
         workspace_id = self.current_workspace_id_for()(request)
-        workspace_settings_for_turn = self.workspace_settings_for_for()(workspace_id)
+        task_adapter = self.task_turn_http_adapter_for()()
+        previous_context = (task_adapter.previous_request_context(
+            request, str(payload.conversation_id), str(payload.client_request_id))
+            if hasattr(task_adapter, 'previous_request_context') else None)
+        request_context = {'kind': 'home', 'profile_reference': payload.selected_profile_reference.model_dump() if payload.selected_profile_reference else None, 'knowledge_reference': payload.selected_knowledge_reference.model_dump() if payload.selected_knowledge_reference else None, 'target_snapshot': {'profile_reference': None, 'knowledge_reference': None, 'material_selection': material_selection}}
+        if previous_context is None:
+            try:
+                workspace_settings_for_turn, implicit_connection = self._snapshot_default_connection(workspace_id)
+            except Exception as exc:
+                if not (hasattr(exc, 'status_code') and hasattr(exc, 'code') and hasattr(exc, 'message')):
+                    raise
+                raise self.http_exception_type_for()(status_code=exc.status_code, detail={
+                    'error': exc.code, 'message': exc.message, 'submission_effect': 'not_submitted',
+                }) from exc
+            request_context['implicit_llm_connection'] = implicit_connection
+        else:
+            workspace_settings_for_turn = self.workspace_settings_for_for()(workspace_id)
+            for key in ('llm_connection', 'implicit_llm_connection'):
+                if key in previous_context:
+                    request_context[key] = previous_context[key]
         caller_user_id, local_diagnostic = self.content_reader_for()(request, workspace_id)
         profile_reference = self.assistant_profile_snapshot_for()(request, payload.selected_profile_reference.kind, payload.selected_profile_reference.profile_id, payload.selected_profile_reference.version) if payload.selected_profile_reference is not None else None
         knowledge_reference = self.assistant_knowledge_snapshot_for()(request, payload.selected_knowledge_reference.knowledge_item_id, payload.selected_knowledge_reference.version, payload.selected_knowledge_reference.locator) if payload.selected_knowledge_reference is not None else None
-        turn_id, created, turn = self.task_turn_http_adapter_for()().begin(request, str(payload.conversation_id), 'home', 'home', payload.message.strip(), payload.client_request_id, payload.expected_draft_version, {'kind': 'home', 'profile_reference': payload.selected_profile_reference.model_dump() if payload.selected_profile_reference else None, 'knowledge_reference': payload.selected_knowledge_reference.model_dump() if payload.selected_knowledge_reference else None, 'target_snapshot': {'profile_reference': profile_reference, 'knowledge_reference': knowledge_reference, 'material_selection': material_selection}}, on_event, expected_reference_version=payload.expected_reference_version)
+        request_context['target_snapshot'] = {'profile_reference': profile_reference, 'knowledge_reference': knowledge_reference, 'material_selection': material_selection}
+        turn_id, created, turn = task_adapter.begin(request, str(payload.conversation_id), 'home', 'home', payload.message.strip(), payload.client_request_id, payload.expected_draft_version, request_context, on_event, expected_reference_version=payload.expected_reference_version)
         if not created:
             if turn['status'] == 'failed':
                 # A committed source task outlives a failed model response.
                 # None limits this reconciliation to actual source adoptions.
                 self.register_adopted_creation_goals_for()(request, turn_id, None)
             settings_for_replay = self.workspace_settings_for_for()(workspace_id)
-            response = self.task_turn_http_adapter_for()().replay(turn_id, self.workspace_assistant_plan_turn_response_type_for(), provider=settings_for_replay.effective_llm_provider, model=settings_for_replay.effective_llm_model, draft_version=payload.expected_draft_version + 1)
+            response = task_adapter.replay(turn_id, self.workspace_assistant_plan_turn_response_type_for(), provider=settings_for_replay.effective_llm_provider, model=settings_for_replay.effective_llm_model, draft_version=payload.expected_draft_version + 1)
             self.register_adopted_creation_goals_for()(request, turn_id, response.creation_request)
             if self.agent_run_finalize_for is not None:
                 self.agent_run_finalize_for()(turn_id)
@@ -63,9 +102,9 @@ class HomePlanTurnHTTPAdapter:
             while True:
                 try:
                     if isinstance(stage, self.home_plan_for().RunPlanning):
-                        answer = self.run_plan_turn_for()(workspace_settings_for_turn, workspace_id=workspace_id, local_member_token=self.local_member_token_for()(request) or None, caller_user_id=caller_user_id if not local_diagnostic else None, conversation_id=str(payload.conversation_id), message=payload.message.strip(), authorization=request.headers.get('authorization'), cookie=request.headers.get('cookie'), on_event=on_event, turn_id=turn_id, selected_references=self._planning_references(request, str(payload.conversation_id), turn_id, turn), input_handler=self.task_turn_http_adapter_for()().input_delivery(request, str(payload.conversation_id), turn_id), profile_reference=profile_reference, knowledge_reference=knowledge_reference, keep_turn_control=True, material_selection=material_selection, home_evidence_continuation=True)
+                        answer = self.run_plan_turn_for()(workspace_settings_for_turn, workspace_id=workspace_id, local_member_token=self.local_member_token_for()(request) or None, caller_user_id=caller_user_id if not local_diagnostic else None, conversation_id=str(payload.conversation_id), message=payload.message.strip(), authorization=request.headers.get('authorization'), cookie=request.headers.get('cookie'), on_event=on_event, turn_id=turn_id, selected_references=self._planning_references(request, str(payload.conversation_id), turn_id, turn), input_handler=task_adapter.input_delivery(request, str(payload.conversation_id), turn_id), profile_reference=profile_reference, knowledge_reference=knowledge_reference, keep_turn_control=True, material_selection=material_selection, home_evidence_continuation=True)
                     elif isinstance(stage, self.home_plan_for().ContinuePlanning):
-                        answer = self.run_plan_turn_for()(workspace_settings_for_turn, workspace_id=workspace_id, local_member_token=self.local_member_token_for()(request) or None, caller_user_id=caller_user_id if not local_diagnostic else None, conversation_id=str(payload.conversation_id), message=payload.message.strip(), authorization=request.headers.get('authorization'), cookie=request.headers.get('cookie'), on_event=on_event, turn_id=turn_id, profile_reference=profile_reference, selected_references=self._planning_references(request, str(payload.conversation_id), turn_id, turn), input_handler=self.task_turn_http_adapter_for()().input_delivery(request, str(payload.conversation_id), turn_id), knowledge_reference=knowledge_reference, creation_request=self.creation_request_response_for()(stage.latest_request).model_dump(mode='json'), keep_turn_control=True, material_selection=material_selection)
+                        answer = self.run_plan_turn_for()(workspace_settings_for_turn, workspace_id=workspace_id, local_member_token=self.local_member_token_for()(request) or None, caller_user_id=caller_user_id if not local_diagnostic else None, conversation_id=str(payload.conversation_id), message=payload.message.strip(), authorization=request.headers.get('authorization'), cookie=request.headers.get('cookie'), on_event=on_event, turn_id=turn_id, profile_reference=profile_reference, selected_references=self._planning_references(request, str(payload.conversation_id), turn_id, turn), input_handler=task_adapter.input_delivery(request, str(payload.conversation_id), turn_id), knowledge_reference=knowledge_reference, creation_request=self.creation_request_response_for()(stage.latest_request).model_dump(mode='json'), keep_turn_control=True, material_selection=material_selection)
                     elif isinstance(stage, self.home_plan_for().ReadOwnedRequest):
                         answer = self.creation_request_or_404_for()(request, stage.request_id)
                     elif isinstance(stage, self.home_plan_for().SafeFailureText):
@@ -81,7 +120,7 @@ class HomePlanTurnHTTPAdapter:
                         material = self.material_assistant_result_response_type_for().model_validate(stage.value)
                         answer = self.home_plan_for().MaterialResult(material.scope, material.asset_ref, material.segment_ref, material)
                     elif isinstance(stage, self.home_plan_for().ReadFrozenSelections):
-                        answer = self.task_turn_http_adapter_for()().frozen_references(request, str(payload.conversation_id), turn_id)
+                        answer = task_adapter.frozen_references(request, str(payload.conversation_id), turn_id)
                     elif isinstance(stage, self.home_plan_for().RecoverSavedRequest):
                         answer = self.assistant_creation_request_for_turn_for()(request, stage.turn)
                     elif isinstance(stage, self.home_plan_for().BuildCompletedResponse):

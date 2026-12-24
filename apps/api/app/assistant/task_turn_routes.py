@@ -196,6 +196,11 @@ class TaskTurnHTTPAdapter:
     def finish(self, task_id, request, payload, turn_id, reply, preview, trusted_stage):
         return self._drive(self.case().finish(task_id, payload, turn_id, reply, preview, trusted_stage), request)
 
+    def previous_request_context(self, request, conversation_id, client_request_id):
+        workspace_id, member_id, _conversation = self._conversation_owner(request, conversation_id)
+        return self._conversations_for().request_context(
+            client_request_id, conversation_id, workspace_id, member_id)
+
     def begin(self, request, conversation_id, scope_kind, scope_id, message, client_request_id,
               expected_draft_version, request_context, on_event, *, expected_reference_version=None,
               authorize_replay=None):

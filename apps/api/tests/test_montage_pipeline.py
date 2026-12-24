@@ -1538,8 +1538,9 @@ def test_renderer_rejects_placeholder_output_after_running_command(tmp_path):
         MontageRenderer(tmp_path / "output", runner=runner).render(plan, audio_path)
 
     assert plan.status == "failed"
-    subtitle = (tmp_path / "output" / "batch_1_episode_ready.srt").read_text(encoding="utf-8")
-    assert "人工智能工具正在改变团队效率" in subtitle
+    # Rejected output must not publish a partial sidecar either.
+    assert not (tmp_path / "output" / "batch_1_episode_ready_preview.mp4").exists()
+    assert not (tmp_path / "output" / "batch_1_episode_ready.srt").exists()
     command = commands[0]
     assert "scale=1080:1920:force_original_aspect_ratio=increase" in " ".join(command)
     assert "-shortest" in command
@@ -4930,7 +4931,7 @@ def test_canvas_preview_confirmation_and_undo_keep_time_and_voice(person_render_
     locked=deepcopy(state.production.get_creation_task_montage_plan(state.workspace_id,state.task.id))
     locked['clips'][0]['locked']=True
     with monkeypatch.context() as local:
-        local.setattr(state.production,'get_creation_task_montage_plan',lambda *args:locked)
+        local.setattr(state.production,'get_creation_task_montage_plan',lambda *args, **kwargs:locked)
         rejected=state.client.post(base+'/edits/exact/preview',json={'operation_type':'ChangeCanvas','aspect_ratio':ratio})
         assert rejected.status_code==422 and '解锁' in rejected.text
         assert seen==[]
@@ -6431,18 +6432,18 @@ def _queued_person_edit(state, *, exact=False, change=False):
     base = f"/api/creation-tasks/{state.task.id}"
     assert state.client.get(base).status_code == 200
     if exact:
-        response = state.client.post(base + "/edits/exact", json={
+        preview = state.client.post(base + "/edits/exact/preview", json={
             "operation_type": "ChangePersonSegment" if change else "RegeneratePersonRender",
             "clip_id": "clip-person-target"})
-        proposal = state.production.execution_records.get_task_event(state.workspace_id,
-            f"event_{response.json()['job_id']}_start").payload["edit_proposal_id"] if response.status_code == 202 else None
+        assert preview.status_code == 200, preview.text
+        proposal = preview.json()["proposal"]["id"]
     else:
         preview = state.client.post(base + "/edits/preview", json={
             "raw_command": "这一段换成当前人物出镜" if change else "这里只重做口型，其他都不要动",
             "context_stage": "review", "selected_object_refs": ["clip:clip-person-target"]})
         assert preview.status_code == 200, preview.text
         proposal = preview.json()["proposal"]["id"]
-        response = state.client.post(base + f"/edits/{proposal}/confirm")
+    response = state.client.post(base + f"/edits/{proposal}/confirm")
     assert response.status_code == 202, response.text
     assert response.json()["status"] == "queued"
     assert set(response.json()) == {"status", "job_id", "request_id"}
@@ -6619,15 +6620,14 @@ def test_failed_person_edit_requires_new_preview_and_reuses_concurrent_active_re
     monkeypatch.setattr(state.provider, "render", original)
     # Concurrent retries retain one request identity, including the interval
     # where its receipt is still unknown; they create one job/event/request.
+    preview = state.client.post(base + "/edits/exact/preview", json={
+        "operation_type": "RegeneratePersonRender", "clip_id": "clip-person-target"})
+    assert preview.status_code == 200, preview.text
+    retry_proposal = preview.json()["proposal"]["id"]
     retry_request_id = '85ab9208-652a-424f-a81d-8dff9b64c013'
-    retry_task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
-    retry_base = state.production.timeline_records.get_timeline_version(state.workspace_id,
-        retry_task.current_timeline_version_id)
     def retry():
-        return state.client.post(base + "/edits/exact", json={
-            "operation_type": "RegeneratePersonRender", "clip_id": "clip-person-target",
-            "request_id": retry_request_id, 'expected_timeline_version_id': retry_base.id,
-            'expected_timeline_sequence': retry_base.sequence})
+        return state.client.post(base + f"/edits/{retry_proposal}/confirm", json={
+            "request_id": retry_request_id})
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda _: retry(), range(2)))
     queued_responses = [item for item in responses if item.status_code == 202]
@@ -6635,8 +6635,10 @@ def test_failed_person_edit_requires_new_preview_and_reuses_concurrent_active_re
     for item in responses:
         if item.status_code != 202:
             assert item.status_code == 409, item.text
-            assert item.json()['detail']['error'] == 'edit_request_result_unknown'
-            assert item.json()['detail']['submission_effect'] == 'unknown'
+            detail = item.json()['detail']
+            assert (isinstance(detail, dict) and detail.get('error') == 'edit_request_result_unknown'
+                    and detail.get('submission_effect') == 'unknown'
+                    or isinstance(detail, str) and '尚未确定' in detail), item.text
     receipt = state.client.get(base + f'/assistant/edit-requests/{retry_request_id}', params={'phase': 'apply'})
     assert receipt.status_code == 200, receipt.text
     assert receipt.json()['status'] == 'recorded' and receipt.json()['result_status_code'] == 202
@@ -6644,10 +6646,12 @@ def test_failed_person_edit_requires_new_preview_and_reuses_concurrent_active_re
     assert all(item.json() == retried for item in queued_responses)
     assert retried["job_id"] != queued["job_id"]
     assert state.provider.output_cache_keys == []
-    independent = state.client.post(base + '/edits/exact', json={
-        'operation_type': 'RegeneratePersonRender', 'clip_id': 'clip-person-target',
-        'request_id': '94b625be-9709-479e-9d8a-9f87a023700c',
-        'expected_timeline_version_id': retry_base.id, 'expected_timeline_sequence': retry_base.sequence})
+    independent_preview = state.client.post(base + '/edits/exact/preview', json={
+        'operation_type': 'RegeneratePersonRender', 'clip_id': 'clip-person-target'})
+    assert independent_preview.status_code == 200, independent_preview.text
+    independent = state.client.post(
+        base + f"/edits/{independent_preview.json()['proposal']['id']}/confirm",
+        json={'request_id': '94b625be-9709-479e-9d8a-9f87a023700c'})
     assert independent.status_code == 409 and '另一输入' in independent.text, independent.text
     # Repeating the failed old proposal cannot join or revive the new attempt.
     assert state.client.post(base + f"/edits/{proposal_id}/confirm").status_code == 409

@@ -235,7 +235,7 @@ describe("首页真实数据容器", () => {
     expect(alert).not.toHaveTextContent("读取失败：503");
     expect(within(alert).queryByText("查看详情")).not.toBeInTheDocument();
     api.getHomeDashboard.mockImplementation(async (days: 7 | 30) => payload(days, `${days} 天任务`));
-    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "重新读取" }));
     await waitFor(() => expect(api.getHomeDashboard).toHaveBeenLastCalledWith(30));
     const board = screen.getByRole("region", { name: "创作任务看板" });
     expect(await within(board).findByRole("button", { name: /30 天任务/ })).toBeInTheDocument();

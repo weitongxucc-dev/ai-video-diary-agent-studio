@@ -1930,9 +1930,15 @@ class ConversationRepository:
                 "AND user_message!='' ORDER BY sequence DESC LIMIT 1", (row["conversation_id"],)).fetchone()
             if latest is None or latest["id"] != source_turn_id:
                 return []
+            inherited_model_context = {}
+            for key in ('llm_connection', 'implicit_llm_connection'):
+                if key in context:
+                    inherited_model_context[key] = context[key]
+                    break
             registered = []
             for task_context in task_contexts:
                 task_id = task_context["task_id"]
+                task_context = {**task_context, **inherited_model_context}
                 if source_task:
                     if not self._source_task_adoption_current(conn, adoption, workspace_id, member_id, task_id):
                         raise ValueError('原片任务采用回执与持久来源不一致')

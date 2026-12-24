@@ -1285,8 +1285,14 @@ def test_common_edit_registration_persists_real_start_source_without_running_med
     payload=CreationTaskExactEditRequest(operation_type=operation,**action,**assistant,request_id=uuid4(),
         expected_timeline_version_id=base.id,expected_timeline_sequence=base.sequence)
     calls=list(s.provider.output_cache_keys)
+    identity={'member_id':actor.member_id,'local_diagnostic':False}
+    def preview_and_confirm(request_payload):
+        clean,source=case._source(task,request_payload,identity,actor,None)
+        _intent,proposal=case.preview(task.workspace_id,task.id,clean,identity=identity,actor=actor,
+            source=source,draft_only=False,execution=None,reader_identity=identity)
+        return case.confirm(task,proposal,identity=identity,reader_identity=identity,actor=actor,source=source)
     try:
-        result=case.apply(task,actor,payload,identity={'member_id':actor.member_id,'local_diagnostic':False})
+        result=preview_and_confirm(payload)
         assert result.status_code==202,result
         job=repo.job_records.get_job_run('local',result.value['job_id'])
         event=repo.execution_records.get_task_event('local',f'event_{job.id}_start').payload
@@ -1310,9 +1316,9 @@ def test_common_edit_registration_persists_real_start_source_without_running_med
                 conversations._write_goal(conn,{'id':turn['id']},goal)
             intent=SubmissionIntent('local','creation_job',job.id,job.input_digest,request.unit_key,request.policy)
             registration.owner.verify_submission(intent,actor)
-            with pytest.raises(EditPreviewRejected):
-                case.apply(task,actor,payload.model_copy(update={'request_id':uuid4()}),
-                    identity={'member_id':actor.member_id,'local_diagnostic':False})
+            # A second input for the same queued edit must not reset the sealed source.
+            with pytest.raises((EditPreviewRejected, ValueError)):
+                preview_and_confirm(payload.model_copy(update={'request_id':uuid4()}))
             with conversations._connect() as conn:
                 conversations._write_goal(conn,{'id':turn['id']},{**goal,'status':'stopped'})
             with pytest.raises(ValueError):

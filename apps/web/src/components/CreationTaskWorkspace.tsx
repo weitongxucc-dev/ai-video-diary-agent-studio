@@ -208,6 +208,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         || !isMetadataSaveInput(pending.input))) throw new Error("原保存请求无法读取，请保留此页面并核对原结果。");
       pendingMetadataSaveRef.current = pending;
       setPendingMetadataSave(pending);
+      if (pending?.submissionError && !pending.awaitingRefresh) setError({ ...pending.submissionError, metadataSave: { input: pending.input } });
     } catch (cause) { editRequestRecoveryError.current = errorDetails(cause); setError(editRequestRecoveryError.current); }
     try {
       const stored = sessionStorage.getItem(`timeline-restore:${workspace.task.workspace_id}:${workspace.task.id}:${memberId}`);
@@ -3181,7 +3182,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           canvasPending={pendingMetadataSave?.input.operation_type === "ChangeCanvas"} onReadCanvas={() => void queryMetadataSave()}
           appliedCanvas={verifiedCanvas?.taskId === task.id ? verifiedCanvas : null}
           onApplyCanvas={isEditor ? saveMetadataEdit : undefined} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? (solo,setSolo) => <AudioTimelineTracks soloIds={solo} onSolo={setSolo} sharedTimeScale onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key}
-          montage={workspace.montage.output_url && !hasReviewOutput ? { ...workspace.montage, output_url: null } : workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={comparing ? null : replayProductionAction} /></MediaVisibility></div> : null}
+          montage={isEditor && task.current_timeline_version_id && workspace.montage.picture_spans?.length && !hasReviewOutput ? { ...workspace.montage, output_url: null } : workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={comparing ? null : replayProductionAction} /></MediaVisibility></div> : null}
         {sourceCutTarget && currentSourceCut ? <SourceClipCutPanel draftKey={currentSourceCut.key} id={sourceCutPanelId}
           open={sourceCutOpen} active={isEditor && !comparing && workbenchPage?.active !== false}
           onClose={closeSourceCut} onKeyDown={escapeSourceCut} target={sourceCutTarget} currentVersionId={task.current_timeline_version_id}

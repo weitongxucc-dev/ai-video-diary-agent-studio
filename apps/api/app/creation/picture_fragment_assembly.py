@@ -599,9 +599,11 @@ class PictureFragmentAssembly:
         subtitle_publication_started = False
         try:
             # A repeated file costs one decoder per layer, but lineage uses unique references.
-            refs = list(dict.fromkeys(clip.source_path for clip in window.clips if clip is not None))
-            sources = ({ref: manifest['sources'][ref] for ref in refs} if window.layered
-                       else {refs[0]: unit['source']} if refs else {})
+            layered = window is not None and window.layered
+            clips = window.clips if window is not None else []
+            refs = list(dict.fromkeys(clip.source_path for clip in clips if clip is not None))
+            sources = ({ref: manifest['sources'][ref] for ref in refs} if layered
+                       else {refs[0]: unit['source']} if refs and unit.get('source') is not None else {})
             paths = {ref: Path(item['path']) for ref, item in sources.items()}
             digests = {}
             context.check()
@@ -644,7 +646,7 @@ class PictureFragmentAssembly:
                 self.renderer.graphic_source_paths(job.workspace_id, job.task_id, montage.graphic_overlays, context)
             video_context = replace(context, max_output_bytes=request.resources.get('picture_video_output_bytes', context.max_output_bytes))
             # The renderer checks the grant before preparing input and after probing the output.
-            inputs = paths if window.layered else next(iter(paths.values()), None)
+            inputs = paths if layered else next(iter(paths.values()), None)
             probed, stream = render_granted_picture_fragment(window, inputs, output, video_context, frame_layers=layers)
             if unit.get('subtitle_bytes', 0) > 0:
                 from app.creation.subtitle_delivery_sidecar import atomic_write_subtitles
@@ -682,7 +684,7 @@ class PictureFragmentAssembly:
             facts = {**request.resources['picture_fragment'], 'recipe_digest': manifest['picture_recipe'],
                 'producer_request_id': context.grant.request_id, 'producer_generation': context.grant.generation,
                 'file_identity': _identity(self.store.resolve_file(logical))}
-            if window.layered:
+            if layered:
                 facts['source_sha256_by_ref'] = digests
             else:
                 facts['source_sha256'] = next(iter(digests.values()), None)

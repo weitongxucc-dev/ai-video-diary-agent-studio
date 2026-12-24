@@ -20,14 +20,18 @@ from app.schemas import WorkspaceAssistantPlanTurnRequest
 from test_creation_request_api import client_state as client_state, create
 
 
-def adopted(c, *, count=1, kind="goal_delegation", confirm=True, finish=True, workspace_id="request-test"):
+def adopted(c, *, count=1, kind="goal_delegation", confirm=True, finish=True, workspace_id="request-test",
+            model_connection=None):
     message = "请制作玉米脱粒介绍，文案和剪辑由你完成。"
     if count == 2:
         message = "请制作玉米脱粒介绍，中文和英文各一条，文案和剪辑由你完成。"
     chat = c.conversations.create(workspace_id, c.member.member_id, "home", "home", "目标")
     draft = c.conversations.save_draft(chat["id"], workspace_id, c.member.member_id, message, 0)
+    request_context = {"kind": "home"}
+    if model_connection is not None:
+        request_context["implicit_llm_connection"] = model_connection
     turn, _ = c.conversations.create_turn_idempotent(chat["id"], workspace_id, c.member.member_id,
-        message, str(uuid4()), draft["draft_version"], request_context={"kind": "home"})
+        message, str(uuid4()), draft["draft_version"], request_context=request_context)
     saved = create(c, goal=message, target_count=count, output_relation="variants" if count == 2 else "single",
         assistant_turn_id=turn["id"], request_key=turn["id"], intent={"kind": kind, "topic_title": "玉米脱粒"}).json()
     base = "/api/creation-requests/" + saved["id"]
@@ -267,16 +271,24 @@ def test_home_stop_persists_stopped_response_without_creation_success():
     assert finished[0][1]["result"]["kind"] == "conversation"
     assert finished[0][1]["result"]["creation_request_id"] is None
 
-def test_first_task_round_uses_existing_runner_and_trusted_task_source(client_state, monkeypatch):
+def test_first_task_round_uses_existing_runner_and_trusted_task_source(client_state, monkeypatch, tmp_path):
+    from app.workspace_settings import save_workspace_config, workspace_connection_revision
     c = client_state
     # The real native actor boundary permits local tokens only in the local workspace.
     # Keep the request fixture isolated while binding the same real local member.
     monkeypatch.setattr(main, "current_workspace_id", lambda _request: "local")
+    monkeypatch.setenv("AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT", str(tmp_path / "workspaces"))
     original_preflight = main.CreationPlanPreflightUseCase.prepare
     monkeypatch.setattr(main.CreationPlanPreflightUseCase, "prepare", lambda case, workspace_id, *args, **kwargs:
         replace(original_preflight(case, workspace_id, *args, **kwargs), workspace_id=workspace_id))
     monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(c.repository.database_path)))
-    _, source, saved, message = adopted(c, workspace_id="local")
+    save_workspace_config("local", {
+        "llm_provider": "lmstudio", "llm_model": "fixture", "llm_base_url": "http://127.0.0.1:1/v1",
+    })
+    _, source, saved, message = adopted(c, workspace_id="local", model_connection={
+        "connection_id": "default", "provider": "lmstudio", "model": "fixture",
+        "revision": workspace_connection_revision("local"),
+    })
     model_calls = []
     def model(settings, **kwargs):
         origin = c.conversations.task_turn_source(kwargs["turn_id"], "local", c.member.member_id, kwargs["task_id"])
@@ -304,6 +316,39 @@ def test_first_task_round_uses_existing_runner_and_trusted_task_source(client_st
     assert continuation.reconcile() == 1
     assert len(model_calls) == 1 and model_calls[0]["stage"] == "script"
     assert model_calls[0]["task_id"] == saved["current_window"]["entries"][0]["task_id"]
+
+
+def test_home_creation_multilingual_tasks_inherit_the_home_model_connection(client_state, monkeypatch, tmp_path):
+    from app.workspace_settings import save_workspace_config, workspace_connection_revision
+    c = client_state
+    monkeypatch.setattr(main, "current_workspace_id", lambda _request: "local")
+    original_preflight = main.CreationPlanPreflightUseCase.prepare
+    monkeypatch.setattr(main.CreationPlanPreflightUseCase, "prepare", lambda case, workspace_id, *args, **kwargs:
+        replace(original_preflight(case, workspace_id, *args, **kwargs), workspace_id=workspace_id))
+    monkeypatch.setenv("AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT", str(tmp_path / "workspaces"))
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(c.repository.database_path)))
+    save_workspace_config("local", {
+        "llm_provider": "lmstudio", "llm_model": "fixture", "llm_base_url": "http://127.0.0.1:1/v1",
+    })
+    implicit = {"connection_id": "default", "provider": "lmstudio", "model": "fixture",
+        "revision": workspace_connection_revision("local")}
+    chat, source, saved, message = adopted(c, count=2, workspace_id="local", model_connection=implicit)
+    continuation = service(c, [])
+    roots = continuation.register_creation_request(source["id"], "local", c.member.member_id, saved)
+    assert len(roots) == 2
+    adapter = main._task_turn_http_adapter()
+    languages = set()
+    for index, root_id in enumerate(roots):
+        goal = c.conversations.get_task_goal(root_id)
+        receipt = c.conversations.consumed_turn_request_context(
+            root_id, chat["id"], "local", c.member.member_id, original=True)
+        assert receipt["kind"] == "task" and receipt["task_id"] == goal["task_id"]
+        assert receipt["implicit_llm_connection"] == implicit
+        settings = adapter._goal_settings(goal)
+        assert (settings.effective_llm_provider, settings.effective_llm_model) == ("lmstudio", "fixture")
+        entry = saved["current_window"]["entries"][index]
+        languages.add(entry["plan"]["language"])
+    assert languages == {"zh-CN", "en-US"}
 
 
 def test_new_user_message_invalidates_adopted_task_continuation(client_state):

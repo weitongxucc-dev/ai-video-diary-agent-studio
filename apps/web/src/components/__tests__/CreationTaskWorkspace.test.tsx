@@ -816,6 +816,13 @@ function openStoryboardClip(index: number) {
   return within(screen.getByLabelText("镜头故事板")).getByRole("button", { name: `选择镜头 ${index}` });
 }
 
+function assistantContextResponse(url: string): Promise<Response> | null {
+  if (!url.startsWith("/api/assistant/")) return null;
+  return Promise.resolve(new Response(url.endsWith("/compactions") ? "null" : JSON.stringify({
+    usage: null, busy: false, can_compact: false, compaction: null,
+  })));
+}
+
 function renderTaskSubject(element: ReactElement<Parameters<typeof ActualCreationTaskWorkspace>[0]>) {
   const view = render(element);
   const workspace = element.props.initialWorkspace;
@@ -1254,8 +1261,9 @@ describe("CreationTaskWorkspace", () => {
       if (saved) page.items[0].section.content = "已保存的第 21 段正文";
       return new Response(JSON.stringify(page));
     });
-    vi.stubGlobal("fetch", (url: string) => url.endsWith("/sources")
-      ? Promise.resolve(new Response(JSON.stringify({ sources: [] }))) : read(url));
+    vi.stubGlobal("fetch", (url: string) => assistantContextResponse(url)
+      ?? (url.endsWith("/sources")
+        ? Promise.resolve(new Response(JSON.stringify({ sources: [] }))) : read(url)));
     const turn = await startWorkspaceSaveTurn(initial);
     const nextPage = await screen.findByRole("button", { name: "下一页文案" });
     await waitFor(() => expect(nextPage).toBeEnabled());
@@ -6488,7 +6496,7 @@ describe("CreationTaskWorkspace", () => {
       raw_command: "这一段换成当前人物出镜",
       context_stage: "montage",
       selected_object_refs: ["clip:clip-1"],
-      playhead_ms: null,
+      playhead_ms: 0,
     });
     expect(screen.getByLabelText("变更预览")).toHaveTextContent("把镜头 1 换成当前人物出镜");
     fireEvent.click(within(screen.getByRole("dialog", {name:"修改提案"})).getByRole("button", {name:"取消"}));
@@ -6508,7 +6516,7 @@ describe("CreationTaskWorkspace", () => {
       raw_command: "这里只重做口型，其他都不要动",
       context_stage: "montage",
       selected_object_refs: ["clip:clip-2"],
-      playhead_ms: null,
+      playhead_ms: 3000,
     });
     expect(screen.getByLabelText("变更预览")).toHaveTextContent("只重做镜头 2 的口型");
     expect(mocks.confirmEdit).not.toHaveBeenCalled();
@@ -6827,7 +6835,7 @@ describe("CreationTaskWorkspace", () => {
     const selection={scope:"segment" as const,asset_id:"new-material",segment_id:"new-segment",expected_updated_at:"asset-v2",expected_segment_updated_at:"segment-v2"};
     await act(async()=>referenceAssistantMaterial({label:"主动选择的素材",selection}));
     const refs = screen.getByLabelText("本轮选中引用");
-    expect(within(refs).getByRole("button",{name:"查看素材：主动选择的素材"})).toBeVisible();
+    expect(within(refs).getByRole("button",{name:"查看素材：主动选择的素材（本轮引用）"})).toBeVisible();
     expect(within(refs).queryByRole("button",{name:/^查看镜头：镜头 1/})).not.toBeInTheDocument();
     fireEvent.change(input,{target:{value:"给参考片段添加空镜头标签"}});
     const secondSend = screen.getByRole("button",{name:"发送"});
@@ -7864,8 +7872,8 @@ it.each(["control", "assistant"])("keeps a %s 202 preview pending and exposes ap
   const job = { operation: "command_edit_preview", target_refs: ["clip:clip-1"], input_digest: "opaque", created_at: "2026-10-11T10:00:00Z", job_id: "preview-job", status: "queued", result_kind: "edit_preview", result_url: "/api/creation-tasks/task-1/media-jobs/preview-job", device_request_id: null, waiting_reason: "等待设备空闲", base_version_id: initial.task.current_timeline_version_id, result: null, failure_reason: null, repair_action: null };
   mocks.previewEdit.mockResolvedValue(job);
   mocks.askAssistant.mockResolvedValue({ reply: "已安排，预览未完成", provider: "test", model: "test", edit_preview: null, media_job: job, script_draft: null });
-  const readJob = vi.fn(async () => new Response(JSON.stringify({ ...job, status: "succeeded", result: exactPreview(initial.task, "ReplaceClip") })));
-  vi.stubGlobal("fetch", readJob);
+  const readJob = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ...job, status: "succeeded", result: exactPreview(initial.task, "ReplaceClip") })));
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => assistantContextResponse(url) ?? readJob(url, init)));
   renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
   fireEvent.click(getWorkspaceViewControl(/^视频剪辑：/));
   fireEvent.click(openStoryboardClip(1));
@@ -8235,6 +8243,8 @@ it("shows the completed original preview when reopening details after stopping i
   const listUrl = `/api/creation-tasks/${initial.task.id}/media-jobs?limit=20`;
   let current: typeof running | typeof completed = running;
   const fetch = vi.fn((url: string) => {
+    const context = assistantContextResponse(url);
+    if (context) return context;
     if (url === listUrl) return Promise.resolve(new Response(JSON.stringify({ items: [current], next_cursor: null })));
     if (url === completed.result_url) return Promise.resolve(new Response(JSON.stringify(current)));
     throw new Error(`Unexpected media read: ${url}`);
@@ -8253,12 +8263,12 @@ it("shows the completed original preview when reopening details after stopping i
   const reopened = await openMediaRecoveryDetails();
   expect(await reopened.findByText("修改预览 · 预览已生成")).toBeVisible();
   expect(screen.queryByRole("button", { name: "取消预览" })).not.toBeInTheDocument();
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([listUrl, completed.result_url, listUrl]);
+  expect(fetch.mock.calls.map(([url]) => url).filter(url => url.startsWith("/api/creation-tasks/"))).toEqual([listUrl, completed.result_url, listUrl]);
   expect(screen.queryByRole("dialog", { name: "修改提案" })).not.toBeInTheDocument();
 
   await clickAndSettle(reopened.getByRole("button", { name: "恢复这次预览" }));
   expect(within(screen.getByRole("dialog", { name: "修改提案" })).getByLabelText("变更预览")).toBeVisible();
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([listUrl, completed.result_url, listUrl, completed.result_url]);
+  expect(fetch.mock.calls.map(([url]) => url).filter(url => url.startsWith("/api/creation-tasks/"))).toEqual([listUrl, completed.result_url, listUrl, completed.result_url]);
   expect(mocks.confirmEdit).not.toHaveBeenCalled();
 });
 
@@ -9054,6 +9064,7 @@ it('retains the original generation UUID after unknown and 404 while preserving 
   vi.mocked(getCreationTaskScriptGenerationRequest).mockReset().mockRejectedValueOnce(new CreationPlanApiError(404,null,'原请求尚未可见'));
   const versions:string[]=[];
   vi.stubGlobal('fetch',vi.fn(async(url:string)=>{
+    const context=assistantContextResponse(url);if(context)return context;
     const query=new URL(url,'http://local').searchParams;
     const after=Number(query.get('after_ordinal')??0);versions.push(query.get('expected_updated_at')!);
     return new Response(JSON.stringify({task_id:initial.task.id,script_id:script.id,updated_at:script.updated_at.replace(/Z$/, '+00:00'),title:'原请求稿件',language:'zh-CN',selection_status:'draft',
