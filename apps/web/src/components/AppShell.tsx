@@ -559,7 +559,7 @@ export function AppShellFrame({
             </Suspense>}
       </>} actions={<>
             {workspaceReady ? <Suspense fallback={null}><PreflightDraftReturn /></Suspense> : null}
-            {!standalone ? <IconButton label={chatVisible ? "收起助手" : "打开曜核哈力斯"} aria-pressed={chatVisible} aria-controls={conversationId} ref={conversationTrigger} onClick={toggleConversation}><MessageSquare size={16}/></IconButton> : null}
+            {!standalone ? <IconButton label={chatVisible ? "收起对话" : "打开对话"} aria-pressed={chatVisible} aria-controls={conversationId} ref={conversationTrigger} onClick={toggleConversation}><MessageSquare size={16}/></IconButton> : null}
             {editorLayout ? <WorkspaceLayoutMenu conversationHidden={!chatVisible} workspaceHidden={workspaceHidden} onConversation={toggleConversation} onWorkspace={panels.toggleWorkspace}/> : null}
             {toolbarActions}
             <IconButton label="搜索" shortcut="⌘ K" aria-expanded={searchOpen} onClick={() => { setSearchParentId(undefined); setSearchOpen(true); }}><Search size={16} /></IconButton>
@@ -641,7 +641,7 @@ export function AppShellFrame({
           }}>{resourcePanel.inspector}</WorkspaceInspector>
         </aside> : null}
         <div ref={contentGrid} data-inspector-open={inlineInspector || undefined} className={`${editorShell.contentGrid}${inlineInspector ? ` ${editorShell.withInspector}` : ""}${!chatVisible ? ` ${editorShell.chatCollapsed}` : ""}${workspaceHidden ? ` ${editorShell.workspaceCollapsed}` : ""}${inspectorLayout === "reading" ? ` ${editorShell.readingInspector}` : ""}`} data-editor-toolbar-parent={editorLayout ? "" : undefined}>
-          <section id={conversationId} ref={conversationNode} data-conversation-pane data-assistant-material-scope={assistantTarget?.materialContext ? "true" : undefined} onPlayCapture={event => { if (!chatVisible && event.target instanceof HTMLMediaElement) event.target.pause(); }} aria-label="曜核哈力斯" hidden={!chatVisible} className={editorShell.conversation}>
+          <section id={conversationId} ref={conversationNode} data-conversation-pane data-assistant-material-scope={assistantTarget?.materialContext ? "true" : undefined} onPlayCapture={event => { if (!chatVisible && event.target instanceof HTMLMediaElement) event.target.pause(); }} aria-label="对话" hidden={!chatVisible} className={editorShell.conversation}>
             <header className={editorShell.conversationHeader}>
               <div data-assistant-header-actions className="assistant-header-actions"/>
               <IconButton label="收起对话栏" onClick={() => { chat.toggle(); requestAnimationFrame(() => (conversationRestore.current ?? conversationTrigger.current)?.focus()); }}><PanelRight size={16}/></IconButton>

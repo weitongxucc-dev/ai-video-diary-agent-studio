@@ -63,19 +63,16 @@ describe("WCE-3 会话头部", () => {
     localStorage.clear();
   });
 
-  it("renders the persisted title and scope, then updates both when the session changes", async () => {
+  it("renders the persisted title, then updates it when the session changes", async () => {
     render(<HeaderFixture />);
-    fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
-    expect(await screen.findByLabelText("当前会话标题：片头修订")).toBeVisible();
-    expect(screen.getByLabelText("当前会话范围：当前作品会话")).toHaveTextContent("当前作品会话");
+    fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
+    expect(await screen.findByRole("button", { name: "历史对话：片头修订" })).toHaveTextContent("片头修订");
 
     fireEvent.click(screen.getByRole("button", { name: "切换会话测试" }));
-    await waitFor(() => expect(screen.getByLabelText("当前会话标题：新片头")).toBeVisible());
-    expect(screen.getByLabelText("当前会话范围：工作区会话")).toHaveTextContent("工作区会话");
+    await waitFor(() => expect(screen.getByRole("button", { name: "历史对话：新片头" })).toHaveTextContent("新片头"));
 
     fireEvent.click(screen.getByRole("button", { name: "切换素材会话测试" }));
-    await waitFor(() => expect(screen.getByLabelText("当前会话标题：素材核对")).toBeVisible());
-    expect(screen.getByLabelText("当前会话范围：素材会话")).toHaveTextContent("素材会话");
+    await waitFor(() => expect(screen.getByRole("button", { name: "历史对话：素材核对" })).toHaveTextContent("素材核对"));
   });
 
   it("falls back to 新对话 when the persisted title is empty", async () => {
@@ -84,7 +81,7 @@ describe("WCE-3 会话头部", () => {
       return <AppShell conversation={<AssistantConversationPanel state={state} input="" onInput={vi.fn()} onSend={vi.fn()} busy={false} configured scopeLabel="工作区对话" />}><p>当前工作区</p></AppShell>;
     }
     render(<EmptyTitleFixture />);
-    fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
-    await waitFor(() => expect(screen.getByLabelText("当前会话标题：新对话")).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "历史对话：新对话" })).toBeVisible());
   });
 });

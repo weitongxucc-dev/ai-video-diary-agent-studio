@@ -2386,7 +2386,7 @@ describe("AssistantConversationPanel", () => {
     const onInput = vi.fn(), changed = vi.fn(), send = vi.fn();
     const controller = state({ createNew, resume, loadList: vi.fn().mockResolvedValue([saved, historic]),
       conversations: [saved, historic], setError: vi.fn() });
-    const view = render(<section data-conversation-pane aria-label="曜核哈力斯"><header><div data-assistant-header-actions/></header>
+    const view = render(<section data-conversation-pane aria-label="对话"><header><div data-assistant-header-actions/></header>
       <AssistantConversationPanel state={controller} input="当前草稿" onInput={onInput} onSend={send}
         onConversationChange={changed} busy={false} configured scopeLabel="首页" legacyHistory={<details><summary>旧版只读历史</summary><p>任务原始旧回复</p></details>}/></section>);
     const slot = view.container.querySelector<HTMLElement>("[data-assistant-header-actions]")!;

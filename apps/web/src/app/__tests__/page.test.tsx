@@ -142,12 +142,12 @@ describe("HomePage workspace overview", () => {
   it("opens the assistant on demand and shows the seven real overview metrics", async () => {
     render(await HomePage({}));
 
-    expect(screen.queryByRole("region", { name: "曜核哈力斯" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
-    const assistant = await screen.findByRole("region", { name: "曜核哈力斯" });
+    expect(screen.queryByRole("region", { name: "对话" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
+    const assistant = await screen.findByRole("region", { name: "对话" });
     const input = within(assistant).getByRole("textbox", { name: "制作要求" });
     await waitFor(() => expect(input).toBeEnabled());
-    expect(input).toHaveAttribute("placeholder", "描述你想做的视频，或输入 @ 引用素材…");
+    expect(input).toHaveAttribute("placeholder", "告诉曜核怎么剪，/ 选技能，@ 引用素材");
 
     // 概览读服务端聚合：七项都是真实数值，不是占位横线。
     fireEvent.click(await screen.findByRole("button", { name: "查看内容统计范围" }));
@@ -166,7 +166,7 @@ describe("HomePage workspace overview", () => {
 
     const main = screen.getByRole("main");
     expect(await within(main).findByRole("link", { name: "新建视频" })).toHaveAttribute("href", "/production?new=1");
-    expect(screen.queryByRole("region", { name: "曜核哈力斯" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "对话" })).not.toBeInTheDocument();
 
     // 首页队列按真实 task_id 进入既有任务路由，不用依赖另一份任务列表。
     const queue = await screen.findByRole("region", { name: "创作任务看板" });

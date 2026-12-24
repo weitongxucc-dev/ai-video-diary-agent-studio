@@ -6,14 +6,14 @@
 
 | 主题 | 唯一权威或入口 |
 | --- | --- |
-| 战略定位、模式 A/B、用户结果、硬件交付与成片指标 | [产品需求](product-requirements.md) |
+| 战略定位、模式 A/B、用户结果、交付要求与成片指标 | [产品需求（PRD）](product-requirements.md) |
 | 业务对象、Video IR、版本、TaskRun、JobRun、Artifact、偏好 | [领域模型](domain-model.md) |
-| 运行责任、跨平台实现、编排、媒体、观测、模型预算 | [系统架构](system-architecture.md) |
+| 运行责任、Pi 接入与交付、跨平台实现、编排、媒体、观测、模型预算 | [系统架构](system-architecture.md) |
 | 双视图、可见状态组、视觉、交互和用户文案 | [设计规范](../DESIGN.md) |
 | 身份、授权、隔离、安全与外发 | [认证边界](auth-workspace-boundary.md) |
 | 素材、强过滤标签、知识溯源和索引生命周期 | [数据治理](data-governance.md) |
-| 协作、迁移、退役、黑盒黄金用例及证据 | [开发流程](development-workflow.md) |
-| 仓库执行纪律 | [AGENTS.md](../AGENTS.md) |
+| 迁移、退役、黑盒黄金用例及证据 | [开发流程](development-workflow.md) |
+| 开发与审查纪律、协作与交付、模型与确定性程序的职责分工 | [AGENTS.md](../AGENTS.md)、[架构红线](../AGENTS.md#架构红线) |
 | 当前波次、独占范围、冻结和三方协作 | [活动合同](../.project-control/active-contract.md) |
 | 应用与工具使用 | [桌面](../apps/desktop/README.md)、[桌面发布](../apps/desktop/RELEASE.md)、[手机](../apps/mobile/README.md)、[CLI](cli.md) |
 
@@ -21,10 +21,10 @@
 
 ## 渐进式读取
 
-- 局部修复只看业务入口、相邻代码、相应风险和验证。恢复或迁移复杂任务，先核对活动合同与当前分支。
+- 局部修复按影响核对业务入口、相邻代码和对应测试。涉及独占文件、冻结范围、在途工作包、迁移或复杂任务恢复时，先核对[活动合同](../.project-control/active-contract.md)与当前分支。换工具或中断接手时见[接手入口](../.project-control/takeover/README.md)。
 - 新产品或核心改版遵循[设计研究](../DESIGN.md#13-原组件与开源研究)；旧入口、对应原件及许可见[桌面参考](design/desktop-reference/README.md)。消息与助手先读[对话专项](../DESIGN.md#44-对话与执行反馈)，手机另看[双端协作](../DESIGN.md#57-手机与电脑协作)。
 - 素材、知识、声线和偏好先查相关实体与[数据治理](data-governance.md)。身份和授权切换按认证边界与[导航规则](../DESIGN.md#21-导航与上下文保持)。
-- 执行和 Agent 变更入口见[架构编排](system-architecture.md#313-四层执行编排)和[Pi 复用](system-architecture.md#315-pi-复用与视频创作-agent)。修改运行状态或对用户表达时同时核对[领域语义](domain-model.md#7-taskrun)和[界面映射](../DESIGN.md#43-动作与状态表达)。
+- 执行和 Agent 变更入口见[Agent 主循环](system-architecture.md#313-agent-主循环与确定性工具)和[Pi 复用](system-architecture.md#315-pi-复用与视频创作-agent)。修改运行状态或对用户表达时同时核对[领域语义](domain-model.md#7-taskrun)和[界面映射](../DESIGN.md#43-动作与状态表达)。
 - 迁移、共享规则变更与多工作树交接沿[开发流程](development-workflow.md)。历史样本和调研只为当前问题按需读取，其结论由权威和当前证据共同校正。
 
 ## 文档生命周期

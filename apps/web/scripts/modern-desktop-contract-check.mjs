@@ -65,7 +65,7 @@ for (const required of [
   "desktop-sidebar",
   "DesktopHeader",
   "HomeCardDialog",
-  'aria-label="曜核哈力斯"',
+  'aria-label="对话"',
   'href: "/"',
   'href: "/production"',
   'href: "/library?mode=manage"',
@@ -191,7 +191,7 @@ if (!signin.includes('pattern="[A-Za-z0-9._-]{3,32}"')) {
 }
 
 const desktopDesignScope = /^applies_to:.*\bapps\/web\b.*\bapps\/desktop\b/m;
-if (!design.includes("# 曜核 AI 剪辑桌面设计规范") || !desktopDesignScope.test(design) || !design.includes("authority_rule:") || design.includes('visual_direction: "A precise local AI content production workstation: Windows')) {
+if (!design.includes("# 曜核设计规范") || !desktopDesignScope.test(design) || !design.includes("authority_rule:") || design.includes('visual_direction: "A precise local AI content production workstation: Windows')) {
   failures.push("DESIGN.md is not the modern desktop source of truth");
 }
 

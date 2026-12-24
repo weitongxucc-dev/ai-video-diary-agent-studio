@@ -110,7 +110,7 @@ it.each(["/production", "/history"])("keeps the visible target and task send sco
   const task = creationTask({ name: "仍在编辑的作品" });
   render(<WorkbenchAssistantTargetContext.Provider value={{ task }}><AppShell><p>独立管理页面</p></AppShell></WorkbenchAssistantTargetContext.Provider>);
   expect(screen.queryByRole("button", { name: "当前作品：仍在编辑的作品" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
   expect(screen.getByRole("button", { name: "当前作品：仍在编辑的作品" })).toBeVisible();
   await screen.findByRole("textbox", { name: "任务对话要求" });
   await waitFor(() => expect(getCurrentAssistantConversation).toHaveBeenCalledWith({ scope_kind: "task", scope_id: task.id }));
@@ -146,23 +146,23 @@ describe("AppShell", () => {
   it("keeps management full width until explicitly opened or referenced, preserving the chat draft", () => {
     localStorage.clear();
     const view = render(<AppShell conversation={<input aria-label="保留草稿" defaultValue="未发送"/>} inspector={<p>资料正文</p>}><button data-open-details>查看资料</button></AppShell>);
-    expect(screen.queryByRole("region", { name:"曜核哈力斯" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name:"对话" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name:"查看资料" }));
     expect(screen.getByText("资料正文")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name:"打开曜核哈力斯" }));
-    expect(screen.getByRole("region", { name:"曜核哈力斯" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name:"打开对话" }));
+    expect(screen.getByRole("region", { name:"对话" })).toBeVisible();
     expect(screen.getByText("资料正文")).not.toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name:"收起曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name:"收起对话" }));
     fireEvent.click(screen.getByRole("button", { name:"查看资料" }));
     act(() => referenceAssistantMaterial({selection:{scope:"asset",asset_id:"original",expected_updated_at:"v1"},label:"原素材"}));
-    expect(screen.getByRole("region", { name:"曜核哈力斯" })).toBeVisible();
+    expect(screen.getByRole("region", { name:"对话" })).toBeVisible();
     expect(screen.getByText("资料正文")).not.toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name:"收起曜核哈力斯" }));
-    fireEvent.click(screen.getByRole("button", { name:"打开曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name:"收起对话" }));
+    fireEvent.click(screen.getByRole("button", { name:"打开对话" }));
     expect(screen.getByLabelText("保留草稿")).toHaveValue("未发送");
     pathname = "/knowledge";
     view.rerender(<AppShell conversation={<input aria-label="保留草稿" defaultValue="未发送"/>}><p>知识库</p></AppShell>);
-    expect(screen.queryByRole("region", { name:"曜核哈力斯" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name:"对话" })).not.toBeInTheDocument();
     localStorage.clear();
   });
 
@@ -183,14 +183,14 @@ describe("AppShell", () => {
     expect(home).toHaveAttribute("href", "/");
     expect(within(home).getByText("曜核AI剪辑")).toBeInTheDocument();
     expect(home.querySelector("img")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
-    expect(screen.getByRole("region", { name: "曜核哈力斯" }).querySelector("img")).toHaveAttribute("src", "/yaohe-icon.png");
+    fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
+    expect(screen.getByRole("region", { name: "对话" })).toBeVisible();
     expect(screen.queryByText("智能视频日记")).not.toBeInTheDocument();
   });
 
   it("keeps conversation visible and opens object properties in a dismissible dock", () => {
     const view = render(<AppShell autoFocus conversation={<p>任务对话</p>} inspector={<p>镜头属性</p>} inspectorTitle="镜头详情" inspectorDismissKey="one"><button data-open-details>镜头一</button></AppShell>);
-    expect(screen.getByRole("region", { name: "曜核哈力斯" })).toHaveTextContent("任务对话");
+    expect(screen.getByRole("region", { name: "对话" })).toHaveTextContent("任务对话");
     expect(screen.getByText("镜头属性")).not.toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "镜头一" }));
     expect(screen.getByRole("complementary", { name: "镜头详情" })).toHaveTextContent("镜头属性");
@@ -297,7 +297,7 @@ describe("AppShell", () => {
     expect(shell).toHaveStyle({ "--editor-left": "176px", "--editor-right": "368px" });
     fireEvent.click(screen.getByRole("button", { name: "收起导航栏" }));
     expect(shell).toHaveStyle({ "--editor-left": "48px" });
-    fireEvent.click(screen.getByRole("button", { name: "收起曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起对话" }));
     expect(shell).toHaveStyle({ "--editor-right": "44px" });
     expect(grid.className.split(" ")).toContainEqual(expect.stringContaining("chatCollapsed"));
     fireEvent.click(screen.getByRole("button", { name: "布局" }));
@@ -305,12 +305,12 @@ describe("AppShell", () => {
     expect(grid.className).not.toContain("workspaceCollapsed");
     // 三栏全收起后仍能逐个找回，且收起不卸载组件
     expect(screen.getByRole("button", { name: "展开导航栏" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "打开曜核哈力斯" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开对话" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "布局" })).toBeInTheDocument();
     expect(screen.getByText("剪辑")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "布局" }));
     fireEvent.click(screen.getByRole("button", { name: "作品区" }));
-    fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
     expect(shell).toHaveStyle({ "--editor-right": "368px" });
     expect(grid.className).not.toContain("chatCollapsed");
     fireEvent.click(screen.getByRole("button", { name: "展开导航栏" }));
@@ -325,9 +325,9 @@ describe("AppShell", () => {
     const view = render(<AppShell editorLayout conversation={<p>对话</p>}><p>剪辑</p></AppShell>);
     const shell = view.container.firstElementChild as HTMLElement;
     fireEvent.keyDown(screen.getByRole("separator", { name: "调整对话栏宽度" }), { key: "ArrowRight" });
-    fireEvent.click(screen.getByRole("button", { name: "收起曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起对话" }));
     expect(shell).toHaveStyle({ "--editor-right": "44px" });
-    fireEvent.click(screen.getByRole("button", { name: "打开曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开对话" }));
     expect(screen.getByRole("separator", { name: "调整对话栏宽度" })).toHaveAttribute("aria-valuenow", "384");
     view.unmount();
     localStorage.clear();
@@ -351,12 +351,12 @@ describe("AppShell", () => {
   it("keeps the conversation and workspace collapse state after remount", () => {
     localStorage.clear();
     const first = render(<AppShell editorLayout conversation={<p>对话</p>}><p>剪辑</p></AppShell>);
-    fireEvent.click(screen.getByRole("button", { name: "收起曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起对话" }));
     fireEvent.click(screen.getByRole("button", { name: "布局" }));
     fireEvent.click(screen.getByRole("button", { name: "作品区" }));
     first.unmount();
     const second = render(<AppShell editorLayout conversation={<p>对话</p>}><p>剪辑</p></AppShell>);
-    expect(screen.getByRole("button", { name: "打开曜核哈力斯" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开对话" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "布局" })).toBeInTheDocument();
     const grid = second.container.querySelector('[class*="contentGrid"]') as HTMLElement;
     expect(grid.className.split(" ")).toContainEqual(expect.stringContaining("chatCollapsed"));
@@ -860,11 +860,11 @@ describe("hidden workspace media", () => {
     audio.currentTime = 7;
     fireEvent.play(audio);
     expect(pause).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name:"收起曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name:"收起对话" }));
     expect(pause).toHaveBeenCalledOnce();
     fireEvent.play(audio);
     expect(pause).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("button", { name:"打开曜核哈力斯" }));
+    fireEvent.click(screen.getByRole("button", { name:"打开对话" }));
     expect(screen.getByLabelText("对话试听")).toBe(audio);
     expect(audio.currentTime).toBe(7);
     expect(screen.getByLabelText("未发送草稿")).toHaveValue("保留这个要求");
@@ -882,9 +882,9 @@ describe("hidden workspace media", () => {
       return <><button onClick={panel.revealTaskPanel}>返回文案</button><div hidden={panel.conversationFocused}><input aria-label="文案草稿" defaultValue="未保存文案"/></div></>;
     }
     render(<AppShell editorLayout editingPane="script" conversation={<input aria-label="对话草稿" defaultValue="未发送要求"/>}><EditingPane/></AppShell>);
-    expect(screen.queryByRole("region",{name:"曜核哈力斯"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("region",{name:"对话"})).not.toBeInTheDocument();
     expect(screen.getByLabelText("文案草稿")).toBeVisible();
-    fireEvent.click(screen.getByRole("button",{name:"打开曜核哈力斯"}));
+    fireEvent.click(screen.getByRole("button",{name:"打开对话"}));
     expect(screen.getByLabelText("对话草稿")).toBeVisible();
     expect(screen.getByLabelText("文案草稿")).not.toBeVisible();
     fireEvent.click(screen.getByRole("button",{name:"返回文案"}));
@@ -910,12 +910,12 @@ describe("hidden workspace media", () => {
     const audio=screen.getByLabelText("对话试听") as HTMLAudioElement;
     const pause=vi.spyOn(audio,"pause").mockImplementation(()=>{});
     fireEvent.click(screen.getByRole("button",{name:kind === "resource" ? "打开资源" : "打开属性"}));
-    expect(audio.closest("section[aria-label='曜核哈力斯']")).toHaveAttribute("hidden");
+    expect(audio.closest("section[aria-label='对话']")).toHaveAttribute("hidden");
     expect(pause).toHaveBeenCalledOnce();
     fireEvent.play(audio);
     expect(pause).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button",{name:kind === "resource" ? "返回作品" : "关闭属性面板"}));
-    expect(screen.getByRole("region",{name:"曜核哈力斯"})).toContainElement(audio);
+    expect(screen.getByRole("region",{name:"对话"})).toContainElement(audio);
     expect(pause).toHaveBeenCalledTimes(2);
   });
 

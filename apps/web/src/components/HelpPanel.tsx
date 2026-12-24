@@ -22,7 +22,7 @@ const HELP_BY_PATH: Array<{ match: (path: string) => boolean; content: HelpConte
     match: (path) => path === "/" || path === "",
     content: {
       title: "从一个制作目标开始",
-      intro: "首页查看待办与制作进度，点击新建视频后向曜核哈力斯描述目标；生成与保存分别显示真实结果。",
+      intro: "首页查看待办与制作进度，点击新建视频后直接描述目标；生成与保存分别显示真实结果。",
       steps: ["点击新建视频，写下想制作的内容", "检查资料、素材、声音和模型", "确认方案后进入创作任务"],
     },
   },
