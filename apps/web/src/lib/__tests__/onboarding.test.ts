@@ -93,6 +93,285 @@ function makeHealth(overrides: Partial<RuntimeHealth> = {}): RuntimeHealth {
   } as RuntimeHealth;
 }
 
+describe("onboarding copy", () => {
+  const ENGINEERING_JARGON =
+    /(?:SQLite|database_path|draft_output_path|jianying_draft_root_path|llm_api_key|deepseek_api_key|OBSIDIAN_VAULT_PATH|API\s*Key|fallback|inbox|\bASR\b|\bToken\b|Vault|\bAgent\b|\bffmpeg\b|\bWhisper\b|\bNode\.js\b|\bPi\b|\bPython\b|brew install|npm install|\/api\/)/i;
+
+  function visibleCopy(snapshot: ReturnType<typeof buildOnboardingSnapshot>): string {
+    return snapshot.sections
+      .flatMap((section) => [
+        section.title,
+        section.description,
+        ...section.entries.flatMap((entry) => [
+          entry.title,
+          entry.detail,
+          entry.impact,
+          entry.statusLabel,
+          entry.fixLabel,
+          entry.secretSummary,
+        ]),
+      ])
+      .join("\n");
+  }
+
+  function makeBackendPreflight(overrides: Partial<Record<string, Partial<SetupPreflightResponse["checks"][number]>>> = {}): SetupPreflightResponse {
+    const baseChecks: SetupPreflightResponse["checks"] = [
+      {
+        id: "workspace_storage",
+        label: "工作区存储",
+        status: "ready",
+        summary: "既定工作区存储可读写",
+        impact: "用于保存当前工作区的数据；不会自动切换到其他磁盘。",
+        repair_action: "无需处理。",
+        settings_target: null,
+        required: true,
+      },
+      {
+        id: "deepseek",
+        label: "AI 文案模型",
+        status: "degraded",
+        summary: "配置已提供：minimax / MiniMax-M3；配置不代表实际请求成功",
+        impact: "AI 选题、脚本生成、语音指令草案均依赖此服务。",
+        repair_action: "在设置页连接 MiniMax-M3 或主动选择 DeepSeek。",
+        settings_target: "llm_api_key",
+        required: false,
+      },
+      {
+        id: "pi",
+        label: "对话程序 Pi",
+        status: "missing",
+        summary: "未找到可执行 Pi；这不是密钥保存或鉴权失败。",
+        impact: "仅影响对话助手；不阻断首启。",
+        repair_action: "npm install -g @earendil-works/pi-coding-agent@1.10.0",
+        settings_target: null,
+        required: false,
+      },
+      {
+        id: "pi_node",
+        label: "对话运行环境 Node.js",
+        status: "missing",
+        summary: "未找到 Node.js；对话程序还未启动。",
+        impact: "仅影响对话助手；不阻断首启。",
+        repair_action: "安装 Node.js 22.19 或更高版本，使 node --version 可运行。",
+        settings_target: null,
+        required: false,
+      },
+      {
+        id: "pi_tools",
+        label: "对话业务工具",
+        status: "ready",
+        summary: "业务工具文件可读；注册与 HTTP 回调尚未验证。",
+        impact: "仅影响对话助手；不阻断首启。",
+        repair_action: "无需处理；工具调用由实际对话验证。",
+        settings_target: null,
+        required: false,
+      },
+      {
+        id: "obsidian",
+        label: "Obsidian 知识库",
+        status: "degraded",
+        summary: "未配置 OBSIDIAN_VAULT_PATH",
+        impact: "无法摄入知识库笔记作为选题上下文。",
+        repair_action: "在设置页选择 Obsidian Vault 目录。",
+        settings_target: "obsidian_vault_path",
+        required: false,
+      },
+      {
+        id: "video_inbox",
+        label: "视频待处理目录",
+        status: "invalid",
+        summary: "配置的目录不存在",
+        impact: "无法扫描待处理视频。",
+        repair_action: "在设置页选择或创建视频待处理目录。",
+        settings_target: "video_inbox_path",
+        required: false,
+      },
+      {
+        id: "video_output",
+        label: "视频输出目录",
+        status: "ready",
+        summary: "目录可写",
+        impact: "处理后视频、字幕和素材将写入此目录。",
+        repair_action: "无需处理。",
+        settings_target: "video_output_path",
+        required: false,
+      },
+      {
+        id: "jianying",
+        label: "剪映草稿目录",
+        status: "degraded",
+        summary: "检测到剪映 10.7+ 加密草稿，导入时以原生 draft_content.json 写入",
+        impact: "加密草稿无法直接拷贝；将以原生草稿格式写入。",
+        repair_action: "导入后在剪映中刷新草稿箱或人工验证。",
+        settings_target: "jianying_draft_root_path",
+        required: false,
+      },
+      {
+        id: "ffmpeg",
+        label: "ffmpeg",
+        status: "missing",
+        summary: "未检测到 ffmpeg。",
+        impact: "视频预处理、音频抽取和封面生成无法进行。",
+        repair_action: "安装 ffmpeg（brew install ffmpeg）并确认可在终端中执行 ffmpeg。",
+        settings_target: null,
+        required: false,
+      },
+      {
+        id: "python",
+        label: "Python 运行时",
+        status: "ready",
+        summary: "Python 3.12.0 可用",
+        impact: "后端进程、脚本执行和本地 Whisper 依赖此 Python。",
+        repair_action: "无需处理。",
+        settings_target: null,
+        required: false,
+      },
+      {
+        id: "asr",
+        label: "语音转写（ASR）",
+        status: "degraded",
+        summary: "本地 Whisper 配置不完整，无法使用转写功能",
+        impact: "语音日记无法转写，需完善本地 Whisper，不会自动外发音频。",
+        repair_action: "完善本地 Whisper 的运行程序和对应格式的模型路径。",
+        settings_target: "local_whisper_backend",
+        required: false,
+      },
+    ];
+    const base = baseChecks.map((check) => ({ ...check, ...(overrides[check.id] ?? {}) }));
+    return {
+      overall: base.some((check) => check.required && check.status !== "ready") ? "blocked" : "ready",
+      generated_at: "2026-08-13T00:00:00Z",
+      checks: base,
+    };
+  }
+
+  it("removes engineering terms from every visible legacy checklist string", () => {
+    const withDraft = {
+      ...makeSettings(),
+      settings: [
+        ...makeSettings().settings,
+        { name: "DRAFT_OUTPUT_PATH", configured: true, value: "/Users/me/Drafts", secret: false },
+        { name: "JIANYING_DRAFT_ROOT_PATH", configured: true, value: "/Users/me/Jianying", secret: false },
+      ],
+    } as RuntimeSettings;
+    const snapshots = [
+      buildOnboardingSnapshot({
+        setup: makeSetup(),
+        setupError: null,
+        health: makeHealth(),
+        healthError: null,
+        settings: makeSettings(),
+        settingsError: null,
+        status: makeSystemStatus(),
+        statusError: null,
+      }),
+      buildOnboardingSnapshot({
+        setup: null,
+        setupError: "down",
+        health: null,
+        healthError: "down",
+        settings: withDraft,
+        settingsError: null,
+        status: makeSystemStatus(),
+        statusError: null,
+      }),
+      buildOnboardingSnapshot({
+        setup: null,
+        setupError: "down",
+        health: null,
+        healthError: "down",
+        settings: null,
+        settingsError: "HTTP 503 /api/settings/runtime",
+        status: null,
+        statusError: "down",
+      }),
+    ];
+
+    for (const snapshot of snapshots) {
+      const copy = visibleCopy(snapshot);
+      expect(copy).not.toMatch(ENGINEERING_JARGON);
+      expect(copy).not.toContain("/api/settings/runtime");
+      expect(copy).not.toContain("HTTP 503");
+    }
+  });
+
+  it("does not echo the internal database path when preflight fails but status is available", () => {
+    const snapshot = buildOnboardingSnapshot({
+      setup: makeSetup(),
+      setupError: null,
+      health: makeHealth(),
+      healthError: null,
+      settings: makeSettings(),
+      settingsError: null,
+      status: makeSystemStatus(),
+      statusError: null,
+    });
+    const database = snapshot.sections
+      .flatMap((section) => section.entries)
+      .find((entry) => entry.id === "database");
+
+    expect(database?.state).toBe("ready");
+    expect(database?.detail).toBe("数据保存位置可用。");
+    expect(database?.detail).not.toContain("/tmp/a.db");
+    expect(visibleCopy(snapshot)).not.toContain("/tmp/a.db");
+  });
+
+  it("rewrites real backend preflight copy into plain language without changing the gate", () => {
+    const snapshot = buildOnboardingSnapshot({
+      setup: makeSetup(),
+      setupError: null,
+      health: makeHealth(),
+      healthError: null,
+      settings: makeSettings(),
+      settingsError: null,
+      status: makeSystemStatus(),
+      statusError: null,
+      preflight: makeBackendPreflight(),
+      preflightError: null,
+    });
+
+    expect(snapshot.ready).toBe(true);
+    expect(snapshot.blockingCount).toBe(0);
+    const copy = visibleCopy(snapshot);
+    expect(copy).not.toMatch(ENGINEERING_JARGON);
+    const entries = snapshot.sections.flatMap((section) => section.entries);
+    expect(entries.find((entry) => entry.id === "ffmpeg")?.title).toBe("视频编码工具");
+    expect(entries.find((entry) => entry.id === "python")?.title).toBe("基础运行环境");
+    expect(entries.find((entry) => entry.id === "asr")?.title).toBe("语音转写");
+    expect(entries.find((entry) => entry.id === "deepseek")?.title).toBe("对话与文字模型");
+    expect(entries.find((entry) => entry.id === "ffmpeg")?.state).toBe("attention");
+    expect(entries.find((entry) => entry.id === "video_inbox")?.state).toBe("attention");
+  });
+
+  it("keeps a missing required workspace check blocking after the copy cleanup", () => {
+    const snapshot = buildOnboardingSnapshot({
+      setup: makeSetup(),
+      setupError: null,
+      health: makeHealth(),
+      healthError: null,
+      settings: makeSettings(),
+      settingsError: null,
+      status: makeSystemStatus(),
+      statusError: null,
+      preflight: makeBackendPreflight({
+        workspace_storage: {
+          status: "invalid",
+          summary: "工作区所在外接盘未挂载，请重新连接原磁盘。",
+          repair_action: "连接原磁盘并恢复存储权限后重新检查。",
+        },
+      }),
+      preflightError: null,
+    });
+
+    expect(snapshot.ready).toBe(false);
+    expect(snapshot.blockingCount).toBe(1);
+    const entry = snapshot.sections[0]?.entries[0];
+    expect(entry?.id).toBe("workspace_storage");
+    expect(entry?.state).toBe("missing");
+    expect(entry?.impact).toContain("连接原磁盘");
+  });
+});
+
 describe("buildOnboardingSnapshot", () => {
   it("uses setup preflight as the authoritative readiness gate", () => {
     const preflight: SetupPreflightResponse = {
@@ -157,7 +436,7 @@ describe("buildOnboardingSnapshot", () => {
     const totalEntries = snapshot.sections.flatMap((s) => s.entries);
     const asr = totalEntries.find((e) => e.id === "tencentcloud_asr");
     expect(asr?.isSecret).toBe(true);
-    expect(asr?.secretSummary).toContain("ASR");
+    expect(asr?.secretSummary).toContain("语音转写");
     expect(asr?.secretSummary).not.toContain("secret-value");
   });
 
