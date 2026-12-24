@@ -6,8 +6,10 @@ import { IconButton } from "./ui/icon-button";
 import { Tooltip } from "./ui/tooltip";
 import { Button } from "./ui/button";
 import { SubtitleTimelineTrack } from "./SubtitleTimelineTrack";
-import { VideoTrackEditor } from "./VideoTrackEditor";
-import { TimelineViewport } from "./TimelineViewport";
+import { PictureMonitor, type PicturePlayback } from "./creation-task/PictureMonitor";
+import { SpeechDocument, speechRanges, type SpeechCut } from "./creation-task/SpeechDocument";
+import { VideoTrackEditor, VideoTrackTools } from "./VideoTrackEditor";
+import { TimelineViewport, TimelineWindowContext, type TimelineWindow } from "./TimelineViewport";
 import { OverlayTimeline } from "./creation-task/OverlayTimeline";
 import { WorkspaceVideo, WorkspaceAudio } from "./workbench/WorkspaceMedia";
 import { MediaVisibilityContext } from "./ui/media-visibility";
@@ -17,7 +19,7 @@ import { AppSelect, AppSelectOption } from "@/components/AppSelect";
 import { GraphicOverlayEditor } from "./GraphicOverlayEditor";
 import { VisualEffectsInspector } from "./VisualEffectsInspector";
 
-import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject, type ReactNode, type KeyboardEvent, type ComponentProps } from "react";
+import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode, type KeyboardEvent, type ComponentProps } from "react";
 import { ArrowLeft, ArrowRight, Check, Lock, Unlock, Maximize, Pause, Play, Plus, Replace, Volume2, VolumeX, ListVideo, SlidersHorizontal, ChevronDown, SkipBack, SkipForward } from "lucide-react";
 import { apiUrl, listenCreationTaskAudio, resolveCreationTaskMediaResponse, cancelCreationTaskMediaJob, taskMediaJobLabel, TaskMediaJobError } from "@/lib/api";
 import { authorizedFetch } from "@/lib/api/transport";
@@ -96,18 +98,44 @@ function thumbnailSourceMissing(url: string): Promise<boolean> {
   return check;
 }
 
-export function ClipThumbnail({ clip, taskId, className, statusId }: { clip: CreationTaskMontageClip; taskId: string; className?: string; statusId?: string }) {
-  return <StaticClipThumbnail key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} className={className} statusId={statusId} />;
+type ThumbnailProps = { clip: CreationTaskMontageClip; taskId: string; className?: string; statusId?: string };
+
+function TimelineThumbnail(props: ThumbnailProps) {
+  const strip = useContext(TimelineWindowContext);
+  return strip && <ClipThumbnail {...props} strip={strip} />;
 }
 
-function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: CreationTaskMontageClip; taskId: string; className?: string; statusId?: string }) {
+export function ClipThumbnail({strip, ...props}: ThumbnailProps & {strip?: TimelineWindow}) {
+  const {clip, taskId} = props;
+  const key = clipMediaKey(clip, taskId);
+  if (!strip) return <StaticClipThumbnail key={key} {...props} />;
+  const start = clip.timeline_start_seconds * strip.pixelsPerSecond;
+  const width = (clip.timeline_end_seconds - clip.timeline_start_seconds) * strip.pixelsPerSecond;
+  if (width <= 0 || strip.right <= start || strip.left >= start + width) return null;
+  // Anchor batches to the clip so scrolling retains overlapping frames and cancels obsolete reads.
+  const cells = Math.max(1, Math.round(width / 80));
+  const batch = 4;
+  const first = Math.max(0, Math.floor((strip.left - start) / width * cells / batch) * batch);
+  const last = Math.min(cells, Math.ceil((strip.right - start) / width * cells));
+  const groups = [];
+  for (let from = first; from < last; from += batch) {
+    groups.push(<StaticClipThumbnail key={`${key}:${cells}:${from}`} {...props}
+      from={from} count={Math.min(batch, cells - from)} cells={cells} />);
+  }
+  return <span className={mediaUi.strip}>{groups}</span>;
+}
+
+function StaticClipThumbnail({ clip, taskId, className, statusId, from = 0, count = 1, cells }: ThumbnailProps & {
+  from?: number; count?: number; cells?: number;
+}) {
   const viewActive = useWorkspacePage()?.active ?? true;
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frames = useRef<HTMLSpanElement>(null);
+  const completed = useRef(false);
   const [state, setState] = useState<"loading" | "ready" | "error" | "missing">("loading");
   const missing = !clip.person_render_id && !clip.asset_id;
   const url = sourceUrl(clip, taskId);
   useEffect(() => {
-    if (!viewActive || missing || state === "ready") return;
+    if (!viewActive || missing || completed.current) return;
     let video: HTMLVideoElement | null = null;
     let disposed = false;
     let active = true;
@@ -123,6 +151,7 @@ function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: Crea
       if (disposed) return;
       disposed = true;
       destroyVideo();
+      completed.current = next === "ready";
       setState(next);
       scheduled.release();
     };
@@ -130,11 +159,20 @@ function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: Crea
       if (disposed) return;
       video = document.createElement("video");
       video.muted = true; video.playsInline = true; video.preload = "auto";
+      let index = 0;
+      const sample = () => clip.source_start_seconds + (cells ? (from + index + .5) / cells
+        * (clip.source_end_seconds - clip.source_start_seconds) : 0);
+      const seekFrame = () => {
+        if (!video || disposed) return;
+        const target = sample();
+        if (!Number.isFinite(target) || target < 0 || target >= video.duration) { finish("error"); return; }
+        video.currentTime = target;
+      };
       const frameReady = () => {
         const current = video;
         if (disposed || !current || current.readyState < 2 || current.seeking
-          || Math.abs(current.currentTime - clip.source_start_seconds) > .05) return;
-        const canvas = canvasRef.current;
+          || Math.abs(current.currentTime - sample()) > .05) return;
+        const canvas = frames.current?.children[index] as HTMLCanvasElement | undefined;
         if (!canvas || current.videoWidth <= 0 || current.videoHeight <= 0) { finish("error"); return; }
         const scale = Math.min(1, 256 / Math.max(current.videoWidth, current.videoHeight));
         canvas.width = Math.max(1, Math.round(current.videoWidth * scale));
@@ -145,9 +183,11 @@ function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: Crea
           context.drawImage(current, 0, 0, canvas.width, canvas.height);
         }
         catch { finish("error"); return; }
-        finish("ready");
+        index += 1;
+        if (index === count) finish("ready");
+        else seekFrame();
       };
-      video.onloadedmetadata = () => { if (!disposed && video) video.currentTime = clip.source_start_seconds; };
+      video.onloadedmetadata = seekFrame;
       video.onloadeddata = frameReady; video.onseeked = frameReady; video.oncanplay = frameReady;
       video.onerror = () => {
         finish("error");
@@ -161,15 +201,21 @@ function StaticClipThumbnail({ clip, taskId, className, statusId }: { clip: Crea
     });
     scheduled.start();
     return () => { active = false; disposed = true; destroyVideo(); scheduled.release(); };
-  }, [viewActive, missing, url, clip.source_start_seconds, clip.person_render_id]);
+  }, [viewActive, missing, url, clip.source_start_seconds, clip.source_end_seconds, clip.person_render_id, cells, count, from]);
   const message = missing ? "未关联媒体" : state === "missing" ? "找不到源素材" : state === "loading" ? "读取缩略图…" : state === "error" ? "缩略图读取失败" : "缩略图已定位";
-  return <span className={`${mediaUi.thumbnail} ${className ?? mediaUi.thumbnailFill}`} data-media-state={missing ? "missing" : state}>
-    <canvas ref={canvasRef} width={1} height={1} aria-hidden="true" />
+  return <span ref={frames} className={`${mediaUi.thumbnail} ${className ?? mediaUi.thumbnailFill}`}
+    style={cells ? {left: `${from / cells * 100}%`, width: `${count / cells * 100}%`} : undefined}
+    data-media-state={missing ? "missing" : state}>
+    {Array.from({length: count}, (_, i) => <canvas key={i} width={1} height={1} aria-hidden="true" />)}
     <span id={statusId} className={state === "ready" && !missing ? mediaUi.srOnly : mediaUi.thumbnailState} aria-live="off">{message}</span>
   </span>;
 }
 
-function ClipMedia({ clip, taskId, className, statusId, preview = false, bounded = false, onPlaybackChange }: {
+function ClipMedia({ clip, taskId, className, statusId, preview = false, bounded = false, onPlaybackChange, sourceSeek, onSourceTime, transport, muted, onMute }: {
+  transport?: HTMLDivElement | null;
+  muted?: boolean;
+  onMute?: () => void;
+  sourceSeek?: { seconds: number }; onSourceTime?: (seconds: number) => void;
   clip: CreationTaskMontageClip; taskId: string; className?: string; statusId?: string; preview?: boolean; bounded?: boolean;
   onPlaybackChange?: (playing: boolean) => void;
 }) {
@@ -177,8 +223,21 @@ function ClipMedia({ clip, taskId, className, statusId, preview = false, bounded
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const [retry, setRetry] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [sourceTime, setSourceTime] = useState(clip.source_start_seconds);
+  const inline = transport !== undefined;
+  function playback(active: boolean) {
+    setPlaying(active);
+    onPlaybackChange?.(active);
+  }
   const positioned = useRef(false);
   const seekTarget = useRef(clip.source_start_seconds);
+  useLayoutEffect(() => {
+    if (!sourceSeek || !videoRef.current) return;
+    seekTarget.current = sourceSeek.seconds;
+    videoRef.current.currentTime = sourceSeek.seconds;
+    setSourceTime(sourceSeek.seconds);
+  }, [sourceSeek]);
   const missing = !clip.person_render_id && !clip.asset_id;
   const identity = clip.person_render_id ? (bounded ? "镜头人物口型预览" : "人物口型预览") : (bounded ? "镜头源素材预览" : "源素材预览");
   function frameReady(video: HTMLVideoElement) {
@@ -187,21 +246,76 @@ function ClipMedia({ clip, taskId, className, statusId, preview = false, bounded
     positioned.current = true;
     setState("ready");
   }
-  const video = missing ? null : <WorkspaceVideo key={retry} ref={videoRef} className={bounded ? mediaUi.sourceVideo : undefined} style={bounded && dimensions ? { aspectRatio: `${dimensions.width} / ${dimensions.height}` } : undefined} aria-hidden={preview ? undefined : true} aria-label={preview ? identity : undefined} positionKey={`${identity}:${clipMediaKey(clip, taskId)}`}
-    controls={preview} muted={!preview} playsInline preload="metadata" src={sourceUrl(clip, taskId)}
+  const video = missing ? null : <WorkspaceVideo key={retry} ref={videoRef} className={bounded ? mediaUi.sourceVideo : undefined} style={bounded && dimensions ? { aspectRatio: `${dimensions.width} / ${dimensions.height}` } : undefined} aria-hidden={preview ? undefined : true} aria-label={preview ? identity : undefined} positionKey={inline ? "" : `${identity}:${clipMediaKey(clip, taskId)}`}
+    controls={preview && !inline} muted={!preview || Boolean(muted)} playsInline preload="metadata" src={sourceUrl(clip, taskId)}
     onLoadedMetadata={event => {
       const current = event.currentTarget;
       if (current !== videoRef.current) return;
       if (bounded && current.videoWidth > 0 && current.videoHeight > 0) setDimensions({ width: current.videoWidth, height: current.videoHeight });
-      seekTarget.current = clip.source_start_seconds;
+      if (!inline) seekTarget.current = sourceSeek?.seconds ?? clip.source_start_seconds;
       current.currentTime = seekTarget.current;
     }}
+    onTimeUpdate={event => {
+      const current = event.currentTarget;
+      if (current !== videoRef.current || current.seeking) return;
+      if (!inline) {
+        if (!current.paused && current.currentTime >= clip.source_start_seconds && current.currentTime <= clip.source_end_seconds) onSourceTime?.(current.currentTime);
+        return;
+      }
+      const seconds = Math.min(current.currentTime, clip.source_end_seconds);
+      seekTarget.current = seconds;
+      setSourceTime(seconds);
+      if (current.paused || seconds < clip.source_start_seconds) return;
+      if (current.currentTime >= clip.source_end_seconds) {
+        current.pause();
+        current.currentTime = seconds;
+      }
+      onSourceTime?.(seconds);
+    }}
     onSeeking={event => { if (event.currentTarget === videoRef.current) seekTarget.current = event.currentTarget.currentTime; }}
-    onPlay={() => onPlaybackChange?.(true)} onPause={() => onPlaybackChange?.(false)} onEnded={() => onPlaybackChange?.(false)}
+    onPlay={() => playback(true)} onPause={event => {
+      const current = event.currentTarget;
+      if (current !== videoRef.current) return;
+      playback(false);
+      if (!inline || current.seeking || current.currentTime < clip.source_start_seconds) return;
+      const seconds = Math.min(current.currentTime, clip.source_end_seconds);
+      seekTarget.current = seconds;
+      setSourceTime(seconds);
+      onSourceTime?.(seconds);
+    }} onEnded={() => playback(false)}
     onLoadedData={event => frameReady(event.currentTarget)} onSeeked={event => frameReady(event.currentTarget)} onCanPlay={event => frameReady(event.currentTarget)}
-    onError={event => { if (event.currentTarget === videoRef.current) { onPlaybackChange?.(false); setState("error"); } }} />;
+    onError={event => { if (event.currentTarget === videoRef.current) { playback(false); setState("error"); } }} />;
   const message = missing ? "未关联媒体" : state === "loading" ? (preview ? "正在读取原片…" : "读取缩略图…") : state === "error" ? (preview ? "原片暂时无法读取" : "缩略图读取失败") : "缩略图已定位";
-  const previewContent = <>{video}<span className={ui.playerBadge}>{clip.person_render_id ? "人物口型 · 非成片" : "源素材 · 原始画面，非成片"}</span>
+  function seekOriginal(seconds: number) {
+    if (!videoRef.current) return;
+    seekTarget.current = seconds;
+    videoRef.current.currentTime = seconds;
+    setSourceTime(seconds);
+    onSourceTime?.(seconds);
+  }
+  function toggleOriginal() {
+    const current = videoRef.current;
+    if (!current) return;
+    if (!current.paused) { current.pause(); return; }
+    if (current.currentTime >= clip.source_end_seconds || current.ended) seekOriginal(clip.source_start_seconds);
+    void current.play().catch(error => {
+      if (videoRef.current !== current || error.name === "AbortError") return;
+      playback(false);
+      setState("error");
+    });
+  }
+  const previewContent = <>{video}
+    {transport && !missing && createPortal(<div className={ui.transport} data-editor-transport role="group" aria-label="原片播放控制">
+      <time className={ui.monitorTime}>{editorTime(sourceTime - clip.source_start_seconds)} <span>/ {editorTime(clip.source_end_seconds - clip.source_start_seconds)}</span></time>
+      <IconButton label="回到原片片段开头" disabled={state !== "ready"} onClick={() => seekOriginal(clip.source_start_seconds)}><SkipBack /></IconButton>
+      <IconButton className={ui.playButton} label={playing ? "暂停原片" : "播放原片"} disabled={state !== "ready"} onClick={toggleOriginal}>{playing ? <Pause /> : <Play />}</IconButton>
+      <IconButton label="跳到原片片段结尾" disabled={state !== "ready"} onClick={() => { videoRef.current?.pause(); seekOriginal(clip.source_end_seconds); }}><SkipForward /></IconButton>
+      <input type="range" aria-label="原片播放位置" min={clip.source_start_seconds} max={clip.source_end_seconds} step={.01}
+        disabled={state !== "ready"} value={sourceTime} aria-valuetext={editorTime(sourceTime - clip.source_start_seconds)} onChange={event => seekOriginal(Number(event.target.value))} />
+      <IconButton label={muted ? "取消静音" : "静音"} onClick={onMute}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
+      <IconButton label="全屏查看原片" disabled={state !== "ready"} onClick={() => void videoRef.current?.requestFullscreen?.()}><Maximize /></IconButton>
+    </div>, transport)}
+    {!inline && <span className={ui.playerBadge}>{clip.person_render_id ? "人物口型 · 非成片" : "源素材 · 原始画面，非成片"}</span>}
     {missing || state !== "ready" ? <div className={mediaUi.playerState} role={state === "error" ? "alert" : "status"}>
       <span>{message}</span>{state === "error" && !missing ? <button className={ui.button} type="button" onClick={() => { positioned.current = false; setDimensions(null); setState("loading"); setRetry(value => value + 1); }}>重新读取原片</button> : null}
     </div> : null}</>;
@@ -216,22 +330,35 @@ type CanvasFit = "" | "fill" | "fit";
 type CanvasEdit = Extract<CreationTaskExactEditInput, { operation_type: "ChangeCanvas" }>;
 type CanvasDraft = { baseVersionId: string | null; ratio: CanvasRatio; fit: CanvasFit };
 
-type VideoStageMontage = Pick<CreationTaskMontage, "clips" | "cues" | "duration_seconds" | "output_url" | "low_confidence_clip_count" | "aspect_ratio" | "graphic_overlays" | "video_tracks" | "audio_timeline">;
+type VideoStageMontage = Pick<CreationTaskMontage, "picture_spans" | "foreground" | "clips" | "cues" | "duration_seconds" | "output_url" | "low_confidence_clip_count" | "aspect_ratio" | "graphic_overlays" | "video_tracks" | "audio_timeline">;
 export type TitleReplayRequest = { turnId: string; versionId: string; isCurrent: () => boolean };
 type ScrubControl = "monitor" | "timeline";
 
 export type CaptureReplayPermission = () => (() => boolean) | undefined;
 
-export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montage, planAspectRatio, subtitleTracks, selectedId, onSelect, onPosition, videoRef, initialTime, renderAction, timelineActions, audioTracks, busy = false, onPreview, onDraftChange = () => {}, selectedOverlayId, onSelectOverlay,
+function sourceAt(montage: VideoStageMontage, seconds: number) {
+  const tracks = montage.video_tracks ?? [{ id: "v1", visible: true }, { id: "v2", visible: true }];
+  for (const track of tracks.slice().reverse()) {
+    if (!track.visible) continue;
+    const shot = montage.clips.find(clip => (clip.video_track_id ?? "v1") === track.id
+      && clip.timeline_start_seconds <= seconds && seconds < clip.timeline_end_seconds);
+    if (shot) return shot;
+  }
+}
+
+export function VideoEditingStage({ mode, onModeChange, narrationReference, speechDraft, draftPending, taskId, versionId, narrationCacheKey, montage, planAspectRatio, subtitleTracks, selectedId, onSelect, onPosition, videoRef, initialTime, renderAction, timelineActions, audioTracks, busy = false, onPreview, onDraftChange = () => {}, selectedOverlayId, onSelectOverlay,
   canvasOpen = false, onCanvasOpenChange, canvasMemberScope, canvasSaveBlocked, canvasSaveError,
   canvasPending, appliedCanvas, onApplyCanvas, onReadCanvas, selectedSubtitle, onSelectSubtitle, onEditSubtitle, seekRequest, audioSelection, titleReplay, replayRequest, replayPermissionRef, replayStatus, onReplayInterruption }:  {
+  narrationReference?: string;
+  speechDraft?: {cuts:SpeechCut[];change:(next:SpeechCut[])=>void;blocked:boolean};
+  mode?: "simple" | "pro"; onModeChange?: (mode: "simple" | "pro") => void; draftPending?: boolean;
   canvasOpen?: boolean; onCanvasOpenChange?: (open: boolean) => void;
   canvasMemberScope?: string | null; canvasSaveBlocked?: boolean; canvasSaveError?: string; canvasPending?: boolean;
   appliedCanvas?: { baseVersionId: string; resultVersionId: string } | null; onReadCanvas?: () => void;
   onApplyCanvas?: (input: CanvasEdit, baseVersionId: string) => Promise<boolean>;
   onEditSubtitle?: (cueId: string, trackId: string) => void;
   selectedSubtitle?: { cueId: string; trackId: string };
-  onSelectSubtitle: (cueId: string, trackId: string) => void;
+  onSelectSubtitle: (cueId: string, trackId: string) => boolean | void;
   seekRequest?: { seconds: number };
   titleReplay?: { startSeconds: number; endSeconds: number; mediaReady: boolean };
   replayRequest?: TitleReplayRequest | null;
@@ -242,9 +369,9 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   selectedOverlayId?: string|null; onSelectOverlay?: (id:string)=>void;
   taskId: string; versionId: string | null; narrationCacheKey: string | null; montage: VideoStageMontage;
   planAspectRatio: NonNullable<CreationTaskMontage["aspect_ratio"]>; subtitleTracks: CreationTaskSubtitleTrack[];
-  selectedId: string | null; onSelect: (id: string, movePlayhead?: boolean) => void;
+  selectedId: string | null; onSelect: (id: string, movePlayhead?: boolean) => boolean | void;
   onPosition: (seconds: number) => void; videoRef: RefObject<HTMLVideoElement | null>;
-  initialTime: number; renderAction: ReactNode; timelineActions?: ReactNode; audioTracks?: (subtitleTrack: ReactNode) => ReactNode; busy?: boolean; onDraftChange?:()=>void; onPreview?: (input:CreationTaskExactEditInput)=>Promise<boolean>;
+  initialTime: number; renderAction: ReactNode; timelineActions?: ReactNode; audioTracks?: (solo: string[], setSolo: (ids:string[])=>void) => ReactNode; busy?: boolean; onDraftChange?:()=>void; onPreview?: (input:CreationTaskExactEditInput)=>Promise<boolean>;
 }) {
   const viewActive = useWorkspacePage()?.active ?? true;
   const mediaVisible = useContext(MediaVisibilityContext);
@@ -253,6 +380,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const auxiliaryRef = useEditorDockHost("auxiliary");
   const panel = useContext(WorkspacePanelContext);
   const [time, setTime] = useWorkspaceViewState("video.time", initialTime);
+  const [snapping, setSnapping] = useWorkspaceViewState("timeline.snapping", true);
   const positionRef = useRef(time);
   const boundedReplay = useRef<{ identity: string; endSeconds: number } | null>(null);
   const replayFrame = useRef<number | null>(null);
@@ -261,14 +389,24 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   const sourcePlaying = useRef(false);
   const attemptedReplay = useRef(new Set<string>());
   const [blockedReplay, setBlockedReplay] = useState<string | null>(null);
+  const [sourcePosition, setSourcePosition] = useState<{ seconds: number; versionId: string | null; clipId?: string }>();
+  const previousMedia = useRef<{ versionId: typeof versionId; output: typeof montage.output_url; request?: typeof seekRequest }>({ versionId, output: montage.output_url });
   useLayoutEffect(() => {
-    if (!seekRequest) return;
+    const prior = previousMedia.current;
+    previousMedia.current = { versionId, output: montage.output_url, request: seekRequest };
+    if (!seekRequest || (prior.request === seekRequest && prior.versionId === versionId)) {
+      if (!montage.output_url && (prior.output || prior.versionId !== versionId || positionRef.current > 0)) {
+        setSourcePosition({ seconds: positionRef.current, versionId });
+      }
+      return;
+    }
     interactionRevision.current += 1;
     boundedReplay.current = null;
     positionRef.current = seekRequest.seconds;
     setTime(seekRequest.seconds);
+    setSourcePosition({ seconds: seekRequest.seconds, versionId });
     if (videoRef.current) videoRef.current.currentTime = seekRequest.seconds;
-  }, [seekRequest, setTime, videoRef]);
+  }, [seekRequest, setTime, versionId, videoRef, montage.output_url]);
   const [playing, setPlaying] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fullscreenButton = useRef<HTMLButtonElement>(null);
@@ -386,15 +524,48 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     void onApplyCanvas?.({ operation_type: "ChangeCanvas", aspect_ratio: canvasRatio, ...(canvasFit ? { fit_mode: canvasFit } : {}) }, versionId);
   };
   const playerViewport = useRef<HTMLDivElement>(null);
+  const [solo, setSolo] = useWorkspaceViewState<string[]>(`video.solo:${taskId}:${versionId}`, []);
+  const [monitor, setMonitor] = useWorkspaceViewState<"picture"|"original"|null>(`video.monitor:${taskId}:${versionId}`, null);
+  const picturePlayback = useRef<PicturePlayback>(null);
+  const speechKey = JSON.stringify([canvasMemberScope,taskId,versionId]);
+  const [localCuts, setLocalCuts] = useWorkspaceViewState<SpeechCut[]>(`video.localSpeech:${speechKey}`, []);
+  const speechCuts = speechDraft?.cuts ?? localCuts;
+  const setSpeechCuts = speechDraft?.change ?? setLocalCuts;
+  const cuts = useMemo(()=>speechRanges(speechCuts), [speechCuts]);
+  const canCompose = Boolean(mode && versionId && montage.picture_spans?.length);
+  const compose = canCompose && !renderCanvasTrial && (monitor ? monitor === "picture" : !montage.output_url);
+  const previewLabel = useMemo(() => {
+    if (montage.foreground?.version_id !== versionId) return "多轨画面 · 仅看布局";
+    if (draftPending && !cuts.length) return "多轨预览 · 仅含已保存内容";
+    const templates = montage.graphic_overlays?.some(item => item.kind === "template");
+    const effects = montage.clips.some(clip => clip.transition_in_seconds ||
+      Object.entries(clip.visual_effects ?? {}).some(([key,value]) =>
+        value !== (["zoom","contrast","saturation"].includes(key) ? 1 : 0)));
+    if (templates || effects) return `多轨预览 · 不含${templates && effects ? "模板和特效" : templates ? "动态模板" : "画面特效"}`;
+    return cuts.length ? `多轨预览 · 跳过 ${cuts.length} 段` : "多轨预览";
+  }, [cuts, montage.foreground, montage.graphic_overlays, montage.clips, versionId, draftPending]);
+  const [sourceTransport, setSourceTransport] = useState<HTMLDivElement | null>(null);
   const [playerSize, setPlayerSize] = useState<{ width: number; height: number } | null>(null);
   const selected = montage.clips.find(clip => clip.id === selectedId);
-  const visibleSubtitleTracks = subtitleTracks.filter(track => track.timeline_version_id === versionId
-    && track.status === "valid" && track.style.enabled !== false);
+  const validTracks = subtitleTracks.filter(track => track.timeline_version_id === versionId && track.status === "valid");
+  const visibleSubtitleTracks = validTracks.filter(track => track.style.enabled !== false);
+  const speechTrack = validTracks.find(track => track.language === "zh-CN") ?? validTracks.find(track => !track.source_language);
+  const canCut = Boolean(speechTrack && !speechTrack.source_language && canCompose && !renderCanvasTrial
+    && montage.foreground?.version_id === versionId && onPreview);
   const timelineSubtitleTrack = visibleSubtitleTracks.find(track => track.language === "zh-CN") ?? visibleSubtitleTracks[0];
-  const timelineCue = timelineSubtitleTrack?.id === selectedSubtitle?.trackId
-    ? timelineSubtitleTrack?.cues.find(cue => cue.id === selectedSubtitle?.cueId) : undefined;
-  const sourceClip = selected ?? (timelineCue ? montage.clips.find(clip =>
-    timelineCue.start_seconds >= clip.timeline_start_seconds && timelineCue.start_seconds < clip.timeline_end_seconds) : undefined);
+  const englishTrack = timelineSubtitleTrack?.language === "zh-CN" ? visibleSubtitleTracks.find(track => track.language === "en-US") : undefined;
+  const [englishOpen, setEnglishOpen] = useWorkspaceViewState(`video.englishOpen:${taskId}`, false);
+  const selectedTrack = validTracks.find(track => track.id === selectedSubtitle?.trackId);
+  const timelineCue = selectedTrack?.cues.find(cue => cue.id === selectedSubtitle?.cueId);
+  const sourceTarget = !montage.output_url && sourcePosition?.versionId === versionId ? sourcePosition : undefined;
+  // Direct selection previews that shot, even when a higher track covers it.
+  const sourceClip = sourceTarget?.clipId ? montage.clips.find(clip => clip.id === sourceTarget.clipId)
+    : sourceTarget ? sourceAt(montage, sourceTarget.seconds) : selected ?? (timelineCue ? sourceAt(montage, timelineCue.start_seconds) : undefined);
+  const sourceSeek = useMemo(() => {
+    if (!sourceTarget || !sourceClip) return;
+    const fraction = (sourceTarget.seconds - sourceClip.timeline_start_seconds) / (sourceClip.timeline_end_seconds - sourceClip.timeline_start_seconds);
+    return { seconds: sourceClip.source_start_seconds + fraction * (sourceClip.source_end_seconds - sourceClip.source_start_seconds) };
+  }, [sourceTarget, sourceClip]);
   useLayoutEffect(() => {
     sourcePlaying.current = false;
   }, [sourceClip?.id, montage.output_url, mediaActive]);
@@ -421,11 +592,19 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     setTime(seconds);
     onPosition(seconds);
   }
-  function seek(value: number) {
+  function seek(value: number, clipId?: string) {
     interactionRevision.current += 1;
     boundedReplay.current = null;
+    setSourcePosition(!montage.output_url ? { seconds: value, versionId, clipId } : undefined);
     if (videoRef.current) videoRef.current.currentTime = value;
     position(value);
+  }
+  function selectShot(clip: CreationTaskMontageClip) {
+    if (onSelect(clip.id, false) !== false) seek(clip.timeline_start_seconds, clip.id);
+  }
+  function seekSpeech(seconds: number) {
+    onReplayInterruption?.();
+    seek(seconds);
   }
   function outputEvent(video: HTMLVideoElement, state: "loading" | "ready" | "error") {
     if (video === videoRef.current) setOutputState({ identity: outputIdentity, state });
@@ -449,7 +628,7 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     else video.pause();
   }
   const titleMediaReady = Boolean(titleReplay?.mediaReady && montage.output_url);
-  const outputUrl = montage.output_url && versionId
+  const outputUrl = compose ? null : montage.output_url && versionId
     ? `${montage.output_url}${montage.output_url.includes("?") ? "&" : "?"}expected_version_id=${encodeURIComponent(versionId)}`
     : montage.output_url;
   function setScrubbing(control: ScrubControl, active: boolean) {
@@ -472,11 +651,14 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
   function replayTitleEdit(turnId?: string) {
     const video = videoRef.current;
     if (!video || !titleReplay || !titleMediaReady || playbackState !== "ready" || !mediaActive) return;
+    playRange(video, titleReplay.startSeconds, titleReplay.endSeconds, turnId);
+  }
+  function playRange(video: HTMLVideoElement, startSeconds: number, endSeconds: number, turnId?: string) {
     const previous = video.currentTime;
     setBlockedReplay(null);
-    seek(titleReplay.startSeconds);
+    seek(startSeconds);
     const revision = interactionRevision.current;
-    const replay = { identity: outputIdentity, endSeconds: titleReplay.endSeconds };
+    const replay = { identity: outputIdentity, endSeconds };
     boundedReplay.current = replay;
     startPlayback(video, turnId ? () => {
       if (revision === interactionRevision.current) seek(previous);
@@ -500,13 +682,21 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     attemptedReplay.current.add(replayRequest.turnId);
     if (canPlay && playbackState === "ready") playRequestedReplay.current(replayRequest.turnId);
   }, [playbackState, replayRequest, titleMediaReady, versionId, mediaActive]);
-  const subtitleTrack = <SubtitleTimelineTrack track={timelineSubtitleTrack} montage={montage} selectedCueId={timelineCue?.id ?? null}
-    onSelect={(id, time) => {
-      if (!timelineSubtitleTrack) return;
-      seek(time);
-      onSelectSubtitle(id, timelineSubtitleTrack.id);
-    }}
-    onEdit={onEditSubtitle && timelineSubtitleTrack ? id => onEditSubtitle(id, timelineSubtitleTrack.id) : undefined} />;
+  function subtitleLane(track?: CreationTaskSubtitleTrack, toggle?: ReactNode) {
+    return <SubtitleTimelineTrack showSelection={mode !== "pro"} track={track} montage={montage} toggle={toggle}
+      selectedCueId={track && track.id === selectedTrack?.id ? timelineCue?.id ?? null : null}
+      onSelect={(id, seconds) => {
+        if (!track) return;
+        if (onSelectSubtitle(id, track.id) !== false) seekSpeech(seconds);
+      }} onEdit={onEditSubtitle && track ? id => onEditSubtitle(id, track.id) : undefined} />;
+  }
+  const englishReview = englishTrack?.cues.filter(cue => cue.needs_review === true).length;
+  const subtitleTrack = <>
+    {subtitleLane(timelineSubtitleTrack, englishTrack && <button type="button" aria-expanded={englishOpen}
+      aria-label={`${englishOpen ? "收起" : "展开"}英文字幕${englishReview ? `，${englishReview} 句待核对` : ""}`}
+      className={ui.englishToggle} data-review={Boolean(englishReview)} onClick={() => setEnglishOpen(!englishOpen)}>EN{englishReview ? ` · ${englishReview}` : ""}</button>)}
+    {englishOpen && englishTrack && subtitleLane(englishTrack)}
+  </>;
   const previewTools = <div className={ui.monitorTools} role="group" aria-label="预览工具">
     <IconButton label={storyboardOpen ? "收起镜头列表" : "展开镜头列表"} aria-expanded={storyboardOpen} onClick={() => setStoryboardOpen(open => !open)}><ListVideo /></IconButton>
     {panel.openQuickInspector ? <IconButton label="编辑镜头参数" onClick={event => panel.openQuickInspector?.(event.currentTarget)}><SlidersHorizontal /></IconButton> : null}
@@ -516,18 +706,73 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
       onClick={() => canvasIsOpen ? closeCanvas() : onCanvasOpenChange?.(true)}>
       <span>{renderCanvasTrial ? `试调 ${previewAspect}` : aspectRatio}</span><ChevronDown size={13}/>
     </Button></Tooltip> : null}
-    {montage.output_url ? <IconButton ref={fullscreenButton} className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
+    {outputUrl ? <IconButton ref={fullscreenButton} className={ui.iconButton} label={isFullscreen ? "退出全屏预览" : "全屏预览"} aria-pressed={isFullscreen}
       onClick={() => { if (isFullscreen) void document.exitFullscreen?.(); else void videoRef.current?.requestFullscreen?.(); }} type="button"><Maximize size={16} /></IconButton> : null}
     {!toolbarHost ? renderAction : null}
   </div>;
-  return <div className={ui.stage}>
+  const [timelineHeight, setTimelineHeight] = useWorkspaceViewState(`video.timelineHeight:${taskId}`, 37);
+  function resizeTimeline(percent: number) {
+    setTimelineHeight(Math.min(55, Math.max(30, Math.round(percent))));
+  }
+  return <div className={ui.stage} style={{ "--timeline-height": `${timelineHeight}%` } as React.CSSProperties}>
     {toolbarHost && renderAction ? createPortal(renderAction, toolbarHost) : null}
-    <div className={ui.previewSurface}>
+    <div className={ui.previewSurface} data-mode={mode}>
+    {mode && <SpeechDocument key={speechKey} hidden={mode !== "simple" || panel.inspectorOpen} track={speechTrack}
+      narration={montage.foreground ? [] : montage.cues} time={time} formatTime={editorTime}
+      onSeek={seconds=>{picturePlayback.current?.pause();seekSpeech(seconds);}}
+      edit={canCut ? {cuts:speechCuts, duration:montage.duration_seconds, saving:Boolean(busy || canvasSaveBlocked),
+        blocked:Boolean(busy || (speechDraft?.blocked ?? draftPending) || canvasIsOpen),
+        pause:()=>{picturePlayback.current?.pause();videoRef.current?.pause();},
+        change:next=>{
+          picturePlayback.current?.pause();videoRef.current?.pause();
+          setMonitor("picture");setSpeechCuts(next);onDraftChange();
+        },
+        apply:ranges=>{
+          seekSpeech(Math.min(ranges[0][0], Math.round(montage.duration_seconds*1000) - ranges.reduce((n,[a,b])=>n+b-a,0))/1000);
+          void onPreview?.({operation_type:"RemoveTimelineRanges",range_edit:{removed_ranges_ms:ranges,
+            reason:"按文稿选定的句子或间隔剪掉对应时段，保留其他内容。"}});
+        }} : undefined}
+      onListen={compose ? cue=>picturePlayback.current?.listen(cue.start_seconds,cue.end_seconds) : outputUrl && playbackState === "ready" ? cue => {
+        onReplayInterruption?.();
+        if (videoRef.current) playRange(videoRef.current, cue.start_seconds, cue.end_seconds);
+      } : undefined}
+      onRefine={speechTrack && !cuts.length && !draftPending && onModeChange ? cue => {
+        seekSpeech(cue.start_seconds);
+        onSelectSubtitle(cue.id, speechTrack.id);
+        onModeChange("pro");
+      } : undefined} />}
     <div className={ui.editorAuxiliary} ref={auxiliaryRef} data-editor-auxiliary />
     <section className={ui.monitor} aria-label="视频预览">
+    {mode && onModeChange && <header className={ui.modeBar}>
+      {canCompose && !renderCanvasTrial ? <button type="button" className={ui.previewChoice}
+        aria-label={compose ? montage.output_url ? "查看当前成片" : "查看镜头原片" : "查看多轨画面"}
+        onClick={()=>{
+          onReplayInterruption?.();
+          setPlaying(false);
+          if (compose && !montage.output_url) {
+            const seconds = positionRef.current;
+            const pinned = selected && selected.timeline_start_seconds <= seconds && seconds < selected.timeline_end_seconds
+              && montage.video_tracks?.some(track => track.visible && track.id === (selected.video_track_id ?? "v1"));
+            setSourcePosition({seconds,versionId,clipId:pinned ? selected.id : undefined});
+          }
+          setMonitor(compose?"original":"picture");
+        }}>
+        {compose ? previewLabel : outputUrl ? draftPending ? "上次成片 · 未含当前修改" : "当前版本成片" : "当前草稿 · 原片预览"}
+        <Replace size={13}/></button> : <span>{outputUrl ? draftPending || renderCanvasTrial ? "上次成片 · 未含当前修改" : "当前版本成片" : "当前草稿 · 原片预览"}</span>}
+      <div role="group" aria-label="剪辑模式">
+        <button type="button" aria-pressed={mode === "simple"} onClick={() => onModeChange("simple")}>极简模式</button>
+        <button type="button" aria-pressed={mode === "pro"} onClick={() => onModeChange("pro")}>专业模式</button>
+      </div>
+    </header>}
     <div className={ui.playerViewport} ref={playerViewport}>
     <div className={ui.player} data-editor-player data-editor-aspect-ratio={previewAspect} data-canvas-preview-fit={renderCanvasTrial && canvasFit ? canvasFit : undefined} style={{ aspectRatio: previewRatio, ...(playerSize ?? {}) }}>
-      {outputUrl ? <WorkspaceVideo key={`${outputIdentity}:${outputRetry}`} aria-label="剪辑成片预览" positionKey="" ref={videoRef} playsInline preload="metadata" src={apiUrl(outputUrl)} muted={muted}
+      {compose && versionId ? <PictureMonitor key={speechKey} playback={picturePlayback} cuts={cuts} taskId={taskId} version={versionId} onPlaying={setPlaying}
+        montage={montage} time={time} ratio={previewRatio} muted={muted} toggleMute={()=>setMuted(!muted)}
+        position={position} active={mediaActive} narration={narrationReference} solo={solo} format={editorTime}
+        selected={audioSelection || selectedSubtitle || selectedOverlayId ? null : selectedId} transport={sourceTransport}
+        editable={mode==="pro" && Boolean(onPreview)} snap={snapping} blocked={Boolean(busy || draftPending || canvasIsOpen)}
+        interrupt={()=>{interactionRevision.current++;onReplayInterruption?.();}}
+        select={id=>onSelect(id,false)!==false} save={input=>void onPreview?.(input)}/> : outputUrl ? <WorkspaceVideo key={`${outputIdentity}:${outputRetry}`} aria-label="剪辑成片预览" positionKey="" ref={videoRef} playsInline preload="metadata" src={apiUrl(outputUrl)} muted={muted}
         onLoadedMetadata={event => {
           const video = event.currentTarget;
           if (video !== videoRef.current) return;
@@ -565,7 +810,12 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
           setPlaying(false);
           outputEvent(event.currentTarget, "error");
         }} />
-        : sourceClip ? <ClipMedia key={clipMediaKey(sourceClip, taskId)} clip={sourceClip} taskId={taskId} preview
+        : sourceClip ? <ClipMedia key={clipMediaKey(sourceClip, taskId)} clip={sourceClip} taskId={taskId} preview sourceSeek={sourceSeek}
+          transport={mode ? sourceTransport : undefined} muted={mode ? muted : undefined} onMute={() => setMuted(!muted)}
+          onSourceTime={sourceClip.source_end_seconds > sourceClip.source_start_seconds ? seconds => {
+            const fraction = (seconds - sourceClip.source_start_seconds) / (sourceClip.source_end_seconds - sourceClip.source_start_seconds);
+            position(sourceClip.timeline_start_seconds + fraction * (sourceClip.timeline_end_seconds - sourceClip.timeline_start_seconds));
+          } : undefined}
           onPlaybackChange={active => {
             sourcePlaying.current = active;
             if (active) {
@@ -573,30 +823,32 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
               onReplayInterruption?.();
             }
           }} />
-          : <p>{montage.clips.length ? "从时间线选择镜头" : "时间线还没有镜头"}</p>}
-      {montage.output_url && playbackState !== "ready" ? <div className={mediaUi.playerState} role={playbackState === "error" ? "alert" : "status"}>
+          : <p>{sourceTarget ? "此处暂无画面" : montage.clips.length ? "从时间线选择镜头" : "时间线还没有镜头"}</p>}
+      {outputUrl && playbackState !== "ready" ? <div className={mediaUi.playerState} role={playbackState === "error" ? "alert" : "status"}>
         <span>{playbackState === "error" ? "成片暂时无法播放" : "正在读取成片…"}</span>
         {playbackState === "error" ? <button className={ui.button} type="button" onClick={() => { setOutputState({ identity: outputIdentity, state: "loading" }); setPlaying(false); setOutputRetry(value => value + 1); }}>重新读取成片</button> : null}
       </div> : null}
     </div>
     </div>
     <div className={ui.monitorBar}>
-      {montage.output_url ? <div className={ui.transport} data-editor-transport role="group" aria-label="作品播放控制">
+      {outputUrl ? <div className={ui.transport} data-editor-transport role="group" aria-label="作品播放控制">
+        <div className={ui.monitorReadout}>
+          {!mode && <span className={ui.monitorMode}>合成预览</span>}
+          <time className={ui.monitorTime}>{editorTime(time)} <span>/ {editorTime(montage.duration_seconds)}</span></time>
+        </div>
         <IconButton className={ui.iconButton} label="跳到开头" onClick={() => { onReplayInterruption?.(); seek(0); }}><SkipBack /></IconButton>
-        <IconButton className={ui.iconButton} label={playing && playbackState === "ready" ? "暂停成片" : "播放成片"} onClick={togglePlayback}>{playing && playbackState === "ready" ? <Pause /> : <Play />}</IconButton>
+        <IconButton className={`${ui.iconButton} ${ui.playButton}`} label={playing && playbackState === "ready" ? "暂停成片" : "播放成片"} onClick={togglePlayback}>{playing && playbackState === "ready" ? <Pause /> : <Play />}</IconButton>
         <IconButton className={ui.iconButton} label="跳到结尾" onClick={() => { onReplayInterruption?.(); seek(montage.duration_seconds); }}><SkipForward /></IconButton>
-        <IconButton className={ui.iconButton} label={muted ? "取消静音" : "静音"} onClick={() => setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
         <input aria-label="成片播放位置" aria-valuetext={editorTime(time)} type="range" min={0} max={montage.duration_seconds} step={0.01} value={Math.min(time, montage.duration_seconds)}
           onPointerDown={() => setScrubbing("monitor", true)}
           onPointerUp={() => setScrubbing("monitor", false)}
           onPointerCancel={() => setScrubbing("monitor", false)}
           onLostPointerCapture={() => setScrubbing("monitor", false)}
           onChange={event => { onReplayInterruption?.(); seek(Number(event.target.value)); }} />
-        <div className={ui.monitorReadout}>
-          <span className={ui.monitorMode}>合成预览</span>
-          <time className={ui.monitorTime}>{editorTime(time)} <span>/ {editorTime(montage.duration_seconds)}</span></time>
-        </div>
-      </div> : <span className={ui.monitorMode}>当前剪辑尚未合成</span>}
+        <IconButton className={ui.iconButton} label={muted ? "取消静音" : "静音"} onClick={() => setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
+      </div> : compose || mode && sourceClip && (sourceClip.asset_id || sourceClip.person_render_id)
+        ? <div className={ui.sourceTransport} ref={setSourceTransport} />
+        : <span className={ui.monitorMode}>当前剪辑尚未合成</span>}
       {titleReplay && titleMediaReady
         ? <Button variant="outline" type="button" disabled={playbackState !== "ready"} onClick={() => replayTitleEdit()}>回放刚才的修改</Button>
         : titleReplay && !replayStatus ? <span role="status">本次标题修改已保存，当前版本待合成。</span> : null}
@@ -632,17 +884,39 @@ export function VideoEditingStage({ taskId, versionId, narrationCacheKey, montag
     </section> : null}
     </section>
     </div>
-    {storyboardOpen ? <div className={ui.storyboard} data-workspace-scroll="storyboard" aria-label="镜头故事板">{montage.clips.map((clip, index) => <button key={clip.id} type="button" aria-label={`选择镜头 ${index + 1}`} aria-describedby={`${storyboardId}-thumbnail-${index}`} aria-pressed={selectedId === clip.id} className={ui.shot} onClick={() => onSelect(clip.id)}>
+    {storyboardOpen ? <div className={ui.storyboard} data-workspace-scroll="storyboard" aria-label="镜头故事板">{montage.clips.map((clip, index) => <button key={clip.id} type="button" aria-label={`选择镜头 ${index + 1}`} aria-describedby={`${storyboardId}-thumbnail-${index}`} aria-pressed={selectedId === clip.id} className={ui.shot} onClick={() => { if (outputUrl) onSelect(clip.id); else selectShot(clip); }}>
       <span className={ui.shotImage}><ClipThumbnail clip={clip} taskId={taskId} statusId={`${storyboardId}-thumbnail-${index}`} />{clip.locked ? <Lock size={13} /> : clip.needs_confirmation ? <span className={ui.reviewDot} title="待确认" /> : null}</span>
       <span className={ui.shotLabel}><strong>镜头 {String(index + 1).padStart(2, "0")}</strong><small>{editorTime(clip.timeline_start_seconds)}–{editorTime(clip.timeline_end_seconds)}</small></span>
     </button>)}</div> : null}
-    <TimelineViewport actions={timelineActions} duration={montage.duration_seconds} time={time} playing={playing} selectedTime={audioSelection?.seconds ?? timelineCue?.start_seconds ?? selected?.timeline_start_seconds} selectionKey={audioSelection?.id ?? timelineCue?.id ?? selectedId} formatTime={editorTime} onScrubChange={active => setScrubbing("timeline", active)} onSeek={value => { onReplayInterruption?.(); seek(value); }}>
+    {mode && <div role="separator" aria-label="时间线高度" aria-orientation="horizontal" tabIndex={0}
+      aria-valuenow={timelineHeight} aria-valuemin={30} aria-valuemax={55} aria-valuetext={`${timelineHeight}%`}
+      className={ui.timelineResize} onPointerDown={event => {
+        if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
+      }} onPointerMove={event => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        const stage = event.currentTarget.parentElement!.getBoundingClientRect();
+        resizeTimeline((stage.bottom - event.clientY) * 100 / stage.height);
+      }} onDoubleClick={() => resizeTimeline(37)} onKeyDown={event => {
+        const next = { ArrowUp: timelineHeight + 2, ArrowDown: timelineHeight - 2, Home: 30, End: 55 }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        resizeTimeline(next);
+      }} />}
+    <TimelineViewport actions={<>{timelineActions}{mode && <VideoTrackTools montage={montage} playhead={time} snapping={snapping}
+      toggleSnap={() => setSnapping(!snapping)} versionId={versionId} busy={busy} draftPending={draftPending}
+      selectedClipId={audioSelection ? null : selectedId} onPreview={onPreview} />}</>} duration={montage.duration_seconds} time={time} playing={playing} selectedTime={audioSelection?.seconds ?? timelineCue?.start_seconds ?? selected?.timeline_start_seconds} selectionKey={audioSelection?.id ?? timelineCue?.id ?? selectedId} formatTime={editorTime} onScrubChange={active => setScrubbing("timeline", active)} onSeek={value => { onReplayInterruption?.(); seek(value); }}>
       {onSelectOverlay && montage.graphic_overlays?.length ? <OverlayTimeline formatTime={editorTime} items={montage.graphic_overlays} duration={montage.duration_seconds} selectedId={selectedOverlayId} disabled={busy} onSelect={onSelectOverlay}/> : null}
-      <VideoTrackEditor montage={montage} versionId={versionId} busy={busy} selectedClipId={audioSelection ? null : selectedId}
-        onSelectClip={clip => { onSelect(clip.id, false); seek(clip.timeline_start_seconds); }}
-        renderThumbnail={clip => <ClipThumbnail clip={clip} taskId={taskId} />} formatTime={editorTime}
+      {subtitleTrack}
+      <VideoTrackEditor playhead={time} snapping={snapping} draftPending={draftPending} montage={montage} versionId={versionId} busy={busy} selectedClipId={audioSelection ? null : selectedId}
+        onSelectClip={selectShot}
+        renderThumbnail={clip => <TimelineThumbnail clip={clip} taskId={taskId} />} formatTime={editorTime}
         onPreview={onPreview} onDraftChange={onDraftChange} />
-      {audioTracks ? audioTracks(subtitleTrack) : <><NarrationWaveformTrack durationSeconds={montage.duration_seconds} taskId={taskId} narrationCacheKey={narrationCacheKey} clips={montage.clips} cues={montage.cues} selectedId={selectedId} onSelect={onSelect} />{subtitleTrack}</>}
+      {audioTracks ? audioTracks(solo, setSolo) : <NarrationWaveformTrack versionId={versionId} durationSeconds={montage.duration_seconds} taskId={taskId} narrationCacheKey={narrationCacheKey} clips={montage.clips} cues={montage.cues} selectedId={selectedId}
+        onSelect={id => {
+          const shot = montage.clips.find(clip => clip.id === id);
+          if (!shot) return;
+          if (onSelect(id, false) !== false) seek((shot.timeline_start_seconds + shot.timeline_end_seconds) / 2, id);
+        }} />}
     </TimelineViewport>
   </div>;
 }
@@ -823,7 +1097,8 @@ function InsertCandidateEditor({ draft, update, candidates, clip, duration, busy
   </section>;
 }
 
-export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartInsert, activeSplitDraft, splitDraftReady = true, onSplitDraftChange, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualSave, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, sourceCutControl }: {
+export function VideoClipInspector({ layoutControls, activeRangeDraft, onRangeDraft, canStartInsert, activeSplitDraft, splitDraftReady = true, onSplitDraftChange, clip, index, count, taskId, versionId, subtitleTracks, personRender, personRenderCapability, portraitAvailable, graphicOverlays, durationSeconds, allClipIds, hasOutput, busy, initialDraft, onDraftStateChange, onPreview, onDraftChange, onReplace, candidates, replacing, onAddSegment, inserting, onPerson, onAddOriginal, onVisualSave, onVisualPreview, getPlayhead, onSelectOverlay, onTemplatePreview, sourceCutControl }: {
+  layoutControls?: ReactNode;
   activeRangeDraft?: InsertDraft;
   onRangeDraft?: (input: InsertDraft, candidateName: string) => void;
   canStartInsert?: () => boolean;
@@ -923,6 +1198,7 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
   return <div className={ui.inspector} aria-label="已选镜头详情">
     <nav className={ui.inspectorTabs} aria-label="镜头详情视图"><button aria-pressed={tab === "properties"} onClick={() => setTab("properties")} type="button">属性</button><button aria-pressed={tab === "source"} onClick={() => setTab("source")} type="button">来源</button></nav>
     {tab === "source" ? <div className={ui.source} data-timeline-version={versionId ?? "uninitialized"}><ClipMedia key={clipMediaKey(clip, taskId)} clip={clip} taskId={taskId} preview bounded className={ui.inspectorImage} /><strong>{clip.person_render_id ? "当前人物口型" : sourceLabel}</strong><dl className={ui.properties}><div><dt>原片起点</dt><dd>{editorTime(clip.source_start_seconds)}</dd></div><div><dt>原片终点</dt><dd>{editorTime(clip.source_end_seconds)}</dd></div><div><dt>成片区间</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div>{getPlayhead ? <div><dt>当前播放头</dt><dd>{currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}</dd></div> : null}</dl>{clip.person_render_id ? <span>根据当前任务配音制作</span> : canLocateSource ? <button className={ui.button} type="button" data-source-range-trigger={sourceDetailsTrigger} onClick={() => openSourceRange(sourceDetailsTrigger)}>查看素材</button> : null}{sourceCutControl ? <button className={ui.button} type="button" disabled={busy} {...sourceCutControl}>截取并保存</button> : null}<h3>选片依据</h3><ul>{clip.match_reasons?.map(reason => <li key={reason}>{reason}</li>)}</ul><span>匹配程度 {clip.match_score.toFixed(2)}</span></div> : <>
+      {layoutControls}
       <dl className={ui.properties}><div><dt>画面用途</dt><dd>{clip.person_render_id ? "人物口型" : clip.role === "a_roll" ? "人物主镜头" : "补充画面"}</dd></div><div><dt>成片位置</dt><dd>{editorTime(clip.timeline_start_seconds)} – {editorTime(clip.timeline_end_seconds)}</dd></div></dl>
       <section className={ui.propertySection}><h3>裁剪</h3><div className={ui.twoFields}><label>起点（秒）<input aria-label={`镜头 ${index + 1} 裁剪起点`} type="number" min={0} step={.1} value={Number.isFinite(start) ? start : ""} disabled={busy || clip.locked} onChange={event => { const value = event.target.value === "" ? Number.NaN : Number(event.target.value); onDraftChange(value !== clip.source_start_seconds || framingChanged); setStart(value); onDraftStateChange?.({ start: value, mode, x, y }); }} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); applyTrim(); } }} /></label><label>终点（秒）<output>{Number.isFinite(start) ? (start + clip.source_end_seconds - clip.source_start_seconds).toFixed(1) : "—"}</output></label></div>
         {trimChanged ? <button className={ui.button} type="button" disabled={!canTrim} onClick={applyTrim}>应用裁剪</button> : null}
@@ -952,7 +1228,7 @@ export function VideoClipInspector({ activeRangeDraft, onRangeDraft, canStartIns
         candidates={candidates} clip={clip} duration={durationSeconds} busy={busy}
         onPreview={onPreview} onDraftChange={onDraftChange} />
         : <p role="status">没有可插入的已审核镜头，请补充素材。</p> : null}
-      {onAddSegment ? <section className={ui.propertySection}><h3>播放头操作</h3><p>当前播放头 {currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}。选择操作后会锁定当前播放头，保存沿现有版本和撤销入口回退。</p><div className={ui.actions}><button className={ui.button} type="button" disabled={busy || clip.locked || currentPlayhead === null} onClick={() => beginPlayheadEdit("insert")}>插入到播放头</button><button className={ui.button} type="button" disabled={busy || clip.locked || currentPlayhead === null} onClick={() => beginPlayheadEdit("overwrite")}>覆盖到播放头</button></div><p id="playhead-edit-capability-note">{currentPlayhead === null ? "请先在时间线中定位播放头。" : "覆盖操作需要明确填写结束位置，服务端会重新校验时间线范围、候选素材和版本。"}</p></section> : null}
+      {onAddSegment ? <section className={ui.propertySection}><h3>播放头操作</h3><p>当前播放头 {currentPlayhead === null ? "未定位" : editorTime(currentPlayhead)}。选择操作后会锁定这个位置，保存后可以撤销。</p><div className={ui.actions}><button className={ui.button} type="button" disabled={busy || clip.locked || currentPlayhead === null} onClick={() => beginPlayheadEdit("insert")}>插入到播放头</button><button className={ui.button} type="button" disabled={busy || clip.locked || currentPlayhead === null} onClick={() => beginPlayheadEdit("overwrite")}>覆盖到播放头</button></div><p id="playhead-edit-capability-note">{currentPlayhead === null ? "请先在时间线中定位播放头。" : "覆盖时，请填写要替换到哪个时间点。"}</p></section> : null}
       {replacing ? candidates.length ? <label className={ui.field}>替换为已审核镜头<AppSelect aria-label="替换为已审核镜头" disabled={busy} value="" onValueChange={newValue => { const candidate = candidates.find(item => `${item.asset_id}:${item.segment_id}` === newValue); if (candidate) onPreview({ operation_type: "ReplaceClip", clip_id: clip.id, asset_id: candidate.asset_id, segment_id: candidate.segment_id, source_start_seconds: candidate.start_seconds }); }}><AppSelectOption value="" disabled>选择候选，应用到草稿</AppSelectOption>{candidates.map(item => <AppSelectOption key={`${item.asset_id}:${item.segment_id}`} value={`${item.asset_id}:${item.segment_id}`}>{item.file_name} · {item.description}</AppSelectOption>)}</AppSelect></label> : <p role="status">没有满足时长的其他可用镜头，请补充素材。</p> : null}
       {clip.needs_confirmation ? <button className={ui.button} disabled={busy} onClick={() => onPreview({ operation_type: "ConfirmClip", clip_id: clip.id })} type="button"><Check size={14} />确认镜头</button> : null}</section>
       {index>0 ? <details className={ui.propertySection}><summary>镜头过渡</summary>

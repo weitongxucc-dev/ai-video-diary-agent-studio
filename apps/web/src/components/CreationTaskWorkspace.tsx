@@ -35,7 +35,7 @@ import type { SourceRevisionRecoveryReceipt } from "@/lib/api/source-revision-re
 import { TaskViewNavigation } from "./creation-task/TaskViewNavigation";
 import { TaskSaveState, TaskOutputActions, TimelineEditingActions, SelectedObjectReferenceAction } from "./creation-task/TaskActions";
 
-import { SubtitleWorkspace } from "./SubtitleWorkspace";
+import { SubtitleCueEditor, SubtitleWorkspace } from "./SubtitleWorkspace";
 import { FirstSubtitleCueEditor } from "./creation-task/FirstSubtitleCueEditor";
 import { GraphicOverlayEditor } from "./GraphicOverlayEditor";
 import { DesktopVoiceRecorder } from "./DesktopVoiceRecorder";
@@ -56,8 +56,10 @@ import { AppShell } from "@/components/AppShell";
 import { taskLlmRefusal, taskLlmRejectedBeforeTurn, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
 import { HomeCommandComposer, type HomeCommandComposerProps } from "@/components/HomeCommandComposer";
 import { getCreationTaskMediaJob, taskMediaJobMatchesContext, getCreationTaskGraphicSources, cancelCreationTaskMediaJob, resolveCreationTaskMediaResponse, TaskMediaJobError, confirmCreationTaskEdit, confirmCreationTaskScript, transferAssistantReplyToScript, confirmCreationTaskTopic, generateCreationTaskPersonRender, generateCreationTaskTopics, getCreationTaskMontageClipCandidates, getCreationTaskTopics, getCreationPlan, getCreationTaskWorkspace, getCreationTaskTimelineVersion, getCreationTaskScriptSections, getCreationTaskEditPreview, setCreationPlanVisibility, setCreationTaskVisibility, initializeCreationTaskTimeline, startCreationExecution, resumeCreationExecution, cancelCreationExecution, previewCreationTaskEdit, sendCreationTaskAssistantTurn, sendMaterialAssistantTurn, previewCompoundSelection, previewCreationTaskExactEdit, applyCreationTaskExactEdit, getCreationTaskEditRequest, selectCreationTaskNarrationVoice, listCreationTaskRecordings, adoptCreationTaskRecording, undoCreationTaskTimeline, redoCreationTaskTimeline } from "@/lib/api";
+import type { SpeechCut } from "./creation-task/SpeechDocument";
 import type { CreationTask, AssistantConversationTurn, CreationTaskQualityCheck, CreationTaskExactEditInput, CreationTaskClipMetadataInput, CreationTaskMetadataSaveInput, CreationTaskEditConfirmResponse, CreationTaskEditPreviewResponse, CreationTaskAssistantTurnResponse, CreationTaskRecording, CreationTaskTopicsResponse, CreationTaskWorkspace as WorkspaceState, CreationExecutionStatus, MontageClipCandidate } from "@/lib/types";
 import styles from "./CreationTaskWorkspace.module.css";
+import { LayoutInspector } from "./creation-task/PictureLayout";
 import { AudioTimelineTracks, AudioTimelineInspector } from "./AudioTimelineEditor";
 import { previewCreationTaskAudio, previewCreationTaskVisual, saveCreationTaskRecording } from "@/lib/api";
 import type { AudioEditInput, VisualEditInput } from "@/lib/types";
@@ -96,11 +98,11 @@ export type Props = {
 };
 
 type CanvasEditInput = Extract<CreationTaskExactEditInput, { operation_type: "ChangeCanvas" }>;
-type MetadataEditInput = CanvasEditInput | CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, { operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead" }>;
+type MetadataEditInput = CanvasEditInput | CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, { operation_type: "RemoveTimelineRanges" | "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead" }>;
 
 function isMetadataSaveInput(input: CreationTaskExactEditInput): input is MetadataEditInput {
   return (input.operation_type === "ConfigureSubtitleTrack" && input.target_language === "en-US")
-    || (input.operation_type==='EditGraphicOverlay'&&input.graphic_overlay?.kind==='template') || ["ChangeCanvas", "EditVideoTrack", "InsertClipAtPlayhead", "OverwriteClipAtPlayhead", "AddFirstSubtitleCue", "UpdateSubtitleCue", "ChangeCrop", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "ReplaceClip", "TrimClip", "SplitClip", "ReorderClip"].includes(input.operation_type);
+    || (input.operation_type==='EditGraphicOverlay'&&input.graphic_overlay?.kind==='template') || ["ChangeCanvas", "RemoveTimelineRanges", "EditVideoTrack", "InsertClipAtPlayhead", "OverwriteClipAtPlayhead", "AddFirstSubtitleCue", "UpdateSubtitleCue", "ChangeCrop", "ChangeClipSpeed", "SetClipLock", "ConfirmClip", "ReplaceClip", "TrimClip", "SplitClip", "ReorderClip"].includes(input.operation_type);
 }
 
 type WorkspaceMetadataSaveInput = MetadataEditInput & Pick<CreationTaskMetadataSaveInput,
@@ -111,6 +113,7 @@ type PendingMetadataSave = {
   taskId: string;
   workspaceId: string;
   input: WorkspaceMetadataSaveInput;
+  awaitingRefresh?: boolean;
   submissionError?: ReturnType<typeof errorDetails>;
 };
 
@@ -128,6 +131,7 @@ function metadataSaveSubject(input: MetadataEditInput): { view: WorkspaceView; a
     case "InsertClipAtPlayhead": return { view: "montage", action: "插入镜头" };
     case "OverwriteClipAtPlayhead": return { view: "montage", action: "覆盖镜头" };
     case "ChangeCanvas": return { view: "montage", action: "应用画幅" };
+    case "RemoveTimelineRanges": return { view: "montage", action: "保存文稿剪辑" };
     case "EditVideoTrack": return { view: "montage", action: "保存视频轨道修改" };
     default: return { view: "montage", action: "保存镜头修改" };
   }
@@ -195,6 +199,28 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const editRequestOperation = useRef<{ taskId: string; memberId: string | null } | null>(null);
   const editRequestIdentity = useLocalMemberIdentity();
   const subtitleStoragePrefix = `subtitle-save:${workspace.task.workspace_id}:${workspace.task.id}:`;
+  const recoverEditingRequests = useCallback((memberId: string) => {
+    try {
+      const stored = sessionStorage.getItem(`${subtitleStoragePrefix}${memberId}`);
+      const pending: PendingMetadataSave | null = stored ? JSON.parse(stored) : null;
+      if (pending && (pending.taskId !== workspace.task.id || pending.workspaceId !== workspace.task.workspace_id
+        || pending.memberId !== memberId || !pending.input.request_id
+        || !isMetadataSaveInput(pending.input))) throw new Error("原保存请求无法读取，请保留此页面并核对原结果。");
+      pendingMetadataSaveRef.current = pending;
+      setPendingMetadataSave(pending);
+    } catch (cause) { editRequestRecoveryError.current = errorDetails(cause); setError(editRequestRecoveryError.current); }
+    try {
+      const stored = sessionStorage.getItem(`timeline-restore:${workspace.task.workspace_id}:${workspace.task.id}:${memberId}`);
+      const pending: PendingTimelineRestore | null = stored ? JSON.parse(stored) : null;
+      if (pending && (pending.taskId !== workspace.task.id || pending.workspaceId !== workspace.task.workspace_id
+        || pending.memberId !== memberId || !pending.input.request_id || !["undo", "redo"].includes(pending.action)))
+        throw new Error("原撤销重做请求无法读取，请保留现场核对。");
+      pendingTimelineRestoreRef.current = pending;
+      setPendingTimelineRestore(pending);
+      if (pending?.submissionError) setNotice(`${pending.action === "undo" ? "撤销" : "重做"}结果尚未核实，请先查询结果。`);
+    } catch (cause) { editRequestRecoveryError.current = errorDetails(cause); setError(editRequestRecoveryError.current); }
+    return Boolean(editRequestRecoveryError.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current);
+  }, [subtitleStoragePrefix, workspace.task.id, workspace.task.workspace_id]);
   useEffect(() => {
     let active = true;
     let identityRevision = 0;
@@ -224,26 +250,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       pendingTimelineRestoreRef.current = null;
       setPendingTimelineRestore(null);
       if (!memberId) { setEditRequestRecoveryReady(true); return; }
-      try {
-        const stored = sessionStorage.getItem(`${subtitleStoragePrefix}${memberId}`);
-        const pending: PendingMetadataSave | null = stored ? JSON.parse(stored) : null;
-        if (pending && (pending.taskId !== workspace.task.id || pending.workspaceId !== workspace.task.workspace_id
-          || pending.memberId !== memberId || !pending.input.request_id
-          || !isMetadataSaveInput(pending.input))) throw new Error("原保存请求无法读取，请保留此页面并核对原结果。");
-        pendingMetadataSaveRef.current = pending;
-        setPendingMetadataSave(pending);
-        if (pending?.submissionError) setError({ ...pending.submissionError, metadataSave: { input: pending.input } });
-      } catch (cause) { editRequestRecoveryError.current = errorDetails(cause); setError(editRequestRecoveryError.current); }
-      try {
-        const stored = sessionStorage.getItem(`timeline-restore:${workspace.task.workspace_id}:${workspace.task.id}:${memberId}`);
-        const pending: PendingTimelineRestore | null = stored ? JSON.parse(stored) : null;
-        if (pending && (pending.taskId !== workspace.task.id || pending.workspaceId !== workspace.task.workspace_id
-          || pending.memberId !== memberId || !pending.input.request_id || !["undo", "redo"].includes(pending.action)))
-          throw new Error("原撤销重做请求无法读取，请保留现场核对。");
-        pendingTimelineRestoreRef.current = pending;
-        setPendingTimelineRestore(pending);
-        if (pending?.submissionError) setError(pending.submissionError);
-      } catch (cause) { editRequestRecoveryError.current = errorDetails(cause); setError(editRequestRecoveryError.current); }
+      recoverEditingRequests(memberId);
       setEditRequestRecoveryReady(editRequestRecoveryError.current === null);
     };
     void editRequestMemberId().then(memberId => { if (identityRevision === 0) restore(memberId); })
@@ -261,7 +268,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       }
     } catch (cause) { setError(errorDetails(cause)); }
     return () => { active = false; unsubscribe?.(); };
-  }, [subtitleStoragePrefix, workspace.task.id, workspace.task.workspace_id, editRequestIdentity.token]);
+  }, [subtitleStoragePrefix, workspace.task.id, workspace.task.workspace_id, editRequestIdentity.token, recoverEditingRequests]);
   const [pendingLocalEdit, setPendingLocalEdit] = useState<PendingLocalEdit | null>(null);
   const pendingLocalEditRef = useRef(pendingLocalEdit);
   pendingLocalEditRef.current = pendingLocalEdit;
@@ -336,11 +343,19 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const [sourceRangeDraft, saveSourceRangeDraft, rangeStorageError] = useSourceRangeDraft(editorMemberTaskScope);
   const [clipSplitDraft, saveClipSplitDraft, splitStorageError] = useClipSplitDraft(editorMemberTaskScope);
   const splitDraftPending = Boolean(clipSplitDraft && !clipSplitDraft.held);
-  const manualDraftEditBlock = splitDraftPending ? "先保留或完成手动分割点，再采用助手修改。"
+  const [speechCuts, setSpeechCuts] = useWorkspaceViewState<SpeechCut[]>(
+    `video.speech:${JSON.stringify([editorMemberTaskScope,workspace.task.id,workspace.task.current_timeline_version_id])}`, []);
+  const speechPending = speechCuts.length > 0;
+  const speechReminder = "请先在极简模式的口播文稿中采用剪辑，或恢复跳过的内容。";
+  const otherManualBlock = splitDraftPending ? "先保留或完成手动分割点，再采用助手修改。"
     : sourceRangeDraft && !sourceRangeDraft.held ? "先保留或完成手动源区间，再采用助手修改。" : undefined;
+  const manualDraftEditBlock = speechPending ? speechReminder : otherManualBlock;
   const initializedDraft = useRef<{ versionId: string; clips: Record<string, VideoClipDraft>; dirty: boolean } | null>(null);
-  const [editorDraft, setEditorDraft] = useWorkspaceViewState(`task:${workspace.task.current_timeline_version_id}.editorDraft`,
+  const [subtitleDraft, setSubtitleDraft] = useWorkspaceViewState<"editing" | "blocked" | null>(
+    `task:${workspace.task.current_timeline_version_id}.professionalSubtitleDraft`, null);
+  const [otherEditorDraft, setEditorDraft] = useWorkspaceViewState(`task:${workspace.task.current_timeline_version_id}.editorDraft`,
     () => initializedDraft.current?.versionId === workspace.task.current_timeline_version_id ? initializedDraft.current.dirty : false);
+  const editorDraft = Boolean(subtitleDraft) || otherEditorDraft || speechPending;
   const currentEditorDraft = useRef(editorDraft);
   currentEditorDraft.current = editorDraft;
   const [clipDrafts, setClipDrafts] = useWorkspaceViewState<Record<string, VideoClipDraft>>(`task:${workspace.task.current_timeline_version_id}.clipDrafts`,
@@ -619,6 +634,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     ?? workspace.subtitle_tracks.find((track) => track.language === "zh-CN")
     ?? workspace.subtitle_tracks[0]
     ?? null;
+  const subtitleSelection = useRef({ track: activeSubtitleTrack, cueId: selectedCueId });
+  subtitleSelection.current = { track: activeSubtitleTrack, cueId: selectedCueId };
   const selectedCueIndex = activeSubtitleTrack?.cues.findIndex((cue) => cue.id === selectedCueId) ?? -1;
   const selectedSubtitleCue = selectedCueIndex >= 0 ? activeSubtitleTrack?.cues[selectedCueIndex] ?? null : null;
   const selectedNarrationSegmentIndex = workspace.narration?.segments.findIndex((segment) => segment.id === selectedNarrationSegmentId) ?? -1;
@@ -921,10 +938,14 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     setActiveView(current => preserveActiveView && canOpenStage(current, next) ? current : defaultWorkspaceView(next));
     setSelectedClipId((current) => next.montage?.clips.some((clip) => clip.id === current) ? current : null);
     setSelectedAudioId(current => next.montage?.audio_timeline?.tracks.some(track => track.id === current || track.clips.some(clip => clip.id === current)) ? current : null);
-    setActiveSubtitleTrackId((current) => next.subtitle_tracks.some((track) => track.id === current)
-      ? current
-      : next.subtitle_tracks.find((track) => track.language === "zh-CN")?.id ?? next.subtitle_tracks[0]?.id ?? null);
-    setSelectedCueId((current) => next.subtitle_tracks.some((track) => track.cues.some((cue) => cue.id === current)) ? current : null);
+    // A new version clones tracks under new IDs. Only carry a cue into its own unambiguous successor.
+    const { track: previous, cueId } = subtitleSelection.current;
+    const tracks = next.subtitle_tracks.filter(track => track.timeline_version_id === next.task.current_timeline_version_id);
+    const matches = tracks.filter(track => track.status === "valid" && track.language === previous?.language
+      && track.source_language === previous.source_language && (!cueId || track.cues.some(cue => cue.id === cueId)));
+    const retained = tracks.find(track => track.id === previous?.id) ?? (matches.length === 1 ? matches[0] : null);
+    setActiveSubtitleTrackId(retained?.id ?? tracks.find(track => track.language === "zh-CN")?.id ?? tracks[0]?.id ?? null);
+    setSelectedCueId(retained?.cues.some(cue => cue.id === cueId) ? cueId : null);
     setSelectedCover((current) => current && (Boolean(next.cover_asset) || next.cover_frame_capability.available));
     setSelectedNarrationSegmentId((current) => next.narration?.segments.some((segment) => segment.id === current) ? current : null);
   }
@@ -1180,7 +1201,25 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     }
   }
 
+  function requireSavedSubtitle() {
+    if (speechPending) {
+      changeEditorMode("simple");
+      setEditorSaveNotice({taskId:task.id,versionId:task.current_timeline_version_id,message:speechReminder});
+      return true;
+    }
+    if (!subtitleDraft) return false;
+    changeEditorMode("pro");
+    setSubtitleDraft("blocked");
+    return true;
+  }
+
+  function revealProfessionalInspector() {
+    if (isEditor && editorMode === "pro" && !panel.inspectorOpen) setResultInspectorRequest(request => request + 1);
+  }
+
   function selectOverlay(id: string|null, movePlayhead = true) {
+    if (requireSavedSubtitle()) return;
+    if (id) revealProfessionalInspector();
     keepCurrentEditorPosition();
     changeEditorDraft(false); setSelectedOverlayId(id); setSelectedAudioId(null);
     if (id) setSelectedCueId(null);
@@ -1189,6 +1228,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectClip(clipId: string, movePlayhead = true) {
+    if (requireSavedSubtitle()) return false;
+    revealProfessionalInspector();
     keepCurrentEditorPosition();
     interruptTitleReplay();
     if(selectedOverlayId){setEditorDraft(false);invalidateEditPreview();}
@@ -1242,11 +1283,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectTimelineCue(cueId: string, trackId: string) {
+    if ((selectedCueId !== cueId || activeSubtitleTrack?.id !== trackId) && requireSavedSubtitle()) return false;
     interruptTitleReplay();
-    setEditorDraft(false);
+    if (selectedCueId !== cueId || activeSubtitleTrack?.id !== trackId) setEditorDraft(false);
     setInserting(false);
     setActiveSubtitleTrackId(trackId);
     selectCue(cueId);
+    revealProfessionalInspector();
   }
 
   function selectNarrationSegment(segmentId: string) {
@@ -1277,7 +1320,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   function openView(view: WorkspaceView) {
     keepCurrentEditorPosition();
-    if (view === activeView) return;
+    if (view === activeView || requireSavedSubtitle()) return;
     if (activeView === "subtitle_cover") setSubtitleFocusRequest(0);
     setSavingTemplate(false);
     setActiveView(view);
@@ -1727,6 +1770,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   function selectAudio(id: string, time?: number) {
+    if (requireSavedSubtitle()) return;
+    revealProfessionalInspector();
     keepCurrentEditorPosition();
     interruptTitleReplay();
     setSelectedOverlayId(null);
@@ -1762,6 +1807,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   async function saveVisualDraft(input: VisualEditInput) {
+    if (speechPending) { setNotice(speechReminder); return; }
     setBusy("edit-preview"); setError(null); setNotice(null); invalidateEditPreview();
     const revision = editContextRevision.current;
     const sequence = ++previewRequestSequence.current;
@@ -1781,6 +1827,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   async function previewAudio(input: AudioEditInput) {
+    if (requireSavedSubtitle()) return;
     setBusy("edit-preview"); setError(null); setNotice(null); invalidateEditPreview();
     const revision = editContextRevision.current;
     const sequence = ++previewRequestSequence.current;
@@ -1907,17 +1954,21 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     if (!owns()) return false;
     if (memberId !== pending.memberId) throw new Error("请切回原成员账号查询这次保存，未重新提交。");
     const receipt = await getCreationTaskEditRequest(pending.taskId, pending.input.request_id).catch(cause => {
-      if (pending.submissionError) throw new Error(`${pending.submissionError.message}；原请求查询：${errorDetails(cause).message}`);
-      throw cause;
+      throw new Error("暂时无法查询这次保存结果。请稍后再查，先不要重复保存。", { cause });
     });
     if (!owns()) return false;
     if (receipt.task_id !== pending.taskId || receipt.request_id !== pending.input.request_id || receipt.phase !== "apply"
       || metadataInputKey(receipt.submitted_input) !== metadataInputKey(pending.input)) {
-      throw new Error("原保存回执与封存输入不一致，请保留原请求核对。");
+      throw new Error("保存记录与这次修改不一致，请先核对作品版本。");
     }
     if (receipt.status !== "recorded" || receipt.result_status_code === null) {
-      setNotice("保存结果尚未核实，请查询原保存结果，不要重新提交。");
-      if (pending.submissionError) setError({ ...pending.submissionError, metadataSave: { input: pending.input } });
+      if (pending.awaitingRefresh) {
+        setNotice("暂时无法重新读取已保存的版本，请稍后再查。");
+        return false;
+      }
+      const message = "保存结果尚未核实，请查询原保存结果，不要重新提交。";
+      if (pending.submissionError) setError({ ...errorDetails(new Error(message)), metadataSave: { input: pending.input } });
+      else setNotice(message);
       return false;
     }
     const detail = receipt.result && "detail" in receipt.result ? receipt.result.detail : null;
@@ -1996,6 +2047,18 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     const playheadRejected = (pending.input.operation_type === "InsertClipAtPlayhead" || pending.input.operation_type === "OverwriteClipAtPlayhead")
       && detail && typeof detail === "object" && "error" in detail && detail.error === "playhead_edit_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_applied";
+    // Only a recorded rejection of this exact request releases the write guard.
+    if (pending.input.operation_type === "RemoveTimelineRanges" && [400,403,404,409,422].includes(receipt.result_status_code)
+      && detail && !(typeof detail === "object" && "error" in detail && detail.error === "edit_request_result_unknown")) {
+      sessionStorage.removeItem(`subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`);
+      pendingMetadataSaveRef.current = null;
+      setPendingMetadataSave(null);
+      setNotice(null);
+      setError({ message: "文稿剪辑未保存。请核对当前作品、轨道锁定状态和素材使用权限。",
+        code: null, impact: "作品未剪短。", repairAction: "核对后再采用剪辑。",
+        metadataSave: {input:pending.input,status:receipt.result_status_code,effect:"not_applied"} });
+      return false;
+    }
     const trackRejected = pending.input.operation_type === "EditVideoTrack" && detail && typeof detail === "object"
       && "error" in detail && detail.error === "video_track_edit_rejected"
       && "submission_effect" in detail && detail.submission_effect === "not_applied";
@@ -2010,7 +2073,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       setPendingMetadataSave(null);
       setNotice(null);
       setError({
-        message: detail.reason,
+        message: subtitleTranslationRejected && receipt.result_status_code === 503 ? "翻译服务暂时不可用。" : detail.reason,
         code: "error" in detail && typeof detail.error === "string" ? detail.error : null,
         impact: "impact" in detail && typeof detail.impact === "string" ? detail.impact : null,
         repairAction: "repair_action" in detail && typeof detail.repair_action === "string" ? detail.repair_action : null,
@@ -2020,32 +2083,57 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       return false;
     }
     if (receipt.result_status_code < 200 || receipt.result_status_code >= 300 || !receipt.result || !("operation" in receipt.result)) {
-      const target = subtitleTranslation || ["AddFirstSubtitleCue", "UpdateSubtitleCue"].includes(pending.input.operation_type) ? "字幕" : pending.input.operation_type==='EditGraphicOverlay'?'动画图层':"镜头";
-      setNotice(`原${target}保存返回 ${receipt.result_status_code}，可能已有写入。请保留原请求，核对版本和${target}；未自动重试。`);
+      const target = pending.input.operation_type === "RemoveTimelineRanges" ? "文稿剪辑" : subtitleTranslation || ["AddFirstSubtitleCue", "UpdateSubtitleCue"].includes(pending.input.operation_type) ? "字幕" : pending.input.operation_type==='EditGraphicOverlay'?'动画图层':"镜头";
+      setNotice(`${target}是否已保存还不能确定。请查询原保存结果，再核对作品版本。`);
       await refresh(true, () => owns());
       return false;
     }
     const base = currentWorkspace.current;
-    if (pending.input.operation_type === "ChangeCanvas") {
-      const operation = receipt.result.operation;
-      if (operation.operation_type !== "ChangeCanvas" || operation.status !== "applied" ||
-          operation.task_id !== pending.taskId || operation.workspace_id !== pending.workspaceId ||
-          operation.base_version_id !== pending.input.expected_timeline_version_id ||
-          !operation.result_version_id || operation.result_version_id === operation.base_version_id) {
-        throw new Error("画幅保存回执与原版本不一致，请核对原请求。");
-      }
-      await refresh(true, () => owns());
+    const operation = receipt.result.operation;
+    if (operation.operation_type !== pending.input.operation_type || operation.status !== "applied" ||
+        operation.task_id !== pending.taskId || operation.workspace_id !== pending.workspaceId ||
+        operation.base_version_id !== pending.input.expected_timeline_version_id ||
+        !operation.result_version_id || operation.result_version_id === operation.base_version_id) {
+      throw new Error("保存记录与这次修改不一致，请先核对作品版本。");
+    }
+    const matchesSave = (current: WorkspaceState["task"]) => current.workspace_id === pending.workspaceId
+      && current.id === pending.taskId && (current.current_timeline_version_id === operation.result_version_id
+        || current.timeline_sequence > pending.input.expected_timeline_sequence + 1);
+    const keepForRefresh = () => {
       if (!owns()) return false;
-      const updated = currentWorkspace.current.task;
-      if (updated.current_timeline_version_id !== operation.result_version_id &&
-          updated.timeline_sequence <= pending.input.expected_timeline_sequence + 1) {
-        setNotice("原画幅保存回执已读回，当前版本尚未刷新。请查询原保存结果。");
-        return false;
+      const saved = { ...pending, awaitingRefresh: true };
+      pendingMetadataSaveRef.current = saved;
+      setPendingMetadataSave(saved);
+      const key = `subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`;
+      try {
+        const stored = sessionStorage.getItem(key);
+        if (stored && (JSON.parse(stored) as PendingMetadataSave).input.request_id === pending.input.request_id) {
+          sessionStorage.setItem(key, JSON.stringify(saved));
+          setNotice(null);
+        } else {
+          setNotice("本机保存记录已变化，请在关闭前核对作品版本。");
+        }
+      } catch {
+        setNotice("本机无法记录这次保存结果，请在关闭前核对作品版本。");
       }
-      sessionStorage.removeItem(`subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`);
-      pendingMetadataSaveRef.current = null;
-      setPendingMetadataSave(null);
-      setError(null);
+      return false;
+    };
+    try { await refresh(true, next => owns() && matchesSave(next.task)); }
+    catch { return keepForRefresh(); }
+    if (!owns()) return false;
+    const updated = currentWorkspace.current.task;
+    if (!matchesSave(updated)) return keepForRefresh();
+    if (pending.input.operation_type === "UpdateSubtitleCue") setSubtitleDraft(null);
+    sessionStorage.removeItem(`subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`);
+    pendingMetadataSaveRef.current = null;
+    setPendingMetadataSave(null);
+    setError(null);
+    if (pending.input.operation_type === "RemoveTimelineRanges" && updated.current_timeline_version_id !== operation.result_version_id) {
+      setEditorSaveNotice({ taskId: updated.id, versionId: updated.current_timeline_version_id,
+        message: "文稿剪辑已保存，作品已有后续修改。请在历史版本中核对。" });
+      return true;
+    }
+    if (pending.input.operation_type === "ChangeCanvas") {
       if (updated.current_timeline_version_id === operation.result_version_id && operation.base_version_id) {
         setVerifiedCanvas({ taskId: pending.taskId, baseVersionId: operation.base_version_id, resultVersionId: operation.result_version_id });
         setNotice("画幅已保存为新版本，成片和封面需要重新制作。");
@@ -2054,11 +2142,6 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       }
       return true;
     }
-    await refresh(true, () => owns());
-    if (!owns()) return false;
-    sessionStorage.removeItem(`subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`);
-    pendingMetadataSaveRef.current = null;
-    setPendingMetadataSave(null);
     if (sourceRangeDraft && (pending.input.operation_type === "InsertClipAtPlayhead" || pending.input.operation_type === "OverwriteClipAtPlayhead")
         && pending.input.expected_timeline_version_id === sourceRangeDraft.versionId
         && sourceRangeDraft.input.range.candidateKey === `${pending.input.asset_id}:${pending.input.segment_id}`
@@ -2076,7 +2159,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       const draftKey = `${pending.taskId}:${pending.input.clip_id}`;
       setClipDrafts(current => { const next = { ...current }; delete next[draftKey]; return next; });
     }
-    const savedSubject = subtitleTranslation ? "英文字幕" : pending.input.operation_type === "AddFirstSubtitleCue"
+    const savedSubject = pending.input.operation_type === "RemoveTimelineRanges" ? "文稿剪辑" : subtitleTranslation ? "英文字幕" : pending.input.operation_type === "AddFirstSubtitleCue"
       ? "首条字幕" : pending.input.operation_type === "UpdateSubtitleCue" ? "字幕修改"
       : pending.input.operation_type === "EditGraphicOverlay" ? "动画修改" : "镜头修改";
     setNotice(savedSubject + "已保存，可撤销。" + (editExecutionReadinessMessage(receipt.result.execution_readiness) ?? ""));
@@ -2090,9 +2173,13 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     editRequestOperation.current = operation;
     const owns = () => currentTaskId.current === pending.taskId && editRequestOperation.current === operation
       && editRequestScope.current === `subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`;
-    setBusy("edit-confirm"); setError(null);
+    setBusy("edit-confirm"); setError(null); setNotice(null);
     try { await readMetadataSave(pending, owns); }
-    catch (cause) { if (owns()) setError({ ...errorDetails(cause), metadataSave: { input: pending.input } }); }
+    catch (cause) {
+      if (!owns()) return;
+      if (pending.awaitingRefresh) setNotice("暂时无法重新读取已保存的版本，请稍后再查。");
+      else setError({ ...errorDetails(cause), metadataSave: { input: pending.input } });
+    }
     finally {
       // Release only this operation's busy slot; an old response cannot clear a successor's slot.
       if (editRequestOperation.current === operation) {
@@ -2102,9 +2189,27 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     }
   }
 
+  function timelineWriteInProgress() {
+    return busy !== null || Boolean(editRequestRecoveryError.current
+      || editRequestOperation.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current);
+  }
+
+  function baseStillCurrent(base: WorkspaceState["task"]) {
+    const current = currentWorkspace.current.task;
+    if (current.workspace_id === base.workspace_id && current.id === base.id
+      && current.current_timeline_version_id === base.current_timeline_version_id
+      && current.timeline_sequence === base.timeline_sequence) return true;
+    setNotice("作品已更新，请核对最新版本后再操作。");
+    return false;
+  }
+
   async function saveMetadataEdit(input: MetadataEditInput, expectedVersionId?: string) {
-    if (editRequestOperation.current || pendingMetadataSaveRef.current || busy !== null) return false;
-    if (editRequestRecoveryError.current) return false;
+    if (timelineWriteInProgress()) return false;
+    const savesSelectedCue = input.operation_type === "UpdateSubtitleCue" && input.cue_id === selectedCueId
+      && input.track_id === activeSubtitleTrack?.id && !input.confirm_review;
+    if (input.operation_type === "RemoveTimelineRanges") {
+      if (!speechPending || otherManualBlock || subtitleDraft || otherEditorDraft || timelineWriteBlocked) return false;
+    } else if (!savesSelectedCue && requireSavedSubtitle()) return false;
     const taskSnapshot = currentWorkspace.current.task;
     if (expectedVersionId !== undefined && taskSnapshot.current_timeline_version_id !== expectedVersionId) return false;
     // Do not create a request locator for a command known to lack its required base.
@@ -2122,18 +2227,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     try {
       const memberId = await editRequestMemberId();
       operation.memberId = memberId;
-      if (!owns()) return false;
+      if (!owns() || !baseStillCurrent(taskSnapshot) || recoverEditingRequests(memberId)) return false;
       const subtitleStorageKey = `subtitle-save:${taskSnapshot.workspace_id}:${taskSnapshot.id}:${memberId}`;
-      const stored = sessionStorage.getItem(subtitleStorageKey);
-      if (stored) {
-        const original: PendingMetadataSave = JSON.parse(stored);
-        if (original.taskId !== taskSnapshot.id || original.workspaceId !== taskSnapshot.workspace_id || original.memberId !== memberId)
-          throw new Error("原保存请求与当前任务或成员不一致，没有提交。");
-        pendingMetadataSaveRef.current = original;
-        setPendingMetadataSave(original);
-        setNotice("这次保存已有原请求，请先查询原保存结果。");
-        return false;
-      }
       const pending: PendingMetadataSave = { memberId, taskId: taskSnapshot.id, workspaceId: taskSnapshot.workspace_id,
         input: JSON.parse(JSON.stringify({ ...input, request_id: crypto.randomUUID(),
           expected_timeline_version_id: taskSnapshot.current_timeline_version_id,
@@ -2151,7 +2246,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         pending.submissionError = errorDetails(cause);
         sessionStorage.setItem(subtitleStorageKey, JSON.stringify(pending));
         if (!owns()) return false;
-        setPendingMetadataSave({ ...pending }); setError({ ...pending.submissionError, metadataSave: { input: pending.input } });
+        setPendingMetadataSave({ ...pending });
       }
       return await readMetadataSave(pending, owns);
     } catch (cause) {
@@ -2173,6 +2268,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   async function previewExactEdit(input: CreationTaskExactEditInput, media = false) {
     if (isMetadataSaveInput(input) && !media) return saveMetadataEdit(input);
+    if (requireSavedSubtitle()) return false;
     if (busy !== null) return false;
     const base = currentWorkspace.current;
     setBusy("edit-confirm"); setError(null); setNotice(null); invalidateEditPreview();
@@ -2232,11 +2328,15 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     if (!owns()) return;
     if (receipt.status === "applied" || receipt.status === "refused") clearTimelineRestore(pending, owns);
     if (receipt.status === "applied") {
-      setClipDrafts({}); setSelectedCueId(null); setSelectedNarrationSegmentId(null); setSelectedCover(false);
+      setClipDrafts({}); setSelectedNarrationSegmentId(null); setSelectedCover(false);
       setNotice("原修改的撤销或重做已保存。" + (editExecutionReadinessMessage(receipt.execution_readiness) ?? ""));
     } else {
       setNotice(receipt.failure?.reason ?? (receipt.status === "refused" ? "原操作因冲突被拒绝。" : "原结果尚未核实，请继续查询原请求。"));
     }
+  }
+
+  function restoreReadIssue(action: PendingTimelineRestore["action"]) {
+    return errorDetails(new Error(`暂时无法查询${action === "undo" ? "撤销" : "重做"}结果。请稍后再查，先不要重复操作。`));
   }
 
   async function queryTimelineRestore() {
@@ -2248,7 +2348,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       && editRequestScope.current === `subtitle-save:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`;
     setBusy("undo"); setError(null);
     try { await readTimelineRestore(pending, owns); }
-    catch (cause) { if (owns()) setError(errorDetails(cause)); }
+    catch { if (owns()) setError(restoreReadIssue(pending.action)); }
     finally {
       if (editRequestOperation.current === operation) {
         editRequestOperation.current = null;
@@ -2258,8 +2358,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }
 
   async function undoTimeline(redo = false, targetOperationId?: string) {
-    if (editRequestOperation.current || busy !== null) return;
-    if (pendingTimelineRestoreRef.current) { setNotice("原撤销重做请求等待核对，请先查询原结果。"); return; }
+    if (timelineWriteInProgress() || requireSavedSubtitle()) return;
     const taskSnapshot = currentWorkspace.current.task;
     const operation: { taskId: string; memberId: string | null } = { taskId: taskSnapshot.id, memberId: null };
     editRequestOperation.current = operation;
@@ -2272,16 +2371,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     try {
       const memberId = await editRequestMemberId();
       operation.memberId = memberId;
-      if (!owns()) return;
+      if (!owns() || !baseStillCurrent(taskSnapshot) || recoverEditingRequests(memberId)) return;
       const key = `timeline-restore:${taskSnapshot.workspace_id}:${taskSnapshot.id}:${memberId}`;
-      const stored = sessionStorage.getItem(key);
-      if (stored) {
-        const original: PendingTimelineRestore = JSON.parse(stored);
-        if (original.taskId !== taskSnapshot.id || original.workspaceId !== taskSnapshot.workspace_id || original.memberId !== memberId)
-          throw new Error("原撤销重做请求与当前任务或成员不一致，没有提交。");
-        pendingTimelineRestoreRef.current = original; setPendingTimelineRestore(original);
-        setNotice("原撤销重做请求等待核对，请先查询原结果。"); return;
-      }
       pending = { taskId: taskSnapshot.id, workspaceId: taskSnapshot.workspace_id, memberId, action: redo ? "redo" : "undo",
         input: { request_id: crypto.randomUUID(), ...(targetOperationId ? { target_operation_id: targetOperationId } : {}),
           expected_timeline_version_id: taskSnapshot.current_timeline_version_id, expected_timeline_sequence: taskSnapshot.timeline_sequence } };
@@ -2294,21 +2385,28 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       writeReturned = true;
       await readTimelineRestore(pending, owns);
     } catch (cause) {
-      let reported = cause;
+      const action = redo ? "重做" : "撤销";
+      let issue = writeReturned ? restoreReadIssue(redo ? "redo" : "undo")
+        : errorDetails(new Error(`本次${action}未提交。请检查登录状态和本机可用空间后重试。`));
       if (pending && postStarted && !writeReturned) {
         try {
           if (cause instanceof CreationPlanApiError && ["not_submitted", "rejected"].includes(cause.submissionEffect ?? "")) {
             clearTimelineRestore(pending, owns);
+            const outcome = cause.submissionEffect === "not_submitted" ? "未提交" : "未应用";
+            issue = errorDetails(new Error(`本次${action}${outcome}。请核对作品版本后重试。`));
           } else {
+            issue = errorDetails(new Error(`${action}结果尚未核实，请先查询结果。`));
             pending.submissionError = errorDetails(cause);
             sessionStorage.setItem(`timeline-restore:${pending.workspaceId}:${pending.taskId}:${pending.memberId}`, JSON.stringify(pending));
           }
-        } catch (storageCause) { reported = storageCause; }
+        } catch {
+          issue = errorDetails(new Error(`无法在本机更新${action}记录。请先核对作品版本，避免重复操作。`));
+        }
       }
       if (owns()) {
-        const details = errorDetails(reported);
-        setError(!postStarted ? { ...details, message: `本次撤销重做没有提交：${details.message}` } : details);
-        await refresh(true, () => owns()).catch(() => undefined);
+        setError(issue);
+        try { await refresh(true, () => owns()); }
+        catch { if (owns()) setError({ ...issue, message: issue.message + " 作品暂时无法刷新，请稍后重新打开。" }); }
       }
     } finally {
       if (editRequestOperation.current === operation) {
@@ -2335,7 +2433,11 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
   const [segmentsOpen, setSegmentsOpen] = useState(false);
   const isEditor = activeView === "montage";
-  const visibleEditorSaveNotice = editorSaveNotice?.taskId === task.id
+  const [editorMode, setEditorMode] = useWorkspaceViewState<"simple" | "pro">(
+    `task:${editorMemberTaskScope ?? task.id}.editorMode`, "simple");
+  const timelineWriteBlocked = !editRequestRecoveryReady || Boolean(pendingMetadataSave || pendingTimelineRestore);
+  const visibleEditorSaveNotice = subtitleDraft === "blocked" ? "这句字幕还没保存。请先保存或还原本句，再继续操作。"
+    : editorSaveNotice?.taskId === task.id
     && editorSaveNotice.versionId === task.current_timeline_version_id ? editorSaveNotice.message : null;
   const hasTimeline = Boolean(workspace.montage);
   const selectedClip = selectedClipIndex >= 0 ? workspace.montage?.clips[selectedClipIndex] : undefined;
@@ -2430,13 +2532,35 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
       sourceCutControl={sourceCutControl}
     />
     : undefined;
-  const subtitleInspector = selectedSubtitleCue || selectedCover
+  function openSubtitleWorkspace(id: string, trackId: string) {
+    const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId });
+    if (message) setNotice(message);
+  }
+  const subtitleInspector = isEditor && editorMode === "pro" && selectedSubtitleCue && activeSubtitleTrack?.status === "valid"
+    && activeSubtitleTrack.timeline_version_id === task.current_timeline_version_id
+    ? <SubtitleCueEditor compact key={`${task.id}:${task.current_timeline_version_id}:${activeSubtitleTrack.id}:${selectedSubtitleCue.id}`}
+        versionId={task.current_timeline_version_id} cue={selectedSubtitleCue} index={selectedCueIndex}
+        track={activeSubtitleTrack} tracks={workspace.subtitle_tracks} busy={busy !== null || timelineWriteBlocked}
+        onSeek={positionAudioListen} onOpenWorkspace={() => openSubtitleWorkspace(selectedSubtitleCue.id, activeSubtitleTrack.id)}
+        onDraftChange={(dirty = true) => {
+          markReplayEditorInteraction();
+          setSubtitleDraft(dirty ? "editing" : null);
+        }} onPreview={input => void previewExactEdit(input)} />
+    : selectedSubtitleCue || selectedCover
     ? <SubtitleCoverInspector selectedCover={selectedCover} selectedCue={selectedSubtitleCue} selectedTrack={activeSubtitleTrack} cover={workspace.cover_asset} translationCapability={workspace.subtitle_translation_capability} frameCapability={workspace.cover_frame_capability} imageCapability={workspace.image_generation_capability} />
     : undefined;
+  const pendingClipTrim = hasPendingClipTrim(task.id, workspace.montage?.clips ?? [], clipDrafts);
+  const otherDraft = Boolean(subtitleDraft || otherEditorDraft || otherManualBlock || clipDraftChanged || pendingClipTrim || editPreview || timelineWriteBlocked);
+  const pictureEditBlocked = speechPending || otherDraft;
+  const selectedLane = workspace.montage?.video_tracks?.find(track=>track.id===(selectedClip?.video_track_id??"v1"));
   const inspector = isEditor
     ? selectedOverlay ? <GraphicOverlayEditor onMediaPreview={input=>void previewExactEdit(input,true)} taskId={task.id} versionId={task.current_timeline_version_id} items={workspace.montage!.graphic_overlays??[]} selectedId={selectedOverlay.id} onSelect={selectOverlay} duration={workspace.montage!.duration_seconds} busy={busy!==null} onPreview={input=>void previewExactEdit(input)} onDraftChange={() => changeEditorDraft(true)} />
     : selectedAudioTrack ? <AudioTimelineInspector track={selectedAudioTrack} clip={selectedAudioClip} versionId={task.current_timeline_version_id} playhead={audioPlayhead} busy={busy !== null} onPreview={input=>void previewAudio(input)} onDraftChange={() => changeEditorDraft(true)} />
     : selectedClip ? <VideoClipInspector
+      layoutControls={selectedLane && workspace.montage?.picture_spans?.length && task.current_timeline_version_id ?
+        <LayoutInspector key={`${task.current_timeline_version_id}:${selectedClip.id}`} clip={selectedClip}
+          disabled={Boolean(busy || pictureEditBlocked || selectedClip.locked || selectedLane.locked || !selectedLane.visible)}
+          save={input=>void previewExactEdit(input)}/> : null}
       activeRangeDraft={sourceRangeDraft && !sourceRangeDraft.held && sourceRangeDraft.clipId === selectedClip.id
         && sourceRangeDraft.versionId === task.current_timeline_version_id ? sourceRangeDraft.input : undefined}
       activeSplitDraft={selectedClipSplitDraft?.seconds}
@@ -2618,7 +2742,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   const historyControl = {
     "aria-controls": historyPanelId, "aria-expanded": historyOpen, onClick: toggleHistory, onKeyDown: escapeHistory,
   };
-  const timelineActions = isEditor ? <TimelineEditingActions busy={busy !== null} canUndo={Boolean(task.can_undo)} canRedo={Boolean(task.can_redo)} onUndo={() => { void undoTimeline(); }} onRedo={() => { void undoTimeline(true); }} onRecord={() => setRecordingOpen(true)} historyControl={historyControl} onCompare={compareSelectedClip} referenceAction={selectedReferenceAction} /> : undefined;
+  const timelineActions = isEditor ? <TimelineEditingActions busy={busy !== null} blockedReason={speechPending ? speechReminder : undefined} canUndo={!timelineWriteBlocked && Boolean(task.can_undo)} canRedo={!timelineWriteBlocked && Boolean(task.can_redo)} onUndo={() => { void undoTimeline(); }} onRedo={() => { void undoTimeline(true); }} onRecord={() => setRecordingOpen(true)} historyControl={historyControl} onCompare={compareSelectedClip} referenceAction={selectedReferenceAction} /> : undefined;
   function openEditingView(view: WorkspaceView) {
     panel.revealTaskPanel();
     openView(view);
@@ -2634,11 +2758,22 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
   }, [requestedReviewTask]);
 
   const [resultInspectorRequest, setResultInspectorRequest] = useState(0);
+  const [dismissInspector, setDismissInspector] = useState(0);
+  function changeEditorMode(mode: "simple" | "pro") {
+    setEditorMode(mode);
+    if (mode === "pro") setResultInspectorRequest(request => request + 1);
+    else if (!localConfirmation) {
+      panel.revealTaskPanel();
+      setResultInspectorRequest(0);
+      setDismissInspector(request => request + 1);
+    }
+  }
   const [stageDetailsRequest, setStageDetailsRequest] = useState<object | null>(null);
 
   const [scriptResultFocus, setScriptResultFocus] = useState<{ id: string; request: number } | null>(null);
 
   function locateSavedEdit(current: WorkspaceState, target: TimelineEditTarget, seconds?: number) {
+    if (requireSavedSubtitle()) return;
     if (target.kind === "title") {
       const overlay = current.montage?.graphic_overlays?.find(item => item.id === target.id);
       if (!overlay) return "当前版本找不到这次修改的标题，请在版本历史中核对。";
@@ -2974,7 +3109,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     } : undefined} />;
   const visualAdoptionResolving = !editRequestRecoveryReady || !editorMemberTaskScope;
   const visualAdoptionBlocked = Boolean(manualDraftEditBlock || editorDraft || clipDraftChanged
-    || hasPendingClipTrim(task.id, workspace.montage?.clips ?? [], clipDrafts) || editPreview || pendingMetadataSave
+    || pendingClipTrim || editPreview || pendingMetadataSave
     || pendingTimelineRestore || busy !== null || recordingOpen || sharingOpen || segmentsOpen || comparing);
   const fixedAnimationPanel = showVisualTemplateLink ? (
     !visualTemplatePin || !hasSavedTimeline(workspace) || visualAdoptionResolving || visualAdoptionBlocked
@@ -3004,8 +3139,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
     onChosen={chosen => setPreviewSteps({ proposalId: editPreview.proposal.id, chosen })}
     onSelectionPreview={indices => void reviseCompoundSelection(indices)} /> : null;
   return (
-    <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? clipDraftKey : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
-      toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || splitDraftPending || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
+    <AppShell editingPane={hasTimeline && !isEditor ? activeView : undefined} closeBlockedReason={speechPending ? speechReminder : recordingOpen ? "录音窗口仍打开，请先保存或结束录音，再关闭作品页签。" : undefined} assistantContext={taskAssistantProps} inspectorOpenKey={resultInspectorRequest ? `edit-result:${resultInspectorRequest}` : undefined} inspectorConfirmation={inspectorConfirmation} inspectorConfirmationKey={localConfirmation ? editPreview?.proposal.id : undefined} conversation={conversation} creationTasks={shellTasks} inspector={inspector} quickInspector={quickInspector} quickInspectorKey={quickInspector ? `${clipDraftKey}:${dismissInspector}` : undefined} quickInspectorLabel={quickInspector ? `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")} 快速编辑` : undefined} editorLayout={hasTimeline} toolbar={<div className={editorUi.toolbarTitle}><h1>{task.name}</h1><span aria-label="当前作品版本">{task.current_timeline_version_id ? `作品版本 #${task.timeline_sequence}` : "作品版本尚未建立"}</span></div>}
+      toolbarActions={<><TaskSaveState busy={busy !== null} pending={Boolean(editPreview)} dirty={Boolean(editorDraft || splitDraftPending || quickInspector && clipDraftChanged)} saved={isEditor} /><TaskOutputActions shareOpen={sharingOpen} onShare={() => setSharingOpen(true)} onSave={isEditor ? () => { void saveVideoFromEditor(); } : undefined} busy={busy !== null} blockedReason={speechPending ? speechReminder : undefined} canSave={Boolean(task.output_ready && workspace.montage?.output_url)} /></>} inspectorTitle={isEditor ? selectedSubtitleCue ? "字幕详情" : selectedOverlay ? selectedEditContext?.label : selectedAudioTrack ? selectedAudioClip?.name ?? selectedAudioTrack.name : `镜头 ${String(selectedClipIndex + 1).padStart(2, "0")}` : activeView === "subtitle_cover" ? "当前选择" : "任务详情"} workspaceStatus={workspaceStatus}>
       {fixedAnimationPanel}
       {recordingOpen ? <HomeCardDialog title="电脑录音" onClose={() => setRecordingOpen(false)}>
         {confirmedScript ? <><p>录音提词：以下按页显示已确认文案，不是全文载入。</p><ConfirmedScriptView script={confirmedScript}/></> : null}
@@ -3032,7 +3167,11 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             if (currentTaskId.current !== result.task_id) return;
             await refresh(true, (next) => next.task.id === result.task_id && next.task.timeline_sequence >= result.result_sequence);
           }} /> : null}
-        {workspace.montage ? <div className={styles.persistentStage} ref={persistentStage} hidden={comparing}><MediaVisibility visible={!comparing}><VideoEditingStage replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={(id, trackId) => { const message = locateSavedEdit(workspace, { kind: "subtitle", id, trackId }); if (message) setNotice(message); }} timelineActions={timelineActions} canvasOpen={isEditor && canvasOpenTask === task.id} onCanvasOpenChange={open => {
+        {workspace.montage ? <div className={styles.persistentStage} ref={persistentStage} hidden={comparing}><MediaVisibility visible={!comparing}><VideoEditingStage
+          mode={isEditor ? editorMode : undefined} onModeChange={isEditor ? changeEditorMode : undefined}
+          speechDraft={{cuts:speechCuts,change:next=>{ setEditorSaveNotice(null); setSpeechCuts(next); },blocked:otherDraft || !editorMemberTaskScope}}
+          draftPending={pictureEditBlocked} narrationReference={workspace.narration?.audio_reference}
+          replayStatus={replayStatus} onReplayInterruption={handlePlaybackInteraction} replayRequest={titleReplayRequest} replayPermissionRef={replayPermissionRef} titleReplay={visibleLocalEdit?.kind === "title" ? { ...visibleLocalEdit.replay, mediaReady: titlePublicationReady } : undefined} seekRequest={timelineFocus?.versionId === task.current_timeline_version_id ? timelineFocus : undefined} audioSelection={selectedAudioTrack ? { id: selectedAudioId!, seconds: selectedAudioClip ? selectedAudioClip.timeline_start_ms / 1000 : undefined } : undefined} selectedSubtitle={selectedEditContext?.kind === "cue" && activeSubtitleTrack ? { cueId: selectedEditContext.id, trackId: activeSubtitleTrack.id } : undefined} onSelectSubtitle={selectTimelineCue} onEditSubtitle={openSubtitleWorkspace} timelineActions={timelineActions} canvasOpen={isEditor && canvasOpenTask === task.id} onCanvasOpenChange={open => {
           if (open) { setHistoryTask(null); hideSourceCut(); }
           setCanvasOpenTask(open ? task.id : null);
         }}
@@ -3041,7 +3180,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           canvasSaveError={metadataError?.input.operation_type === "ChangeCanvas" ? error?.message : undefined}
           canvasPending={pendingMetadataSave?.input.operation_type === "ChangeCanvas"} onReadCanvas={() => void queryMetadataSave()}
           appliedCanvas={verifiedCanvas?.taskId === task.id ? verifiedCanvas : null}
-          onApplyCanvas={isEditor ? saveMetadataEdit : undefined} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? subtitleTrack => <AudioTimelineTracks sharedTimeScale subtitleTrack={subtitleTrack} onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={comparing ? null : replayProductionAction} /></MediaVisibility></div> : null}
+          onApplyCanvas={isEditor ? saveMetadataEdit : undefined} selectedOverlayId={selectedOverlayId} onSelectOverlay={selectOverlay} onDraftChange={() => markReplayEditorInteraction()} busy={busy !== null} onPreview={input=>previewExactEdit(input)} audioTracks={workspace.montage.audio_timeline ? (solo,setSolo) => <AudioTimelineTracks soloIds={solo} onSolo={setSolo} sharedTimeScale onListenPosition={positionAudioListen} key={`${task.id}:${task.current_timeline_version_id}`} taskId={task.id} versionId={task.current_timeline_version_id} audioTimeline={workspace.montage!.audio_timeline!} durationSeconds={workspace.montage!.duration_seconds} selectedId={selectedAudioId} playhead={audioPlayhead} onSelect={selectAudio} onPreview={input=>void previewAudio(input)} busy={busy !== null} /> : undefined} taskId={task.id} versionId={task.current_timeline_version_id} narrationCacheKey={task.narration_cache_key}
+          montage={workspace.montage.output_url && !hasReviewOutput ? { ...workspace.montage, output_url: null } : workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} selectedId={selectedClipId} onSelect={selectClip} onPosition={updatePlayhead} videoRef={montageVideoRef} initialTime={playheadRef.current ?? 0} renderAction={comparing ? null : replayProductionAction} /></MediaVisibility></div> : null}
         {sourceCutTarget && currentSourceCut ? <SourceClipCutPanel draftKey={currentSourceCut.key} id={sourceCutPanelId}
           open={sourceCutOpen} active={isEditor && !comparing && workbenchPage?.active !== false}
           onClose={closeSourceCut} onKeyDown={escapeSourceCut} target={sourceCutTarget} currentVersionId={task.current_timeline_version_id}
@@ -3061,7 +3201,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         <TimelineHistoryPanel key={historyScope} id={historyPanelId} open={historyOpen}
           active={!comparing && workbenchPage?.active !== false && (isEditor || activeView === "review")}
           taskId={task.id} currentVersionId={task.current_timeline_version_id} onClose={closeHistory} onKeyDown={escapeHistory}
-          restoreBusy={busy !== null || Boolean(pendingTimelineRestore)} onRestore={(operationId, redo) => void undoTimeline(redo, operationId)} />
+          restoreBusy={busy !== null || timelineWriteBlocked} onRestore={(operationId, redo) => void undoTimeline(redo, operationId)} />
         {sourceRangeDraft && <section aria-label="手动源区间草稿">
           <strong>{sourceRangeDraft.input.target.operation === "insert" ? "插入" : "覆盖"}草稿 · {sourceRangeDraft.candidateName}</strong>
           <p>源入点 {sourceRangeDraft.input.range.start || "待填写"} 秒 · 源出点 {sourceRangeDraft.input.range.end || "待填写"} 秒 · 播放头 {sourceRangeDraft.input.target.seconds} 秒
@@ -3091,7 +3231,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
           setCanvasOpenTask(null);
           setHistoryTask(null);
           hideSourceCut();
-        }} actionLabel={workspaceIssue || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(workspaceIssue || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={executionError?.readIssue && !taskFailure ? "制作信息待核对" : taskFailure || executionError ? "制作未完成" : workspaceIssue ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
+        }} actionLabel={workspaceIssue || executionError ? "查看原因" : localConfirmation ? "查看修改" : execution?.job?.status === "running" || execution?.job?.status === "queued" ? "查看进度" : task.output_ready ? "检查成片" : "制作与检查"} revealReason={detailsRevealReason} compact={hasTimeline && isEditor} attention={Boolean(workspaceIssue || executionError || task.stage_status === "failed" || task.stage_status === "waiting_for_user" || localConfirmation || pendingMetadataSave || pendingTimelineRestore)} status={executionError?.readIssue && !taskFailure ? "制作信息待核对" : taskFailure || executionError ? "制作未完成" : workspaceIssue ? metadataErrorTitle ?? "修改未完成" : (pendingMetadataSave?.awaitingRefresh ? "已保存，作品尚未刷新" : pendingMetadataSave || pendingTimelineRestore ? "操作结果待核对" : execution?.job?.status === "running" ? "后台制作中" : execution?.job?.status === "queued" ? "制作已排队" : localConfirmation ? "修改方案待确认" : task.stage_status === "failed" ? task.stage_reason ?? "制作未完成" : creationTaskShortStatus(task.stage_status, task.stage))}>
         <MediaVisibility visible={!auxiliaryHidden}><TabsContent value={activeView} hidden={auxiliaryHidden} ref={setStageScrollNode}
           onWheelCapture={() => pendingStageScroll.current?.()}
           onPointerDownCapture={event => {
@@ -3126,7 +3266,9 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
         {notice ? <div className={isEditor ? editorUi.feedback : styles.notice} role="status">{!pendingMetadataSave ? <CheckCircle2 size={17} aria-hidden /> : null}{notice}</div> : null}
         {savedEditSource?.taskId === task.id && savedEditSource.versionId === task.current_timeline_version_id
           ? <EditSourcePages intent={savedEditSource.intent}/> : null}
-        {pendingMetadataSave?.taskId === task.id ? <div role="status">保存结果待核对。原输入已保留，不会重复提交。<Button variant="outline" disabled={busy !== null} onClick={() => void queryMetadataSave()}>查询原保存结果</Button><details><summary>保存请求详情</summary><p>原请求：{pendingMetadataSave.input.request_id}</p></details></div> : null}
+        {pendingMetadataSave?.taskId === task.id ? <div role="status">
+          {pendingMetadataSave.awaitingRefresh ? "修改已保存，作品尚未刷新。请稍后再查询，无需重复保存。" : "保存结果待核对。原输入已保留，不会重复提交。"}
+          <Button variant="outline" disabled={busy !== null} onClick={() => void queryMetadataSave()}>查询原保存结果</Button></div> : null}
         {pendingTimelineRestore?.taskId===task.id ? <p role="status">撤销或重做请求等待核对。<Button variant="outline" disabled={busy!==null} onClick={()=>void queryTimelineRestore()}>查询原撤销重做结果</Button></p> : null}
         {error && !error.topicGeneration ? <TaskIssue stage={metadataSubject?.view ?? activeView} title={metadataErrorTitle} label={metadataErrorTitle} reason={error.message} impact={error.impact} repair={error.repairAction} code={error.code}>
           {metadataSubject && activeView !== metadataSubject.view && canOpenStage(metadataSubject.view, workspace) ? <Button variant="outline" type="button" onClick={() => {
@@ -3134,9 +3276,8 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
             if (metadataSubject.view === "subtitle_cover") setSubtitleFocusRequest(request => request + 1);
           }}>前往{stageLabels[metadataSubject.view]}</Button> : null}
           {metadataError ? <details className={styles.traceDetails}><summary>原请求{metadataError.status ? "回执" : "详情"}</summary>
-            <p>请求编号：{metadataError.input.request_id}</p>
-            {metadataError.input.expected_timeline_version_id ? <p>原时间线版本：{metadataError.input.expected_timeline_version_id}</p> : null}
-            {metadataError.status ? <p>原操作结果：HTTP {metadataError.status} · {metadataError.effect === "not_submitted" ? "未提交" : "未应用"}</p> : null}
+            <p>修改前的作品版本 #{metadataError.input.expected_timeline_sequence}</p>
+            {metadataError.effect ? <p>原操作结果：{metadataError.effect === "not_submitted" ? "未提交" : "未应用"}</p> : null}
           </details> : null}
           {error.code === "timeline_version_required" ? <button className={editorUi.button} disabled={!editRequestRecoveryReady || busy !== null || pendingMetadataSave !== null || pendingTimelineRestore !== null} onClick={() => { if (!editRequestRecoveryReady || editRequestOperation.current || pendingMetadataSaveRef.current || pendingTimelineRestoreRef.current) return; void run("clip", async () => { const clips = clipDrafts; const dirty = editorDraft; const saved = await initializeCreationTaskTimeline(task.id); if (currentTaskId.current === task.id && currentWorkspace.current.task.current_timeline_version_id === null) initializedDraft.current = { versionId: saved.version_id, clips, dirty }; }, "已为当前故事板建立初始版本，可继续预览裁剪。"); } } type="button">保留当前故事板并建立版本</button> : null}</TaskIssue> : null}
         {error?.clipPreviewPreparation && "base_version_id" in error.clipPreviewPreparation
@@ -3264,7 +3405,7 @@ export function CreationTaskWorkspace({ initialWorkspace, initialTopics, initial
 
         {activeView === "montage" && task.stage === "montage" && !workspace.montage ? <section className={styles.workSection}><div className={styles.emptyAction}><Clapperboard size={30} /><h2>准备视频剪辑</h2><p>在上方核对文案与要求后继续制作。</p></div></section> : null}
 
-        {activeView === "subtitle_cover" && activeSubtitleTrack && workspace.montage ? <SubtitleWorkspace focusRequest={subtitleFocusRequest} onSeekPreview={positionAudioListen} activeTrack={activeSubtitleTrack} busy={busy !== null || Boolean(pendingMetadataSave)} onDraftChange={markReplayEditorInteraction} onPreviewExact={(input) => void previewExactEdit(input)} onSelectCover={selectCover} onSelectCue={selectCue} onSelectTrack={selectSubtitleTrack} onSaveCover={() => void saveCover()} onSaveSubtitle={(mode) => void saveSubtitle(mode)} onUndo={() => void undoTimeline()} onRedo={() => void undoTimeline(true)} selectedCover={selectedCover} selectedCueId={selectedCueId} taskId={task.id} versionId={task.current_timeline_version_id} canUndo={task.can_undo} canRedo={task.can_redo} cover={workspace.cover_asset} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} translationCapability={workspace.subtitle_translation_capability} frameCapability={workspace.cover_frame_capability} /> : null}
+        {activeView === "subtitle_cover" && activeSubtitleTrack && workspace.montage ? <SubtitleWorkspace focusRequest={subtitleFocusRequest} onSeekPreview={positionAudioListen} activeTrack={activeSubtitleTrack} busy={busy !== null || Boolean(pendingMetadataSave || pendingTimelineRestore)} onDraftChange={markReplayEditorInteraction} onPreviewExact={(input) => void previewExactEdit(input)} onSelectCover={selectCover} onSelectCue={selectCue} onSelectTrack={selectSubtitleTrack} onSaveCover={() => void saveCover()} onSaveSubtitle={(mode) => void saveSubtitle(mode)} onUndo={() => void undoTimeline()} onRedo={() => void undoTimeline(true)} selectedCover={selectedCover} selectedCueId={selectedCueId} taskId={task.id} versionId={task.current_timeline_version_id} canUndo={task.can_undo} canRedo={task.can_redo} cover={workspace.cover_asset} montage={workspace.montage} planAspectRatio={workspace.plan.aspect_ratio} subtitleTracks={workspace.subtitle_tracks} translationCapability={workspace.subtitle_translation_capability} frameCapability={workspace.cover_frame_capability} /> : null}
 
         {activeView === "subtitle_cover" && canAddFirstSubtitle(workspace) && workspace.montage && task.current_timeline_version_id ?
           <FirstSubtitleCueEditor key={task.current_timeline_version_id} versionId={task.current_timeline_version_id}

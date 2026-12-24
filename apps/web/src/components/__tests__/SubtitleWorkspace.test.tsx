@@ -28,6 +28,32 @@ function mount(workspace=fixture(),activeTrack=workspace.subtitle_tracks[0],busy
 }
 beforeEach(()=>{Object.defineProperty(window,"matchMedia",{configurable:true,value:()=>({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()})});});
 describe("compact subtitle workspace real callbacks",()=>{
+ it.each(["unavailable", "older"])("never offers confirmation for %s English",reason=>{
+  const w=fixture();
+  const en=w.subtitle_tracks[1];
+  en.cues[0].needs_review=true;
+  if(reason==="older") en.timeline_version_id="previous";
+  else en.status="unavailable";
+  mount(w,en);
+  expect(screen.queryByRole("button",{name:"保留原译文"})).toBeNull();
+  expect(screen.queryByRole("button",{name:/核对英文字幕/})).toBeNull();
+ });
+ it("reviews only the linked English sentence and never silently confirms a draft",()=>{
+  const w=fixture();
+  const [zh,en]=w.subtitle_tracks;
+  en.source_language="zh-CN";
+  en.cues[1]={...en.cues[1],source_cue_id:zh.cues[0].id,needs_review:true,text:"Existing translation"};
+  const c=mount(w,en);
+  expect(screen.queryByRole("button",{name:"保留原译文"})).toBeNull();
+  c.selectCue(en.cues[1].id);
+  expect(screen.getByText(`中文原文：${zh.cues[0].text}`)).toBeVisible();
+  const confirm=screen.getByRole("button",{name:"保留原译文"});
+  fireEvent.click(confirm);
+  expect(c.onPreviewExact).toHaveBeenCalledWith({operation_type:"UpdateSubtitleCue",track_id:en.id,cue_id:en.cues[1].id,confirm_review:true});
+  fireEvent.change(screen.getByLabelText("字幕 2 文本"),{target:{value:"New translation"}});
+  expect(confirm).toBeDisabled();
+  expect(screen.getByRole("button",{name:"保存字幕"})).toBeEnabled();
+ });
  it("shows both cues, seeks the selected and draft ranges, and saves only the edited cue",async()=>{
   const c=mount();
   const user=userEvent.setup();

@@ -33,24 +33,29 @@ def splice_intervals(duration_ms: int, start_ms: int, end_ms: int, action: str):
     raise ValueError("关联编辑只支持删除或复制")
 
 
-def _pieces(start, end, intervals):
-    for old_start, old_end, new_start in intervals:
+def _indexed_pieces(start, end, intervals):
+    for slot, (old_start, old_end, new_start) in enumerate(intervals):
         left, right = max(start, old_start), min(end, old_end)
         if right > left:
-            yield left, right, new_start + left - old_start
+            yield slot, left, right, new_start + left - old_start
 
 
 def splice_audio(timeline: AudioTimeline, intervals) -> AudioTimeline:
+    return _splice_audio(timeline, intervals)[0]
+
+
+def _splice_audio(timeline, intervals):
+    ids = {}
     result = timeline.model_copy(deep=True)
     for track in result.tracks:
         clips = []
         for clip in track.clips:
             start, end = clip.timeline_start_ms, clip.timeline_start_ms + clip.duration_ms
-            parts = list(_pieces(start, end, intervals))
-            unchanged = parts == [(start, end, start)]
+            parts = list(_indexed_pieces(start, end, intervals))
+            unchanged = len(parts) == 1 and parts[0][1:] == (start, end, start)
             if not unchanged and (track.locked or clip.locked):
                 raise ValueError("关联编辑会改变已锁定音轨或音频片段，请先解锁")
-            for index, (left, right, at) in enumerate(parts):
+            for index, (slot, left, right, at) in enumerate(parts):
                 # Keep the original envelope coordinates, including cuts through fades.
                 clips.append(TimelineAudioClip.model_validate({**clip.model_dump(),
                     "id": clip.id if index == 0 else f"audio-{uuid4().hex[:16]}",
@@ -60,27 +65,36 @@ def splice_audio(timeline: AudioTimeline, intervals) -> AudioTimeline:
                     "envelope_offset_ms": clip.envelope_offset_ms + left - start,
                     "envelope_duration_ms": clip.envelope_duration_ms or clip.duration_ms,
                 }))
+                ids[clip.id, slot] = clips[-1].id
         track.clips = sorted(clips, key=lambda clip: clip.timeline_start_ms)
-    return AudioTimeline.model_validate(result.model_dump())
+    return AudioTimeline.model_validate(result.model_dump()), ids
 
 
 def splice_subtitles(tracks, intervals, duration_seconds):
-    result = []
-    for track in tracks:
+    # A cue can start later than its translation. Match by retained interval, not copy number.
+    source_ids = {}
+    result = {}
+    for track in sorted(tracks, key=lambda item: item.source_language is not None):
         cues = []
         for cue in track.cues:
             start, end = round(cue.start_seconds * 1000), round(cue.end_seconds * 1000)
-            for index, (left, right, at) in enumerate(_pieces(start, end, intervals)):
-                cues.append(replace(cue,
-                    id=cue.id if index == 0 else f"{cue.id}-copy-{uuid4().hex[:8]}",
+            for index, (slot, left, right, at) in enumerate(_indexed_pieces(start, end, intervals)):
+                cue_id = cue.id if index == 0 else f"{cue.id}-copy-{uuid4().hex[:8]}"
+                source = cue.source_cue_id
+                if track.source_language is None:
+                    source_ids[track.language, cue.id, slot] = cue_id
+                elif source is not None:
+                    source = source_ids.get((track.source_language, source, slot))
+                cues.append(replace(cue, id=cue_id, source_cue_id=source,
+                    needs_review=cue.needs_review or (cue.source_cue_id is not None and source is None),
                     start_seconds=at / 1000, end_seconds=(at + right - left) / 1000))
         if not cues:
             continue
         cues.sort(key=lambda cue: cue.start_seconds)
         moved = replace(track, cues=cues, artifact_ref=None, transform_id=None)
         subtitle_schedule([replace(moved, status="valid", style={**moved.style, "enabled": True})], duration_seconds)
-        result.append(moved)
-    return result
+        result[track.id] = moved
+    return [result[track.id] for track in tracks if track.id in result]
 
 
 def splice_clip(plan, tracks, audio, clip_id: str, action: str):
@@ -119,7 +133,10 @@ def remove_time_ranges(plan, tracks, audio, ranges):
         at += duration-cursor
     if not ranges or at <= 0:
         raise ValueError("没有可删除的停顿，或删除后没有剩余内容")
-    return _splice_plan(plan, tracks, audio, intervals, at)
+    from app.video_tracks import validate_track_change
+    changed, captions = _splice_plan(plan, tracks, audio, intervals, at)
+    validate_track_change(plan, changed)
+    return changed, captions
 
 
 def insert_clip(plan, tracks, audio, clip_id: str, new_clip):
@@ -214,14 +231,16 @@ def overwrite_clip_at_playhead(plan, tracks, audio, playhead_seconds: float, ove
 
 def _splice_plan(plan, tracks, audio, intervals, new_duration_ms):
     result = creation_task_montage_plan_from_payload(creation_task_montage_plan_to_payload(plan))
+    result.audio_timeline, audio_ids = _splice_audio(audio, intervals)
     clips = []
     for clip in result.clips:
         clip_start, clip_end = round(clip.timeline_start_seconds * 1000), round(clip.timeline_end_seconds * 1000)
-        parts = list(_pieces(clip_start, clip_end, intervals))
-        if clip.locked and parts != [(clip_start, clip_end, clip_start)]:
+        parts = list(_indexed_pieces(clip_start, clip_end, intervals))
+        if clip.locked and (len(parts) != 1 or parts[0][1:] != (clip_start, clip_end, clip_start)):
             raise ValueError("关联编辑会改变已锁定镜头，请先解锁")
-        for index, (left, right, at) in enumerate(parts):
-            clips.append(replace(clip,
+        for index, (slot, left, right, at) in enumerate(parts):
+            links = [audio_ids[key, slot] for key in clip.linked_audio_clip_ids if (key, slot) in audio_ids]
+            clips.append(replace(clip, linked_audio_clip_ids=links,
                 id=clip.id if index == 0 else f"clip_{uuid4().hex[:12]}",
                 source_start_seconds=round(clip.source_start_seconds + (left - clip_start) / 1000 * clip_playback_rate(clip), 3),
                 source_end_seconds=round(clip.source_start_seconds + (right - clip_start) / 1000 * clip_playback_rate(clip), 3),
@@ -234,7 +253,6 @@ def _splice_plan(plan, tracks, audio, intervals, new_duration_ms):
     result.clips = sorted(clips, key=lambda clip: clip.timeline_start_seconds)
     result.duration_seconds = new_duration_ms / 1000
     result.graphic_overlays = splice_overlays(plan.graphic_overlays,intervals)
-    result.audio_timeline = splice_audio(audio, intervals)
     result.output_path = result.subtitle_path = None
     result.status = "ready"
     return result, splice_subtitles(tracks, intervals, result.duration_seconds)
@@ -310,7 +328,7 @@ def retime_clip(plan, tracks, audio, clip_id: str, rate: float):
         pieces = []
         for clip in track.clips:
             a, b = clip.timeline_start_ms, clip.timeline_start_ms + clip.duration_ms
-            for index, (left, right, _) in enumerate(_pieces(a, b, spans)):
+            for index, (_, left, right, _) in enumerate(_indexed_pieces(a, b, spans)):
                 partial = TimelineAudioClip.model_validate({**clip.model_dump(),
                     "id": clip.id if index == 0 else f"audio-{uuid4().hex[:16]}",
                     "source_start_ms": clip.source_start_ms + round((left - a) * clip.playback_rate),

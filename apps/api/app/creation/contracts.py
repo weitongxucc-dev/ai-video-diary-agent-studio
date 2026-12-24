@@ -38,6 +38,7 @@ class SubtitleCue:
     speaker: str | None = None
     line_breaks: list[int] = field(default_factory=list)
     emphasis: list[str] = field(default_factory=list)
+    needs_review: bool = False
 
 
 @dataclass(frozen=True)

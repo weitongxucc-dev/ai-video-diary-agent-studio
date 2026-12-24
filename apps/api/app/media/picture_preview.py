@@ -18,7 +18,7 @@ from app.source_policy import knowledge_item_readable as content_readable
 from app.creation.contracts import SubtitleTrack, SubtitleCue
 from app.task_audio import TASK_MEDIA_KIND, TaskMediaRequired, media_digest, audio_mix_resources, has_empty_render_audio
 from app.canvas import canvas_size
-from app.media.video_track_picture import extend_visible_dissolve_sources, render_picture_count, track_picture_spans
+from app.media.video_track_picture import extend_visible_dissolve_sources, render_overlay_count, render_picture_count, track_picture_spans
 from app.visual_effects import VisualEffects
 
 
@@ -201,8 +201,8 @@ class PicturePreviewRenderer:
             "subtitle_tracks": [{key: value for key, value in track.items() if key not in {"created_at", "updated_at"}} for track in actual["media_input"]["subtitle_tracks"]]}
         if media_render_canonical(expected_input) != media_render_canonical(actual_input):
             raise ValueError("静音画面输入不是原范围与本次实际切点的精确派生")
-        if (len(expected.clips) > resources["dynamic_clip_count_limit"]
-                or len(expected.graphic_overlays) > resources["dynamic_overlay_count_limit"]):
+        if (max(len(expected.clips), render_picture_count(expected)) > resources["dynamic_clip_count_limit"]
+                or render_overlay_count(expected) > resources["dynamic_overlay_count_limit"]):
             raise ValueError("实际静音切分画面超出本次已标定成片上界")
         captured = {item["reference"]: item for item in resources["audio_mix_candidates"][0]["sources"]}
         if any(captured.get(item["reference"]) != item for item in facts["sources"]):
@@ -471,7 +471,7 @@ class PicturePreviewRenderer:
             'execution_mode': 'cpu_ffmpeg', 'duration_seconds': plan.duration_seconds, 'width_px': width, 'height_px': height,
             'input_bytes': sum(item[1] for item in facts['files']),
             'clip_count': max(render_picture_count(candidate) for candidate in picture_candidates),
-            'overlay_count': max(len(candidate.graphic_overlays) for candidate in picture_candidates),
+            'overlay_count': max(render_overlay_count(candidate) for candidate in picture_candidates),
             'template_count': max(sum(item.get('kind') == 'template' for item in candidate.graphic_overlays) for candidate in picture_candidates),
             'threads': budget.max_threads, 'timeout_seconds': budget.max_timeout_seconds, 'max_output_bytes': budget.max_output_bytes}
         return resources

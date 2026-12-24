@@ -9,7 +9,7 @@ from app.creation.picture_fragment_layers import picture_captions, picture_layer
 from app.device_resource_configuration import backend_identity, current_device_identity
 from app.device_resource_profile import DeviceProfileUnavailable, load_device_resource_profile
 from app.montage import creation_task_montage_plan_from_payload
-from app.media.video_track_picture import render_picture_spans
+from app.media.video_track_picture import picture_input_count, render_picture_spans, video_overlay_count
 
 
 def render_target(repository, task, plan, *, connection):
@@ -53,8 +53,9 @@ def timeline_preparation_input(repository, metadata, task, montage, *, connectio
     starts.sort()
     ends.sort()
     layers = max(bisect_left(starts, span.end) - bisect_right(ends, span.start) for span in spans)
+    layers += video_overlay_count(spans)
     return {"timeline_version_id": version.id, "duration_seconds": montage.duration_seconds,
-            "clip_count": len(spans), "overlay_count": layers}
+            "clip_count": picture_input_count(spans), "overlay_count": layers}
 
 
 class OriginalAudioInput(NamedTuple):

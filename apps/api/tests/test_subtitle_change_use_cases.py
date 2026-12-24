@@ -16,7 +16,7 @@ from test_compound_edit_use_cases import compound_values as compound_values
 from test_montage_pipeline import person_render_edit_state as person_render_edit_state
 
 
-def test_source_replacement_updates_only_matching_display_text_and_invalidates_translation(compound_values):
+def test_source_replacement_updates_only_matching_display_text_and_marks_translation(compound_values):
     task, plan, zh, audio = compound_values
     plan = replace(plan, cues=[NarrationCue("sentence", "section", "原文", 4)])
     en = replace(zh, id="en", language="en-US", source_language="zh-CN", generation_method="translation",
@@ -29,7 +29,9 @@ def test_source_replacement_updates_only_matching_display_text_and_invalidates_t
     assert asdict(plan) == before
     assert changed.cues[0].text == captions.changed_tracks[0].cues[0].text == "新文"
     assert changed.clips == plan.clips and changed.audio_timeline == audio
-    assert captions.retained_tracks == [] and captions.changed_tracks[0].artifact_ref is None
+    assert captions.changed_tracks[0].artifact_ref is None
+    assert len(captions.retained_tracks) == 1
+    assert captions.retained_tracks == [replace(en, cues=[replace(en.cues[0], needs_review=True)])]
     assert captions.text_changes[0]["occurrences"] == 1
 
 

@@ -349,6 +349,7 @@ export type CreationTaskSubtitleStyle = {
 export type CreationTaskSubtitleCue = {
     id: string;
     source_cue_id: string | null;
+    needs_review?: boolean;
     text: string;
     start_seconds: number;
     end_seconds: number;
@@ -488,6 +489,16 @@ export type CreationTaskQualityCheck = {
     validation_scope: "deterministic_media_errors_only";
 };
 export type CreationTaskMontage = {
+    foreground?: {
+        version_id: string;
+        width: number;
+        height: number;
+        layers: ({ start_frame: number; end_frame: number } & (
+            | { graphic_id: string }
+            | { caption: { text: string; style: Partial<CreationTaskSubtitleStyle>; ranges: [number,number][] | null; terms: string[] } }
+        ))[];
+    } | null;
+    picture_spans?: import("./timeline").PictureSpan[];
     video_tracks?: { id: string; name: string; locked: boolean; visible: boolean }[];
     graphic_overlays?: GraphicOverlay[];
     aspect_ratio?: "9:16" | "16:9" | "1:1";

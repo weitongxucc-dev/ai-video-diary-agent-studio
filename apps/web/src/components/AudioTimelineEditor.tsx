@@ -205,7 +205,8 @@ function AudioTimelineClip({ taskId, versionId, clip, duration, selected, muted,
   </>;
 }
 
-export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, durationSeconds: duration, selectedId, onSelect, onPreview, busy, playhead = 0, onListenPosition, sharedTimeScale = false, subtitleTrack }: {
+export function AudioTimelineTracks({ soloIds, onSolo, taskId, versionId, audioTimeline: graph, durationSeconds: duration, selectedId, onSelect, onPreview, busy, playhead = 0, onListenPosition, sharedTimeScale = false, subtitleTrack }: {
+  soloIds?:string[]; onSolo?:(ids:string[])=>void;
   taskId: string; versionId: string | null; audioTimeline: AudioTimeline; durationSeconds: number;
   selectedId: string | null; playhead?: number; onSelect: (id: string, time?: number) => void;
   onPreview: (input: AudioEditInput) => void; busy: boolean; onListenPosition?: (time: number) => void; sharedTimeScale?: boolean; subtitleTrack?: ReactNode;
@@ -218,7 +219,9 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
   const [zoom, setZoom] = useWorkspaceViewState("audio.zoom", 1);
   const [role, setRole] = useWorkspaceViewState("audio.role", graph.tracks.find(track => track.role === "music")?.id ?? graph.tracks[0]?.id ?? "");
   const importTrackId = graph.tracks.some(track => track.id === role) ? role : "";
-  const [solo, setSolo] = useState<string[]>([]);
+  const [localSolo, setLocalSolo] = useState<string[]>([]);
+  const solo = soloIds ?? localSolo;
+  const setSolo = onSolo ?? setLocalSolo;
   const [start, setStart] = useWorkspaceViewState("audio.start", 0);
   const [end, setEnd] = useWorkspaceViewState("audio.end", Math.min(10,duration));
   const [audio, setAudio] = useState<{url:string;start:number;end:number;soloKey:string;context:string} | null>(null);
@@ -246,7 +249,7 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
     setToolsOpen(false);
     setSolo([]);
     resetListen();
-  }, [resetListen]);
+  }, [resetListen, setSolo]);
   useEffect(() => {
     if (!workspaceActive) closeTools();
   }, [workspaceActive, closeTools]);
@@ -326,11 +329,13 @@ export function AudioTimelineTracks({ taskId, versionId, audioTimeline: graph, d
     </div>
   );
   return <section className={ui.audioTimeline} aria-label="多轨音频">
-    <div data-workspace-scroll="audio-tracks" className={sharedTimeScale ? undefined : ui.audioScroll}><div style={{ width: `${(sharedTimeScale ? 1 : zoom)*100}%` }}>{graph.tracks.filter(track => track.clips.length).map(track => <div className={ui.audioTrack} key={track.id}>
-      <div className={ui.audioTrackLabel}><button type="button" aria-pressed={selectedId === track.id} onClick={() => onSelect(track.id)}>{track.name}</button>
+    <div data-workspace-scroll="audio-tracks" className={sharedTimeScale ? undefined : ui.audioScroll}><div style={{ width: `${(sharedTimeScale ? 1 : zoom)*100}%` }}>{graph.tracks.filter(track => track.clips.length).map((track, index) => <div className={ui.audioTrack} data-role={track.role} key={track.id}>
+      <div className={ui.audioTrackLabel}>
+        {sharedTimeScale && <span className={ui.trackNumber} aria-hidden>A{index + 1}</span>}
+        <button type="button" aria-pressed={selectedId === track.id} onClick={() => onSelect(track.id)}>{track.name}</button>
         <IconButton label={`独听${track.name}`} description={`独听${track.name}，只影响试听`} aria-pressed={solo.includes(track.id)} className={ui.audioTrackToggle} onClick={() => {
           resetListen();
-          setSolo(ids => ids.includes(track.id) ? ids.filter(id => id !== track.id) : [...ids, track.id]);
+          setSolo(solo.includes(track.id) ? solo.filter(id => id !== track.id) : [...solo, track.id]);
         }}><Headphones size={12}/></IconButton>
         <IconButton label={`静音${track.name}`} description={`静音${track.name}，影响试听和成片`} aria-pressed={track.muted}
           className={ui.audioTrackToggle} disabled={busy || working || track.locked}

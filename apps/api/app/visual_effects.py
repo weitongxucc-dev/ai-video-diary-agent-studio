@@ -1,4 +1,5 @@
 """Bounded color controls shared by local previews and montage rendering."""
+from fractions import Fraction
 from app.canvas import preview_size
 from pathlib import Path
 from typing import Literal
@@ -86,6 +87,10 @@ def geometry_filters(value: dict | VisualEffects, width: int, height: int) -> li
     return filters
 
 
+def picture_frame(seconds):
+    return round(Fraction(str(seconds)) * 30)
+
+
 def clip_playback_rate(clip) -> float:
     source_duration = clip.source_end_seconds - clip.source_start_seconds
     timeline_duration = clip.timeline_end_seconds - clip.timeline_start_seconds
@@ -94,21 +99,23 @@ def clip_playback_rate(clip) -> float:
     return source_duration / timeline_duration
 
 
-def clip_video_filters(clip, *, width=1080, height=1920, max_seconds=None, select_before_framing=False) -> str:
+def clip_video_filters(clip, *, width=1080, height=1920, max_seconds=None, select_before_framing=False,
+                       original_rate=None) -> str:
     end_seconds = clip.timeline_end_seconds
     if max_seconds is not None:
         end_seconds = min(end_seconds, clip.timeline_start_seconds + max_seconds)
     # Quantize absolute boundaries once: independently rounding each clip length
     # accumulates frames and eventually cuts off later shots when audio ends.
-    first_frame = round(clip.timeline_start_seconds * 30)
-    last_frame = round(end_seconds * 30)
+    first_frame = picture_frame(clip.timeline_start_seconds)
+    last_frame = picture_frame(end_seconds)
     frame_count = last_frame - first_frame
     if frame_count < 1:
         raise ValueError("镜头区间不足一个输出帧，请延长镜头")
     # Color before framing keeps letterbox black and avoids tinting padding.
     spatial = [*color_filters(clip.visual_effects), framing_filter(clip.fit_mode, clip.crop_x, clip.crop_y, width, height),
                *geometry_filters(clip.visual_effects, width, height), "setsar=1"]
-    rate = clip_playback_rate(clip)
+    # A window clipped at the source end may need a cloned frame, never a slower clock.
+    rate = clip_playback_rate(clip) if original_rate is None else original_rate
     clock = [f"setpts=(PTS-STARTPTS)/{rate:.9f}", "fps=30"]
     # For fast cuts, select frames on the original clock before scaling the survivors.
     # Keep effects, fades and all other consumers on their existing filter order.
@@ -120,7 +127,7 @@ def clip_video_filters(clip, *, width=1080, height=1920, max_seconds=None, selec
 
 def fade_filters(clip) -> list[str]:
     effects = VisualEffects.model_validate(clip.visual_effects)
-    frames = round(clip.timeline_end_seconds * 30) - round(clip.timeline_start_seconds * 30)
+    frames = picture_frame(clip.timeline_end_seconds) - picture_frame(clip.timeline_start_seconds)
     envelope = getattr(clip, "fade_envelope_duration_frames", None)
     frames = frames if envelope is None else envelope
     offset = getattr(clip, "fade_envelope_offset_frames", 0)

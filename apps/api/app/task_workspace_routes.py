@@ -96,7 +96,7 @@ class TaskWorkspaceResponseAdapter:
                     for render in reader.read_person_renders(workspace_id, task.id)
                 ],
                 "montage": (
-                    self.encode_montage(montage).model_dump()
+                    {**self.encode_montage(montage).model_dump(), 'foreground': facts.picture_foreground()}
                     if montage is not None
                     else None
                 ),

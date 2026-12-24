@@ -51,5 +51,7 @@ def picture_fragment_recipe(window, frame_layers):
     window.validate()
     payload = {'picture_layer_contract': PICTURE_LAYER_CONTRACT, 'window_id': window.id,
         'layers': [asdict(layer) for layer in frame_layers]}
+    if window.layered:
+        payload['video_refs'] = [clip.source_path for clip in window.clips if clip is not None]
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
     return {**payload, 'digest': hashlib.sha256(encoded).hexdigest()}

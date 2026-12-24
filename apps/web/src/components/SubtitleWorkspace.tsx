@@ -48,10 +48,13 @@ function cueTimeLabel(seconds: number) {
   return seconds.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-function SubtitleCueEditor({
+export function SubtitleCueEditor({
   versionId,
   busy,
   cue,
+  tracks,
+  compact = false,
+  onOpenWorkspace,
   index,
   onDraftChange,
   onPreview,
@@ -62,13 +65,22 @@ function SubtitleCueEditor({
   versionId: string | null;
   busy: boolean;
   cue: CreationTaskSubtitleCue;
+  tracks: CreationTaskSubtitleTrack[];
+  compact?: boolean;
+  onOpenWorkspace?: () => void;
   index: number;
-  onDraftChange: () => void;
+  onDraftChange: (dirty?: boolean) => void;
   onPreview: (input: CreationTaskExactEditInput) => void;
-  onSelect: () => void;
+  onSelect?: () => void;
   onSeek: (seconds: number) => void;
   track: CreationTaskSubtitleTrack;
 }) {
+  const linkedSource = cue.needs_review === true && cue.source_cue_id && track.source_language === "zh-CN"
+    ? tracks.filter(source => source.language === "zh-CN" && source.timeline_version_id === versionId && source.status === "valid")
+      .flatMap(source => source.cues.filter(original => original.id === cue.source_cue_id)) : [];
+  const sourceText = linkedSource.length === 1 ? linkedSource[0].text : undefined;
+  const canReview = track.language === "en-US" && track.status === "valid"
+    && track.timeline_version_id === versionId && cue.needs_review === true;
   const storedText = cueTextWithLineBreaks(cue);
   const storedTerms = cueEmphasisTerms(cue);
   const [text, setText] = useWorkspaceViewState(`cue:${versionId}:${track.id}:${cue.id}:${storedText}:${cue.start_seconds}:${cue.end_seconds}:${storedTerms}`+".text", storedText);
@@ -79,7 +91,12 @@ function SubtitleCueEditor({
   const [splitOffset, setSplitOffset] = useWorkspaceViewState(`cue:${versionId}:${track.id}:${cue.id}:${storedText}:${cue.start_seconds}:${cue.end_seconds}:${storedTerms}`+".splitOffset", Math.max(1, Math.floor(Array.from(cue.text).length / 2)));
   const [splitTime, setSplitTime] = useWorkspaceViewState(`cue:${versionId}:${track.id}:${cue.id}:${storedText}:${cue.start_seconds}:${cue.end_seconds}:${storedTerms}`+".splitTime", Number(((cue.start_seconds + cue.end_seconds) / 2).toFixed(3)));
   const validTime = start.trim() !== "" && end.trim() !== "" && Number.isFinite(Number(start)) && Number.isFinite(Number(end)) && Number(start) >= 0 && Number(end) > Number(start);
-  const changed = Number(start) !== cue.start_seconds || Number(end) !== cue.end_seconds || text !== storedText || terms !== cueEmphasisTerms(cue);
+  function hasChanges(next: { start?: string; end?: string; text?: string; terms?: string }) {
+    const from = next.start ?? start, to = next.end ?? end;
+    return !from.trim() || !to.trim() || Number(from) !== cue.start_seconds || Number(to) !== cue.end_seconds
+      || (next.text ?? text) !== storedText || (next.terms ?? terms) !== storedTerms;
+  }
+  const changed = hasChanges({});
   // UpdateSubtitleCue 的 text 上限 96 字（CreationTaskExactEditRequest，schemas.py）。按 Unicode 字符计数，
   // 与后端一致；不用 text.length，那会把 emoji 等星芒平面字符算成两个字。
   const textMaxLength = 96;
@@ -91,32 +108,47 @@ function SubtitleCueEditor({
       start_seconds:Number(start),end_seconds:Number(end),text,
       line_breaks:lineBreakPositions(text),emphasis:emphasisTerms(text,terms)});
   };
-  return (
-    <article className={styles.subtitleCue} onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) save();
-    }}>
-      <div className={styles.cueFields} onFocus={onSelect}>
-        <div className={styles.cueTiming}>
+  const timing = <div className={styles.cueTiming}>
           <div className={styles.timeFields}>
-            <label><span>开始（秒）</span><input aria-label={`字幕 ${index + 1} 出现时间`} type="number" min="0" step="0.001" disabled={busy} value={start} onChange={(event) => { onDraftChange(); setStart(event.target.value); }} /></label>
-            <label><span>结束（秒）</span><input aria-label={`字幕 ${index + 1} 结束时间`} type="number" min="0" step="0.001" disabled={busy} value={end} onChange={(event) => { onDraftChange(); setEnd(event.target.value); }} /></label>
+            <label><span>开始（秒）</span><input aria-label={`字幕 ${index + 1} 出现时间`} type="number" min="0" step="0.001" disabled={busy} value={start} onChange={(event) => { onDraftChange(hasChanges({ start: event.target.value })); setStart(event.target.value); }} /></label>
+            <label><span>结束（秒）</span><input aria-label={`字幕 ${index + 1} 结束时间`} type="number" min="0" step="0.001" disabled={busy} value={end} onChange={(event) => { onDraftChange(hasChanges({ end: event.target.value })); setEnd(event.target.value); }} /></label>
           </div>
           <button className={styles.secondaryButton} disabled={busy || !validTime} onClick={() => onSeek(Number(start))} type="button">
             <ScanLine size={15} aria-hidden="true" />定位画面
           </button>
-        </div>
+        </div>;
+  return (
+    <article className={styles.subtitleCue} data-compact={compact || undefined} onBlur={compact ? undefined : (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) save();
+    }}>
+      {compact && <header>{track.language === "en-US" ? "英文字幕" : "中文字幕"} · 第 {index + 1} 句
+        {onOpenWorkspace && <button type="button" onClick={onOpenWorkspace}>编辑字幕</button>}
+      </header>}
+      <div className={styles.cueFields} onFocus={onSelect}>
+        {canReview && <div className={styles.cueReview}>
+          {compact && <span>译文待核对</span>}
+          <p>{sourceText ? `中文原文：${sourceText}` : "无法确定对应的中文，请对照原片核对。"}</p>
+          <button type="button" className={styles.secondaryButton} disabled={busy || changed || !validTime}
+            onClick={() => onPreview({ operation_type: "UpdateSubtitleCue", track_id: track.id, cue_id: cue.id, confirm_review: true })}>
+            保留原译文
+          </button>
+        </div>}
+        {!compact && timing}
         <label>
           <span>字幕文本与断行</span>
-          <textarea aria-label={`字幕 ${index + 1} 文本`} disabled={busy} onChange={(event) => { onDraftChange(); setText(event.target.value); }} rows={2} value={text} />
+          <textarea aria-label={`字幕 ${index + 1} 文本`} disabled={busy} onChange={(event) => { onDraftChange(hasChanges({ text: event.target.value })); setText(event.target.value); }} rows={2} value={text} />
           <small aria-label={`字幕 ${index + 1} 字数`}>{textLength} / {textMaxLength} 字</small>
-          {overTextLimit ? <small role="alert">字幕文本超出 {textMaxLength} 字上限（当前 {textLength} 字），无法保存。请缩短到 {textMaxLength} 字以内，或还原草稿后用下方「拆分字幕」把它拆成两条。</small> : null}
+          {compact && !text.trim() && <small role="alert">请填写字幕，或还原本句。</small>}
+          {compact && !validTime && <small role="alert">开始时间不能小于零，结束时间要晚于开始时间。</small>}
+          {overTextLimit ? <small role="alert">字幕文本超出 {textMaxLength} 字上限（当前 {textLength} 字），无法保存。请缩短到 {textMaxLength} 字以内{compact ? "，或还原本句。" : "，或还原草稿后用下方「拆分字幕」把它拆成两条。"}</small> : null}
         </label>
         <label>
           <span>强调词（用顿号分隔）</span>
-          <input aria-label={`字幕 ${index + 1} 强调词`} disabled={busy} onChange={(event) => { onDraftChange(); setTerms(event.target.value); }} value={terms} />
+          <input aria-label={`字幕 ${index + 1} 强调词`} disabled={busy} onChange={(event) => { onDraftChange(hasChanges({ terms: event.target.value })); setTerms(event.target.value); }} value={terms} />
         </label>
+        {compact && timing}
       </div>
-      <details className={styles.propertySection}>
+      {!compact && <details className={styles.propertySection}>
         <summary>拆分、合并与删除</summary>
         <label className={styles.field}>第几个字后拆分<input aria-label="字幕拆分文字位置" type="number" min="1" max={Array.from(cue.text).length - 1} disabled={busy || changed} value={splitOffset} onChange={event => { onDraftChange(); setSplitOffset(Number(event.target.value)); }} /></label>
         <label className={styles.field}>拆分时间（秒）<input aria-label="字幕拆分时间" type="number" step="0.001" min={cue.start_seconds + .04} max={cue.end_seconds - .04} disabled={busy || changed} value={splitTime} onChange={event => { onDraftChange(); setSplitTime(Number(event.target.value)); }} /></label>
@@ -126,8 +158,12 @@ function SubtitleCueEditor({
           <button type="button" className={styles.secondaryButton} disabled={busy || changed} onClick={() => onPreview({operation_type:"DeleteSubtitleCue", track_id:track.id, cue_id:cue.id})}>删除字幕</button>
         </div>
         {changed ? <small>先保存或还原上方文字与时间修改，再调整结构。</small> : null}
-      </details>
+      </details>}
       <div className={styles.cueAction}>
+        {compact && changed && <button className={styles.secondaryButton} type="button" disabled={busy} onClick={() => {
+          setText(storedText); setTerms(storedTerms); setStart(String(cue.start_seconds)); setEnd(String(cue.end_seconds));
+          onDraftChange(false);
+        }}>还原本句</button>}
         {changed ? <small>待保存</small> : <small>已保存</small>}
         <button className={styles.secondaryButton} disabled={busy || !changed || !text.trim() || !validTime || overTextLimit} onClick={save} type="button">保存字幕草稿</button>
       </div>
@@ -238,6 +274,8 @@ export function SubtitleWorkspace({
   const duration = montage?.duration_seconds ?? 0;
   const currentCueIndex = Math.max(0, activeTrack.cues.findIndex((cue) => cue.id === selectedCueId));
   const currentCue = activeTrack.cues[currentCueIndex];
+  const reviewCues = translationTrack?.status === "valid" && translationTrack.timeline_version_id === versionId
+    ? translationTrack.cues.filter(cue => cue.needs_review === true) : [];
   const cueLanguage = activeTrack.language === "zh-CN" ? "中文" : "英文";
   const cueListId = useId();
   const coverOutputHintId = useId();
@@ -309,6 +347,12 @@ export function SubtitleWorkspace({
                 {translationTrack?.status !== "valid" ? <button className={styles.secondaryButton} type="button" disabled={busy || !translationCapability.available} onClick={enableBilingual}><Languages size={15}/>生成英文字幕</button> : null}
               </div>
               {!translationCapability.available && !translationTrack ? <details className={styles.propertySection}><summary>翻译暂不可用</summary><p>{translationCapability.message}{translationCapability.repair_action ? ` 处理方式：${translationCapability.repair_action}` : ""}</p></details> : null}
+              {translationTrack && reviewCues.length > 0 && <button type="button" className={styles.quietButton} disabled={busy}
+                onClick={() => {
+                  if (activeTrack.id !== translationTrack.id) onSelectTrack(translationTrack.id);
+                  const index = activeTrack.id === translationTrack.id ? reviewCues.findIndex(cue => cue.id === currentCue?.id) : -1;
+                  chooseCue(reviewCues[(index + 1) % reviewCues.length]);
+                }}>核对英文字幕（{reviewCues.length}）</button>}
               {currentCue ? <div className={styles.cueLayout}>
                 <div className={styles.cueSelection}>
                   <span id={cueListId}>{cueLanguage}字幕列表</span>
@@ -336,7 +380,7 @@ export function SubtitleWorkspace({
                           }}>
                           <span aria-hidden="true" className={styles.cueNumber}>{index + 1}</span>
                           <span className={styles.cueSummary}>
-                            <span className={styles.cueRange} id={`${descriptionId}-range`}>{cueTimeLabel(cue.start_seconds)}–{cueTimeLabel(cue.end_seconds)} 秒</span>
+                            <span className={styles.cueRange} id={`${descriptionId}-range`}>{activeTrack.language === "en-US" && cue.needs_review === true ? "待核对 · " : ""}{cueTimeLabel(cue.start_seconds)}–{cueTimeLabel(cue.end_seconds)} 秒</span>
                             <span className={styles.cueText} id={`${descriptionId}-text`}>{cue.text}</span>
                           </span>
                         </button>
@@ -345,7 +389,7 @@ export function SubtitleWorkspace({
                   </ul>
                 </div>
                 <SubtitleCueEditor versionId={versionId} key={`${taskId}:${versionId}:${activeTrack.id}:${currentCue.id}`}
-                  busy={busy} cue={currentCue} index={currentCueIndex} onDraftChange={onDraftChange} onPreview={onPreviewExact}
+                  busy={busy} cue={currentCue} tracks={tracks} index={currentCueIndex} onDraftChange={onDraftChange} onPreview={onPreviewExact}
                   onSelect={() => onSelectCue(currentCue.id)} onSeek={onSeekPreview} track={activeTrack} />
               </div> : <p>当前轨道没有字幕条目。</p>}
               <details className={styles.propertySection}><summary>全文查找替换</summary><label className={styles.field}>查找<input aria-label="字幕查找文字" maxLength={96} value={findText} disabled={busy} onChange={event=>{setFindText(event.target.value);onDraftChange();}}/></label><label className={styles.field}>替换为<input aria-label="字幕替换文字" maxLength={96} value={replaceText} disabled={busy} onChange={event=>{setReplaceText(event.target.value);onDraftChange();}}/></label><button className={styles.secondaryButton} type="button" disabled={busy || !findText || findText===replaceText} onClick={()=>onPreviewExact({operation_type:"ReplaceSubtitleText",track_id:activeTrack.id,find_text:findText,replacement_text:replaceText})}>应用全文替换</button></details>

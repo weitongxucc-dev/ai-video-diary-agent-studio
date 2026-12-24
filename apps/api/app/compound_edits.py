@@ -1,4 +1,5 @@
 """Compile cross-object picture/audio requests against one existing montage."""
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from app.subtitle_edits import update_subtitle_cue
@@ -181,18 +182,85 @@ def compile_compound_selection(command,steps):
     return sorted(chosen)
 
 
-def synchronize_linked_subtitle_cue(tracks, original, updated, cue_id, duration_seconds,
-                                     *, invalidate_all_english_on_text_change=False):
-    """Apply one source cue edit and keep a uniquely linked translation on its clock."""
+def _is_english_translation(track):
+    return track.language == 'en-US' and (track.source_language == 'zh-CN' or track.generation_method == 'translation')
+
+
+def _review_links(tracks, source, changed_ids):
+    """Text edits can keep a partial translation. Never infer links from time or order."""
+    sources = [t for t in tracks if t.language == 'zh-CN' and t.status == 'valid']
+    translations = [t for t in tracks if t.status == 'valid' and _is_english_translation(t)]
+    if len(sources) != 1 or sources[0].id != source.id or len(translations) != 1:
+        return None, set()
+    translation = translations[0]
+    if translation.source_language != 'zh-CN':
+        return None, set()
+    ids = Counter(cue.id for cue in source.cues)
+    refs = Counter(cue.source_cue_id for cue in translation.cues)
+    return translation, {key for key in changed_ids if ids[key] == refs[key] == 1}
+
+
+def synchronize_subtitle_text(tracks, updated, changed_ids):
+    """Keep the existing English SRT when only review metadata changes."""
+    if updated.language == 'en-US' and changed_ids:
+        updated = replace(updated, cues=[
+            replace(cue, needs_review=False) if cue.id in changed_ids and cue.needs_review else cue
+            for cue in updated.cues
+        ])
+    result = [updated if track.id == updated.id else track for track in tracks]
+    if updated.language != 'zh-CN' or not changed_ids:
+        return result
+    translation, linked = _review_links(result, updated, changed_ids)
+    if not linked:
+        return result
+    marked = replace(translation, cues=[
+        replace(cue, needs_review=True) if cue.source_cue_id in linked else cue
+        for cue in translation.cues
+    ])
+    return [marked if track.id == translation.id else track for track in result]
+
+
+def subtitle_review_effects(tracks, result):
+    """Describe the final candidate, including unresolved legacy links."""
+    translations = [track for track in tracks if _is_english_translation(track)]
+    if not translations:
+        return []
+    previous = {t.id: t for t in tracks}
+    effects = []
+    for track in result:
+        if track.language != 'zh-CN':
+            continue
+        old = {cue.id: cue.text for cue in previous[track.id].cues}
+        changed = {cue.id for cue in track.cues if old[cue.id] != cue.text}
+        if not changed:
+            continue
+        if not any(item.status == 'valid' for item in translations):
+            effects.append('英文字幕仍不可用，原有文字会保留。请先检查英文字幕。'
+                           if any(item.cues for item in translations) else '英文字幕仍不可用，请重新生成英文字幕。')
+            break
+        translation, linked = _review_links(result, track, changed)
+        if linked and any(cue.source_cue_id in linked and cue.needs_review for cue in translation.cues):
+            effects.append('保留英文原文，对应的英文字幕将标为待核对。')
+        if changed - linked:
+            effects.append('有些中文找不到唯一对应的英文。英文原文已保留，请手动核对。')
+    return effects
+
+
+def synchronize_linked_subtitle_cue(tracks, original, updated, cue_id, duration_seconds, *, confirm_review=False):
+    """Apply review and timing changes together, with stricter validation for timing."""
     before=next(cue for cue in original.cues if cue.id==cue_id)
     after=next(cue for cue in updated.cues if cue.id==cue_id)
-    text_changed=original.language=='zh-CN' and after.text!=before.text
-    result=[updated if item.id==original.id else item for item in tracks
-            if not(text_changed and item.language=='en-US' and
-                   (invalidate_all_english_on_text_change or item.source_language=='zh-CN'))]
-    timing_changed=(after.start_seconds,after.end_seconds)!=(before.start_seconds,before.end_seconds)
-    if original.language!='zh-CN' or text_changed or not timing_changed:
+    if confirm_review and (original.language != 'en-US' or original.status != 'valid' or not before.needs_review):
+        raise ValueError('请选择一条待核对的英文字幕。')
+    changed_ids = {cue_id} if after.text != before.text or confirm_review else set()
+    result = synchronize_subtitle_text(tracks, updated, changed_ids)
+    return _sync_linked_timing(result, updated, before, after, duration_seconds)
+
+
+def _sync_linked_timing(result, updated, before, after, duration_seconds):
+    if updated.language != 'zh-CN' or (after.start_seconds, after.end_seconds) == (before.start_seconds, before.end_seconds):
         return result
+    cue_id = before.id
     translations=[item for item in result if item.status=='valid' and item.language=='en-US'
                   and item.source_language=='zh-CN']
     if len(translations)>1:
@@ -216,6 +284,8 @@ def synchronize_linked_subtitle_cue(tracks, original, updated, cue_id, duration_
 
 def apply_compound_subtitles(tracks,steps,duration_seconds):
     result=list(tracks)
+    first_text = {}
+    net_edits = {}
     for step in steps:
         if step['operation_type'] not in {'ConfigureSubtitleTrack','UpdateSubtitleCue'} or not step['enabled']:
             continue
@@ -241,7 +311,20 @@ def apply_compound_subtitles(tracks,steps,duration_seconds):
                 end_seconds=round(cue.end_seconds+values['offset_seconds'],3))
         updated=update_subtitle_cue(track,cue.id,**changes)
         subtitle_schedule([replace(updated,style={**updated.style,'enabled':True})],duration_seconds)
-        result=synchronize_linked_subtitle_cue(result,track,updated,cue.id,duration_seconds)
+        after = next(item for item in updated.cues if item.id == cue.id)
+        result = [updated if item.id == track.id else item for item in result]
+        result = _sync_linked_timing(result, updated, cue, after, duration_seconds)
+        if after.text != cue.text:
+            key = (track.id, cue.id)
+            first_text.setdefault(key, cue.text)
+            net_edits.pop(key, None)
+            if after.text != first_text[key]:
+                net_edits[key] = None
+
+    # Resolve only net edits, in last-write order if both languages changed.
+    for track_id, cue_id in net_edits:
+        track = next(item for item in result if item.id == track_id)
+        result = synchronize_subtitle_text(result, track, {cue_id})
     return result
 
 

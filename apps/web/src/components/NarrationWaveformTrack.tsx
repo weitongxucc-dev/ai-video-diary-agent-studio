@@ -1,36 +1,43 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { apiUrl } from "@/lib/api";
-import type { CreationTaskMontage } from "@/lib/types";
+import { useEffect, useRef, useState } from "react";
+import { getCreationTaskNarrationWaveform, getCreationTaskMediaJob, resolveCreationTaskMediaResponse } from "@/lib/api/task-media";
+import type { CreationTaskMontage, TaskMediaResultMap } from "@/lib/types";
 import ui from "./VideoEditor.module.css";
 
-type Waveform = { source_id: string; duration_seconds: number; seconds_per_peak: number; peaks: number[] };
+type Waveform = TaskMediaResultMap["waveform"];
 
-export function NarrationWaveformTrack({ taskId, narrationCacheKey: cacheKey, clips, cues, durationSeconds, selectedId, onSelect }: {
-  taskId: string; narrationCacheKey: string | null; clips: CreationTaskMontage["clips"]; cues: CreationTaskMontage["cues"];
+export function NarrationWaveformTrack({ versionId, taskId, narrationCacheKey: cacheKey, clips, cues, durationSeconds, selectedId, onSelect }: {
+  versionId: string | null; taskId: string; narrationCacheKey: string | null; clips: CreationTaskMontage["clips"]; cues: CreationTaskMontage["cues"];
   durationSeconds: number; selectedId: string | null; onSelect: (id: string) => void;
 }) {
   const [result, setResult] = useState<{ key: string; waveform?: Waveform; error?: string } | null>(null);
   const [retry, setRetry] = useState(0);
-  const key = `${taskId}:${cacheKey}`;
+  const key = JSON.stringify([taskId, versionId, cacheKey]);
+  const pending = useRef<{key: string; id: string} | null>(null);
   useEffect(() => {
     if (!cacheKey) return;
     const controller = new AbortController();
-    fetch(apiUrl(`/api/creation-tasks/${encodeURIComponent(taskId)}/narration/waveform`), { signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error("波形读取失败");
-        return response.json() as Promise<Waveform>;
-      })
-      .then(waveform => { if (!controller.signal.aborted) setResult({ key, waveform }); })
-      .catch(() => { if (!controller.signal.aborted) setResult({ key, error: "波形读取失败" }); });
+    const response = pending.current?.key === key
+      ? getCreationTaskMediaJob(taskId, pending.current.id, controller.signal)
+      : getCreationTaskNarrationWaveform(taskId, controller.signal);
+    response.then(value => resolveCreationTaskMediaResponse(taskId, value, "waveform", {
+      signal: controller.signal, baseVersionId: versionId,
+      onUpdate: job => {
+        pending.current = ["failed", "cancelled", "stale"].includes(job.status) ? null : {key, id:job.job_id};
+      },
+    })).then(waveform => {
+      if (controller.signal.aborted) return;
+      pending.current = null;
+      setResult({ key, waveform });
+    }).catch(() => { if (!controller.signal.aborted) setResult({ key, error: "波形读取失败" }); });
     return () => controller.abort();
-  }, [taskId, cacheKey, key, retry]);
+  }, [taskId, versionId, cacheKey, key, retry]);
   if (!cacheKey) return null;
   const current = result?.key === key ? result : null;
   const waveform = current?.waveform;
   return <div className={ui.track} aria-label="真实配音波形">
-    <span>配音</span>
+    <span><span aria-hidden className={ui.trackNumber}>A1</span>配音</span>
     <div className={ui.narrationLane}>{waveform ? clips.map(clip => {
       const cue = cues.find(item => item.id === clip.cue_id);
       const start = clip.timeline_start_seconds;

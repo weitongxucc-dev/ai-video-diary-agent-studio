@@ -106,9 +106,10 @@ export function SubtitleCoverInspector({ selectedCover, selectedCue, selectedTra
             <div><dt>样式</dt><dd>{selectedTrack.style.name === "emphasis" ? "重点强调" : "清爽底栏"}</dd></div>
             <div><dt>断行</dt><dd>{selectedCue.line_breaks.length ? `${selectedCue.line_breaks.length + 1} 行` : "单行"}</dd></div>
             <div><dt>强调</dt><dd>{selectedCue.emphasis.length ? `${selectedCue.emphasis.length} 处` : "无"}</dd></div>
-            <div><dt>字幕产物</dt><dd>{selectedTrack.artifact_ref ?? "尚未生成"}</dd></div>
-            <div><dt>运行证据</dt><dd>{selectedTrack.transform_id ?? "尚无"}</dd></div>
-            {selectedTrack.language === "en-US" ? <div><dt>翻译能力</dt><dd>{capabilityLabel(translationCapability.available)} · {translationCapability.model_id ?? "未配置模型"}</dd></div> : null}
+            <div><dt>字幕文件</dt><dd>{selectedTrack.status !== "valid" ? "当前不可用" : selectedTrack.artifact_ref ? "已生成" : "尚未生成"}</dd></div>
+            {selectedTrack.language === "en-US" && selectedTrack.status === "valid" && selectedCue.needs_review === true
+              ? <div><dt>译文</dt><dd>待核对</dd></div> : null}
+            {selectedTrack.language === "en-US" ? <div><dt>自动翻译</dt><dd>{capabilityLabel(translationCapability.available)}</dd></div> : null}
           </dl>
           {selectedTrack.language === "en-US" && !translationCapability.available && translationCapability.repair_action ? <p className={styles.inspectorRepair}>处理方式：{translationCapability.repair_action}</p> : null}
         </section>
@@ -123,10 +124,9 @@ export function SubtitleCoverInspector({ selectedCover, selectedCue, selectedTra
             <div><dt>真实画面</dt><dd>{cover ? `${cover.frame_time_seconds.toFixed(1)} 秒` : "尚未确认"}</dd></div>
             <div><dt>标题位置</dt><dd>{cover ? cover.layout.title_position === "center" ? "画面中部" : "画面底部" : "尚未确认"}</dd></div>
             <div><dt>安全区</dt><dd>{cover ? `${cover.safe_area.top}/${cover.safe_area.right}/${cover.safe_area.bottom}/${cover.safe_area.left}` : "默认安全区"}</dd></div>
-            <div><dt>图片产物</dt><dd>{cover?.artifact_ref ?? "尚未生成"}</dd></div>
-            <div><dt>运行证据</dt><dd>{cover?.transform_id ?? "尚无"}</dd></div>
-            <div><dt>选帧能力</dt><dd>{capabilityLabel(frameCapability.available)} · {frameCapability.model_id ?? "未配置引擎"}</dd></div>
-            <div><dt>AI 生图</dt><dd>{capabilityLabel(imageCapability.available)} · {imageCapability.model_id ?? "未配置模型"}</dd></div>
+            <div><dt>封面文件</dt><dd>{cover && cover.status !== "valid" ? "当前不可用" : cover?.artifact_ref ? "已生成" : "尚未生成"}</dd></div>
+            <div><dt>从画面选取</dt><dd>{capabilityLabel(frameCapability.available)}</dd></div>
+            <div><dt>AI 生图</dt><dd>{capabilityLabel(imageCapability.available)}</dd></div>
           </dl>
           {!frameCapability.available && frameCapability.repair_action ? <p className={styles.inspectorRepair}>处理方式：{frameCapability.repair_action}</p> : null}
         </section>

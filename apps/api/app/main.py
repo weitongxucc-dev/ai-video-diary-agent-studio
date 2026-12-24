@@ -2451,6 +2451,7 @@ def _task_visual_http_router(route_names):
         preview_case_for=lambda: _visual_preview_use_case,
         needs_full_for=lambda: needs_full_visual_preview,
         clip_submit_for=lambda: _clip_preview_submission_http_adapter().submit,
+        clip_case_for=lambda: _clip_preview_use_case(),
         edit_response_for=lambda: _edit_preview_response,
         picture_error_type_for=lambda: PicturePreviewRejected,
         route_names=route_names,
@@ -2654,7 +2655,8 @@ app.include_router(_media_script_tool_http_router(("preview_media_script_tool",)
 app.include_router(_task_visual_http_router(("get_creation_task_graphic_sources",)))
 
 
-app.include_router(_task_visual_http_router(("get_creation_task_graphic_source",)))
+app.include_router(_task_visual_http_router(("get_creation_task_graphic_source", "get_creation_task_picture",
+                                             "get_creation_task_picture_image")))
 
 
 app.include_router(_task_visual_http_router(("get_creation_task_visual_preview",)))

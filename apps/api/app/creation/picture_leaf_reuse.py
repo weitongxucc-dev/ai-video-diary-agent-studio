@@ -24,6 +24,34 @@ def _regular_identity(info):
             'mtime_ns': info.st_mtime_ns, 'ctime_ns': info.st_ctime_ns}
 
 
+def layered_revisions(repo, montage, *, connection):
+    """Bind segment edits even when the registered video file has not changed."""
+    from app.materials.source_files import material_segment_eligible
+    from app.media.video_track_picture import needs_composition, render_picture_spans
+    if not any(needs_composition(clip) for clip in montage.clips):
+        return {}
+    spans = render_picture_spans(montage)
+    if not any(span.overlays for span in spans):
+        return {}
+    visible = {clip.id: clip for span in spans for clip in (span.clip, *span.overlays) if clip is not None}
+    revisions, assets = {}, {}
+    for clip in visible.values():
+        if clip.asset_id not in assets:
+            assets[clip.asset_id] = repo.get_asset(montage.workspace_id, clip.asset_id, connection=connection)
+        asset = assets[clip.asset_id]
+        revision = {'asset_id': asset.id, 'updated_at': asset.updated_at.isoformat()}
+        if clip.segment_id is not None:
+            segment = next((part for part in asset.segments if part.id == clip.segment_id), None)
+            if (segment is None or not segment.start_seconds <= clip.source_start_seconds
+                    < clip.source_end_seconds <= segment.end_seconds):
+                raise ValueError('叠层镜头超出了所选素材范围，请重新选择素材。')
+            if not material_segment_eligible(asset, segment, montage.workspace_id):
+                raise ValueError('所选素材片段已不可用，请检查使用限制或重新选择素材。')
+            revision.update(segment_id=segment.id, segment_version=segment.version)
+        revisions.setdefault(clip.source_path, {})[clip.id] = revision
+    return revisions
+
+
 def _installed(path):
     resolved = Path(path).resolve(strict=True)
     return {'path': os.fspath(resolved), 'file_identity': file_identity(resolved)}
@@ -146,7 +174,8 @@ def picture_leaf_reader(repo, store, job, *, connection):
 
 def _verify_leaf(repo, store, job, ref, basis, current_source, adoption, old, *, connection, selecting):
     unit = next((u for u in old['units'] if u['id'] == ref['unit_id']), None) if old is not None else None
-    if (unit is None or unit.get('reuse') is not None or unit['reuse_basis'] != basis
+    if (unit is None or unit.get('reuse') is not None or unit.get('reuse_basis') is None
+            or unit['reuse_basis'] != basis or 'video_refs' in basis['recipe']
             or unit['source'] != current_source or unit['artifact_id'] != ref['artifact_id']):
         raise ValueError('历史叶片没有相同配方的原生产检查点')
     record = repo.execution_records.get_artifact_record(job.workspace_id, unit['artifact_id'], connection=connection)

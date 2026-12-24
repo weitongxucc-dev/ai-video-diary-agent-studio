@@ -1,13 +1,15 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createRef, type ComponentProps } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createRef, useState, type ComponentProps } from "react";
 import { WorkspacePageContext, type WorkspacePageSlot } from "../workbench/context";
 import { MediaVisibility } from "../ui/media-visibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreationTaskMontageClip, CreationTaskWorkspace } from "@/lib/types";
 import { ASSISTANT_LOCATE_REFERENCE_EVENT } from "@/lib/assistant-reference";
 import { ClipThumbnail, VideoClipInspector, VideoClipQuickEditor, VideoEditingStage, createVideoClipDraft, hasPendingClipTrim } from "../VideoEditor";
+import { PictureBox } from "../creation-task/PictureLayout";
 
-vi.mock("../NarrationWaveformTrack", () => ({ NarrationWaveformTrack: () => <div>配音</div> }));
+vi.mock("../NarrationWaveformTrack", () => ({ NarrationWaveformTrack: ({ clips, onSelect }: { clips: CreationTaskMontageClip[]; onSelect: (id: string) => void }) =>
+  <div>配音{clips.map(item => <button key={item.id} onClick={() => onSelect(item.id)}>定位配音：{item.id}</button>)}</div> }));
 
 let createdVideos: HTMLVideoElement[];
 const drawImage = vi.fn();
@@ -22,7 +24,7 @@ beforeEach(() => {
   });
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({drawImage} as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({drawImage,clearRect:vi.fn(),save:vi.fn(),restore:vi.fn()} as unknown as CanvasRenderingContext2D);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const thumbnailVideo = () => createdVideos.filter(video => !video.isConnected).at(-1)!;
@@ -67,6 +69,458 @@ function stage(data = workspace(), ref = createRef<HTMLVideoElement>(), titleRep
   replayRequest?: ComponentProps<typeof VideoEditingStage>["replayRequest"]) {
   return <VideoEditingStage taskId={data.task.id} versionId={data.task.current_timeline_version_id} narrationCacheKey={data.task.narration_cache_key} montage={data.montage!} planAspectRatio={data.plan.aspect_ratio} subtitleTracks={data.subtitle_tracks} selectedId={clip.id} onSelect={vi.fn()} onSelectSubtitle={vi.fn()} onPosition={vi.fn()} videoRef={ref} initialTime={0} renderAction={null} titleReplay={titleReplay} replayRequest={replayRequest} />;
 }
+
+describe("montage workbench", () => {
+  const selectSubtitle = vi.fn();
+  beforeEach(() => { selectSubtitle.mockClear(); });
+  function Workbench({ rendered = true, hideChinese = false, seekRequest, gap, save }: {
+    save?: (input: import("@/lib/types").CreationTaskExactEditInput) => Promise<boolean>;
+    gap?: boolean;
+    rendered?: boolean; hideChinese?: boolean; seekRequest?: { seconds: number };
+  }) {
+    const [mode, setMode] = useState<"simple" | "pro">("simple");
+    const data = workspace(clip, rendered ? "/output.mp4" : null);
+    const cue = { id: "a", text: "第一句。", start_seconds: 0, end_seconds: 1, speaker: null,
+      line_breaks: [], emphasis: [], source_cue_id: null };
+    const track: CreationTaskWorkspace["subtitle_tracks"][number] = {
+      id: "zh", language: "zh-CN", status: "valid", timeline_version_id: "timeline-1", workspace_id: "local", task_id: data.task.id,
+      generation_method: "timeline", source_language: null, model_id: null, artifact_ref: null, transform_id: null,
+      failure_reason: null, impact: null, repair_action: null, created_at: "2026-12-23", updated_at: "2026-12-23",
+      style: { name: "default", font_family: "Noto Sans", font_size: 40, primary_color: "#FFFFFF", emphasis_color: "#FFD54F",
+        position: "bottom", bilingual_order: "source_then_translation", enabled: true },
+      cues: [cue, { ...cue, id: "b", text: "再看这里。", start_seconds: 1.5, end_seconds: 3 }] };
+    data.subtitle_tracks = [{ ...track, id: "old", timeline_version_id: "older", cues: [{ ...cue, text: "上一版。" }] }, track,
+      { ...track, id: "en", language: "en-US", source_language: "zh-CN", generation_method: "translation",
+        cues: [{ ...cue, id: "e2", source_cue_id: "b", text: "Look here.", start_seconds: 1.5, end_seconds: 3, needs_review: true }] }];
+    if (!rendered) {
+      data.montage!.duration_seconds = 6;
+      data.montage!.clips.push({ ...clip, id: "clip-2", asset_id: "second", timeline_start_seconds: 3,
+        timeline_end_seconds: 6, source_start_seconds: 10, source_end_seconds: 13 });
+    }
+    if (gap) data.montage!.clips[0] = {...clip, timeline_start_seconds: .5, source_start_seconds: 2.5};
+    if (hideChinese) track.style.enabled = false;
+    if (save) {
+      data.montage!.picture_spans = [{start_frame:0,end_frame:180,clip_ids:[]}];
+      data.montage!.foreground = {version_id:"timeline-1",width:1080,height:1920,layers:[]};
+    }
+    return <VideoEditingStage {...stage(data).props} mode={mode} onModeChange={setMode} onSelectSubtitle={selectSubtitle} seekRequest={seekRequest} onPreview={save} />;
+  }
+  it("rehearses speech cuts, restores one sentence and applies only the confirmed intervals", async () => {
+    const save = vi.fn().mockResolvedValue(true);
+    render(<Workbench rendered={false} save={save}/>);
+    const script = within(screen.getByRole("region", { name: "口播文稿" }));
+    const button = (name:string) => script.getByRole("button", {name});
+    fireEvent.click(button("跳过当前句"));
+    expect(button("第一句。").closest("s")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"播放画面"}));
+    expect(screen.getByLabelText("多轨播放位置")).toHaveValue("1");
+    fireEvent.click(screen.getByRole("button",{name:"暂停画面"}));
+    fireEvent.click(button("第一句。"));
+    fireEvent.click(button("恢复当前句"));
+    expect(button("第一句。").closest("s")).toBeNull();
+    fireEvent.click(button("跳过间隔 0.5 秒"));
+    fireEvent.click(button("再看这里。"));
+    fireEvent.click(button("跳过当前句"));
+    fireEvent.click(screen.getByRole("button", {name:"专业模式"}));
+    fireEvent.click(screen.getByRole("button", {name:"极简模式"}));
+    fireEvent.click(button("采用剪辑"));
+    const decision = await screen.findByRole("alertdialog", { name: "采用文稿剪辑？" });
+    expect(decision).toHaveTextContent(/剪掉 2 秒，剩余 4 秒/);
+    fireEvent.click(await screen.findByRole("button", { name:"返回核对" }));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(button("采用剪辑"));
+    fireEvent.click(await screen.findByRole("button", { name:"确认剪掉" }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({operation_type:"RemoveTimelineRanges",
+      range_edit:{removed_ranges_ms:[[1000,3000]], reason:expect.any(String)}});
+  });
+
+  it("auditions a marked gap without restoring it or playing the following sentence", () => {
+    vi.useFakeTimers();
+    try {
+      const save = vi.fn();
+      render(<Workbench rendered={false} save={save}/>);
+      const script = within(screen.getByRole("region", { name: "口播文稿" }));
+      fireEvent.click(script.getByRole("button", {name:"跳过间隔 0.5 秒"}));
+      fireEvent.click(script.getByRole("button", {name:"试听间隔 0.5 秒"}));
+      const slider = screen.getByLabelText("多轨播放位置") as HTMLInputElement;
+      expect(slider.valueAsNumber).toBe(1);
+      act(()=>vi.advanceTimersByTime(250));
+      expect(slider.valueAsNumber).toBeCloseTo(1.25,1);
+      act(()=>vi.advanceTimersByTime(400));
+      expect(slider.valueAsNumber).toBe(1.5);
+      expect(screen.getByRole("button",{name:"播放画面"})).toBeEnabled();
+      expect(script.getByRole("button", {name:"恢复间隔 0.5 秒"})).toHaveAttribute("aria-pressed", "true");
+      expect(save).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("plays a skipped sentence on its original clock and stops at its end", () => {
+    vi.useFakeTimers();
+    try {
+      render(<Workbench rendered={false} save={vi.fn()}/>);
+      fireEvent.click(screen.getByRole("button",{name:"跳过当前句"}));
+      fireEvent.click(screen.getByRole("button",{name:"试听当前句"}));
+      act(()=>vi.advanceTimersByTime(500));
+      const slider = screen.getByLabelText("多轨播放位置") as HTMLInputElement;
+      expect(slider.valueAsNumber).toBeCloseTo(.5,1);
+      act(()=>vi.advanceTimersByTime(800));
+      expect(slider.valueAsNumber).toBe(1);
+      expect(screen.getByRole("button",{name:"播放画面"})).toBeEnabled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps the edited playhead on the shorter clock when narration skips a removed interval", async () => {
+    const data = workspace();
+    const part = { source_ref:"voice",source_start_ms:0,source_end_ms:1000,timeline_start_ms:0,
+      gain_db:0,fade_in_ms:0,fade_out_ms:0,denoise_db:0,gain_points:[] };
+    data.montage!.audio_timeline = { tracks:[{id:"voice",role:"narration",gain_db:0,clips:[part,
+      {...part,timeline_start_ms:1000,source_start_ms:2000,source_end_ms:4000}]}] } as unknown as NonNullable<typeof data.montage>["audio_timeline"];
+    data.montage!.picture_spans = [{start_frame:0,end_frame:90,clip_ids:[]}];
+    const voice = document.createElement("audio");
+    vi.spyOn(window,"Audio").mockImplementation(function(){return voice;});
+    vi.spyOn(voice,"play").mockResolvedValue(undefined);
+    vi.useFakeTimers();
+    try {
+      render(<VideoEditingStage {...stage(data).props} mode="simple" narrationReference="voice"/>);
+      await act(async()=>fireEvent.click(screen.getByRole("button",{name:"播放画面"})));
+      expect(voice.play).toHaveBeenCalledOnce();
+      voice.currentTime=1;
+      act(()=>vi.advanceTimersByTime(20));
+      expect(voice.currentTime).toBe(2);
+      voice.currentTime=2.2;
+      act(()=>vi.advanceTimersByTime(20));
+      expect((screen.getByLabelText("多轨播放位置") as HTMLInputElement).valueAsNumber).toBeCloseTo(1.2);
+    } finally {vi.useRealTimers();}
+  });
+
+  it("uses the listening service when a copied narration tail follows the end of its recording", async () => {
+    const data = workspace();
+    const part = { source_ref:"voice",source_start_ms:0,source_end_ms:2000,timeline_start_ms:0,
+      gain_db:0,fade_in_ms:0,fade_out_ms:0,denoise_db:0,gain_points:[] };
+    data.montage!.audio_timeline = { tracks:[{id:"voice",role:"narration",gain_db:0,clips:[part,
+      {...part,timeline_start_ms:2000,source_start_ms:1000}]}] } as unknown as NonNullable<typeof data.montage>["audio_timeline"];
+    data.montage!.picture_spans = [{start_frame:0,end_frame:90,clip_ids:[]}];
+    const listen = vi.spyOn(await import("@/lib/api"),"listenCreationTaskAudio").mockRejectedValue(new Error("unavailable"));
+    const play = vi.spyOn(HTMLMediaElement.prototype,"play").mockResolvedValue(undefined);
+    render(<VideoEditingStage {...stage(data).props} mode="simple" narrationReference="voice"/>);
+    await act(async()=>fireEvent.click(screen.getByRole("button",{name:"播放画面"})));
+    expect(listen).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({base_version_id:"timeline-1",start_seconds:0,end_seconds:3}));
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it("keeps independent subtitles selectable in a picture gap", () => {
+    render(<Workbench rendered={false} gap />);
+    fireEvent.click(screen.getByRole("button", {name:"定位字幕：第一句。"}));
+    expect(screen.getByText("此处暂无画面")).toBeVisible();
+  });
+
+  it("adds and removes only empty lanes and splits at the playhead", () => {
+    const data = workspace();
+    data.montage!.video_tracks = [1,2].map(i => ({id:`v${i}`,name:`视频 ${i}`,locked:false,visible:true}));
+    const save = vi.fn();
+    render(<VideoEditingStage {...stage(data).props} initialTime={1.2} mode="pro" onPreview={save} />);
+    const press = (name:string) => fireEvent.click(screen.getByRole("button", {name}));
+    press("添加视频轨");
+    expect(save).toHaveBeenLastCalledWith({operation_type:"EditVideoTrack",video_track_edit:{action:"add",track_id:"v3"}});
+    press("在播放头切开镜头");
+    expect(save).toHaveBeenLastCalledWith({operation_type:"SplitClip",clip_id:clip.id,split_time_seconds:1.2});
+    press("视频 2轨道设置");
+    press("删除空视频轨");
+    expect(save).toHaveBeenLastCalledWith({operation_type:"EditVideoTrack",video_track_edit:{action:"remove",track_id:"v2"}});
+    press("视频 1轨道设置");
+    expect(screen.queryByRole("button",{name:"删除空视频轨"})).toBeNull();
+  });
+
+  it("preserves a pending track move through a layout-only version change", () => {
+    const data=workspace();
+    data.montage!.duration_seconds=6;
+    data.montage!.video_tracks=[{id:"v1",name:"视频 1",visible:true,locked:false}];
+    const props={...stage(data).props,mode:"pro" as const,onPreview:vi.fn()};
+    const view=render(<VideoEditingStage {...props}/>);
+    fireEvent.click(screen.getByRole("button",{name:"视频 1轨道设置"}));
+    const field=()=>screen.getByRole("spinbutton",{name:"镜头起点（秒）"});
+    fireEvent.change(field(),{target:{value:"0.5"}});
+    view.rerender(<VideoEditingStage {...props} versionId="timeline-2" montage={{...data.montage!,clips:[{...clip,
+      layout:{x:.65,y:.49,width:.3,height:.3,opacity:1},compositing:"overlay"}]}}/>);
+    expect(field()).toHaveValue(.5);
+  });
+
+  it("returns from the multi-track clock to the source at the current time", () => {
+    const data=workspace();
+    data.montage!.duration_seconds=6;
+    data.montage!.clips.push({...clip,id:"second",asset_id:"second",timeline_start_seconds:3,timeline_end_seconds:6,source_start_seconds:7,source_end_seconds:10});
+    data.montage!.picture_spans=[{start_frame:0,end_frame:90,clip_ids:[clip.id]},{start_frame:90,end_frame:180,clip_ids:["second"]}];
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({clearRect:vi.fn(),drawImage} as unknown as CanvasRenderingContext2D);
+    render(<VideoEditingStage {...stage(data).props} mode="pro" onModeChange={vi.fn()}/>);
+    fireEvent.click(screen.getByRole("button",{name:/^定位镜头 1/}));
+    fireEvent.change(screen.getByRole("slider",{name:"多轨播放位置"}),{target:{value:"4"}});
+    fireEvent.click(screen.getByRole("button",{name:"查看镜头原片"}));
+    expect(screen.getByRole("slider",{name:"原片播放位置"})).toHaveValue("8");
+  });
+
+  it("outlines the first resize without drawing an unapproved background", () => {
+    const canvas = document.createElement("canvas");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0,0,400,300));
+    const preview = vi.fn(), save = vi.fn();
+    render(<PictureBox clip={{...clip, compositing:"replace", video_track_id:"v2"}} index={1}
+      canvas={{current:canvas}} selected disabled={false} select={()=>true} save={save} snap preview={preview}/>);
+    const corner = screen.getByLabelText("缩放镜头右下角");
+    corner.setPointerCapture = vi.fn();
+    const pointer = (type:string,x:number,y:number) => fireEvent(corner,new MouseEvent(type,{bubbles:true,clientX:x,clientY:y}));
+    pointer("pointerdown",400,300);
+    pointer("pointermove",200,150);
+    expect(preview).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent(/松开/);
+    expect(save).not.toHaveBeenCalled();
+    pointer("pointerup",200,150);
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({video_track_edit:expect.objectContaining({
+      compositing:"overlay",layout:{x:0,y:0,width:.5,height:.5,opacity:1}})}));
+  });
+
+  it("loads only current-version pictures, releases failed images and retries from the monitor", () => {
+    const data = workspace();
+    const montage = data.montage!;
+    montage.picture_spans = [{start_frame:0,end_frame:90,clip_ids:[]}];
+    montage.graphic_overlays = [{kind:"image",id:"logo/a&b",name:"标志",source_ref:"workspace://private.png",
+      start_seconds:0,end_seconds:1,x:.5,y:.5,width:.2,opacity:.6}];
+    montage.foreground = {version_id:"timeline-1",width:1080,height:1920,
+      layers:[{start_frame:0,end_frame:30,graphic_id:"logo/a&b"}]};
+    const images = vi.spyOn(HTMLImageElement.prototype,"src","set");
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({clearRect:vi.fn(),save:vi.fn(),
+      restore:vi.fn(),scale:vi.fn(),drawImage} as unknown as CanvasRenderingContext2D);
+    const props = {...stage(data).props,mode:"pro" as const,onModeChange:vi.fn()};
+    const view = render(<VideoEditingStage {...props}/>);
+    const url = "/api/creation-tasks/task-1/picture-image?overlay_id=logo%2Fa%26b&expected_version_id=timeline-1";
+    expect(images).toHaveBeenCalledWith(expect.stringContaining(url));
+    const first = images.mock.contexts.at(-1) as HTMLImageElement;
+    fireEvent.error(first);
+    expect(first.hasAttribute("src")).toBe(false);
+    fireEvent.click(screen.getByRole("button",{name:"重新读取"}));
+    const second = images.mock.contexts.at(-1) as HTMLImageElement;
+    expect(second).not.toBe(first);
+    Object.defineProperties(second,{naturalWidth:{value:80},naturalHeight:{value:40},complete:{value:true}});
+    fireEvent.load(second);
+    expect(drawImage).toHaveBeenCalledWith(second,432,906,216,108);
+    images.mockClear();
+    view.rerender(<VideoEditingStage {...props} versionId="timeline-2"/>);
+    expect(second.hasAttribute("src")).toBe(false);
+    expect(images).not.toHaveBeenCalled();
+    expect(screen.getByRole("button",{name:"查看镜头原片"})).toHaveTextContent("仅看布局");
+  });
+
+  it("uses the versioned picture stack and saves a canvas move once, with cancellation", () => {
+    const data = workspace({...clip, video_track_id:"v2", compositing:"overlay",
+      layout:{x:.1,y:.2,width:.3,height:.3,opacity:.8}});
+    data.montage!.picture_spans = [{start_frame:0,end_frame:90,clip_ids:[clip.id]}];
+    data.montage!.video_tracks = [{id:"v2",name:"视频 2",visible:true,locked:false}];
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({clearRect:vi.fn(),drawImage} as unknown as CanvasRenderingContext2D);
+    const save = vi.fn();
+    const props = {...stage(data).props,mode:"pro" as const,onPreview:save};
+    const view = render(<VideoEditingStage {...props}/>);
+    const canvas = screen.getByLabelText("多轨画面预览");
+    expect(createdVideos.some(item=>item.src.includes("/picture/clip-1?expected_version_id=timeline-1"))).toBe(true);
+    const box = screen.getByRole("button",{name:"移动镜头 1"});
+    vi.spyOn(canvas,"getBoundingClientRect").mockReturnValue(new DOMRect(0,0,400,300));
+    box.setPointerCapture = vi.fn();
+    const pointer = (type:string,x:number) => fireEvent(box,new MouseEvent(type,{bubbles:true,clientX:x,clientY:90}));
+    pointer("pointerdown",60); pointer("pointermove",100); fireEvent.keyDown(window,{key:"Escape"}); pointer("pointerup",100);
+    pointer("pointerdown",60); pointer("pointermove",100);
+    expect(save).not.toHaveBeenCalled();
+    pointer("pointerup",100);
+    expect(save).toHaveBeenCalledExactlyOnceWith({operation_type:"EditVideoTrack",video_track_edit:{
+      action:"layout",track_id:"v2",clip_id:clip.id,compositing:"overlay",layout:{x:.2,y:.2,width:.3,height:.3,opacity:.8}}});
+    view.rerender(<VideoEditingStage {...props} draftPending/>);
+    expect(screen.getByRole("button",{name:"移动镜头 1"})).toBeDisabled();
+    const decoder = createdVideos.find(item=>item.src.includes("/picture/clip-1?"))!;
+    act(()=>window.dispatchEvent(new Event("ai-video-diary:local-member-token-changed")));
+    expect(decoder.hasAttribute("src")).toBe(false);
+    expect(screen.queryByLabelText("多轨画面预览")).toBeNull();
+  });
+
+  it("previews edge drags locally, snaps to the playhead and commits only on release", () => {
+    const data = workspace();
+    data.montage!.duration_seconds = 6;
+    data.montage!.video_tracks = [{id:"v1",name:"视频 1",locked:false,visible:true}];
+    const save = vi.fn();
+    render(<VideoEditingStage {...stage(data).props} initialTime={1.2} mode="pro" onPreview={save} />);
+    const button = screen.getByRole("button",{name:/^定位镜头 1/});
+    vi.spyOn(button.parentElement!,"getBoundingClientRect").mockReturnValue(new DOMRect(0,0,600,40));
+    vi.spyOn(button,"getBoundingClientRect").mockReturnValue(new DOMRect(0,0,300,40));
+    button.setPointerCapture = vi.fn();
+    const pointer = (type:string,x:number) => fireEvent(button,new MouseEvent(type,{bubbles:true,clientX:x,clientY:20}));
+    const vertical = (type:string,y:number) => fireEvent(button,new MouseEvent(type,{bubbles:true,clientX:298,clientY:y}));
+    fireEvent.change(screen.getByRole("slider",{name:"原片播放位置"}),{target:{value:"4.94"}});
+    vertical("pointerdown",20); vertical("pointermove",32); vertical("pointerup",32);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("slider",{name:"原片播放位置"}),{target:{value:"3.2"}});
+    pointer("pointerdown",298); pointer("pointermove",119); pointer("pointercancel",119);
+    expect(save).not.toHaveBeenCalled();
+    pointer("pointerdown",298); pointer("pointermove",119);
+    expect(save).not.toHaveBeenCalled();
+    pointer("pointerup",119);
+    expect(save).toHaveBeenCalledExactlyOnceWith({operation_type:"EditVideoTrack",video_track_edit:{
+      action:"trim", track_id:"v1",clip_id:clip.id,start_ms:0,end_ms:1200}});
+    fireEvent.click(screen.getByRole("button",{name:"自动吸附"}));
+    pointer("pointerdown",298); pointer("pointermove",119); pointer("pointerup",119);
+    expect(save).toHaveBeenLastCalledWith({operation_type:"EditVideoTrack",video_track_edit:expect.objectContaining({end_ms:1210})});
+  });
+
+  it("keeps Chinese speech navigable when only English subtitles are shown", () => {
+    render(<Workbench hideChinese />);
+    const script = within(screen.getByRole("region", { name: "口播文稿" }));
+    fireEvent.click(script.getByRole("button", { name: "再看这里。" }));
+    expect(screen.getByLabelText("剪辑成片预览")).toHaveProperty("currentTime", 1.5);
+    expect(script.queryByText("Look here.")).toBeNull();
+  });
+  it("replaces an earlier source seek when another object requests a different time", () => {
+    const view = render(<Workbench rendered={false} />);
+    const video = screen.getByLabelText("源素材预览") as HTMLVideoElement;
+    fireEvent.loadedMetadata(video);
+    fireEvent.click(within(screen.getByRole("region", { name: "口播文稿" })).getByText("再看这里。"));
+    view.rerender(<Workbench rendered={false} seekRequest={{ seconds: .25 }} />);
+    expect(screen.getByLabelText("源素材预览")).toHaveProperty("currentTime", 2.25);
+    expect(screen.getByRole("slider", { name: "原片播放位置" })).toHaveValue("2.25");
+    expect(screen.getByRole("slider", { name: "时间线播放位置" })).toHaveAttribute("aria-valuetext", "00:00.3");
+  });
+  it("resets the same original on reselect and maps the final paused frame", () => {
+    render(<Workbench rendered={false} />);
+    const video = screen.getByLabelText("源素材预览") as HTMLVideoElement;
+    fireEvent.loadedMetadata(video);
+    fireEvent.click(within(screen.getByRole("region", { name: "口播文稿" })).getByText("再看这里。"));
+    expect(video.currentTime).toBe(3.5);
+    fireEvent.click(screen.getByRole("button", { name: /^定位镜头 1/ }));
+    expect(video.currentTime).toBe(2);
+    fireEvent.click(within(screen.getByRole("region", { name: "口播文稿" })).getByText("再看这里。"));
+    fireEvent.click(screen.getByRole("button", { name: "展开镜头列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择镜头 1" }));
+    expect(video.currentTime).toBe(2);
+    fireEvent.play(video);
+    video.currentTime = 2.8;
+    fireEvent.pause(video);
+    expect(screen.getByRole("slider", { name: "时间线播放位置" })).toHaveAttribute("aria-valuetext", "00:00.8");
+  });
+  it("does not reuse an earlier seek when the same version finishes rendering", () => {
+    const seekRequest = { seconds: .25 };
+    const view = render(<Workbench rendered={false} seekRequest={seekRequest} />);
+    fireEvent.click(within(screen.getByRole("region", { name: "口播文稿" })).getByText("再看这里。"));
+    view.rerender(<Workbench seekRequest={seekRequest} />);
+    const video = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement;
+    fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(1.5);
+  });
+  it("plays the selected original with the workbench controls and stops at the shot boundary", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    render(<Workbench rendered={false} />);
+    const video = screen.getByLabelText("源素材预览") as HTMLVideoElement;
+    fireEvent.loadedMetadata(video);
+    mediaState(video, 4);
+    fireEvent.canPlay(video);
+    expect(video.controls).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "播放原片" }));
+    expect(play).toHaveBeenCalled();
+    fireEvent.play(video);
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    video.currentTime = 3.25;
+    fireEvent.timeUpdate(video);
+    expect(screen.getByRole("slider", { name: "时间线播放位置" })).toHaveAttribute("aria-valuenow", "1.25");
+    pause.mockClear();
+    video.currentTime = 5.1;
+    fireEvent.timeUpdate(video);
+    expect(pause).toHaveBeenCalled();
+    expect(video.currentTime).toBe(5);
+  });
+  it("follows and seeks speech without changing selection or replacing the player and timeline", () => {
+    render(<Workbench />);
+    const video = screen.getByLabelText("剪辑成片预览") as HTMLVideoElement;
+    const slider = screen.getByRole("slider", { name: "时间线播放位置" });
+    const script = within(screen.getByRole("region", { name: "口播文稿" }));
+    expect(script.queryByText("上一版。")).toBeNull();
+    video.currentTime = 1.1;
+    fireEvent.timeUpdate(video);
+    expect(script.queryByRole("button", { current: "time" })).toBeNull();
+    fireEvent.click(script.getByRole("button", { name: "再看这里。" }));
+    expect(video.currentTime).toBe(1.5);
+    video.currentTime = 1.499999;
+    fireEvent.timeUpdate(video);
+    expect(script.getByRole("button", { current: "time" })).toHaveTextContent("再看这里。");
+    fireEvent.click(screen.getByRole("button", { name: "专业模式" }));
+    expect(screen.queryByRole("region", { name: "口播文稿" })).toBeNull();
+    expect(screen.getByLabelText("剪辑成片预览")).toBe(video);
+    video.currentTime = 2;
+    fireEvent.timeUpdate(video);
+    fireEvent.click(screen.getByRole("button", { name: "极简模式" }));
+    expect(screen.getByRole("slider", { name: "时间线播放位置" })).toBe(slider);
+    expect(slider).toHaveAttribute("aria-valuetext", "00:02.0");
+    expect(script.getByRole("button", { current: "time" })).toHaveTextContent("再看这里。");
+    expect(selectSubtitle).not.toHaveBeenCalled();
+  });
+  it("refines the focused sentence without moving playback just from focus", () => {
+    render(<Workbench />);
+    const speech = within(screen.getByRole("region", { name: "口播文稿" }));
+    const video = screen.getByLabelText("剪辑成片预览");
+    fireEvent.focus(speech.getByRole("button", { name: "再看这里。" }));
+    expect(video).toHaveProperty("currentTime", 0);
+    fireEvent.click(speech.getByRole("button", { name: "精修本句" }));
+    expect(selectSubtitle).toHaveBeenCalledWith("b", "zh");
+    expect(video).toHaveProperty("currentTime", 1.5);
+    expect(screen.getByRole("button", { name: "专业模式" })).toHaveAttribute("aria-pressed", "true");
+  });
+  it("expands English above video without changing the subtitle display setting", () => {
+    render(<Workbench />);
+    expect(screen.queryByText("Look here.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /展开英文字幕/ }));
+    const english = screen.getByRole("button", { name: /定位字幕：Look here.*待核对/ });
+    expect(english.compareDocumentPosition(screen.getByRole("button", { name: /^定位镜头 1/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(english);
+    expect(selectSubtitle).toHaveBeenCalledWith("e2", "en");
+    fireEvent.click(screen.getByRole("button", { name: "专业模式" }));
+    expect(screen.getByRole("button", { name: /收起英文字幕/ })).toHaveAttribute("aria-expanded", "true");
+  });
+  it("keeps the user-adjusted timeline height in both modes", () => {
+    render(<Workbench />);
+    const handle = screen.getByRole("separator", { name: "时间线高度" });
+    const before = Number(handle.getAttribute("aria-valuenow"));
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
+    fireEvent.click(screen.getByRole("button", { name: "专业模式" }));
+    expect(Number(screen.getByRole("separator", { name: "时间线高度" }).getAttribute("aria-valuenow"))).toBeGreaterThan(before);
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(handle.getAttribute("aria-valuenow")).toBe(handle.getAttribute("aria-valuemax"));
+  });
+  it.each([0, 1.5])("maps the playhead at %s to the source when a save invalidates the output", seconds => {
+    const data = workspace(clip, "/output.mp4");
+    data.montage!.duration_seconds = 6;
+    data.montage!.clips.push({ ...clip, id: "later", timeline_start_seconds: 3, timeline_end_seconds: 6,
+      source_start_seconds: 10, source_end_seconds: 13 });
+    const props = { ...stage(data).props, selectedId: "later", initialTime: 4 };
+    const view = render(<VideoEditingStage {...props} mode="simple" />);
+    fireEvent.change(screen.getByRole("slider", { name: "成片播放位置" }), { target: { value: String(seconds) } });
+    view.rerender(<VideoEditingStage {...props} montage={{ ...data.montage!, output_url: null }} versionId="timeline-2" mode="simple" />);
+    const video = screen.getByLabelText("源素材预览");
+    fireEvent.loadedMetadata(video);
+    expect(video).toHaveProperty("currentTime", 2 + seconds);
+  });
+  it("moves from speech to another source when selecting the narration waveform", () => {
+    render(<Workbench rendered={false} />);
+    fireEvent.click(within(screen.getByRole("region", { name: "口播文稿" })).getByText("再看这里。"));
+    const original = screen.getByLabelText("源素材预览");
+    fireEvent.click(screen.getByRole("button", { name: "定位配音：clip-2" }));
+    const current = screen.getByLabelText("源素材预览");
+    expect(current).not.toBe(original);
+    fireEvent.loadedMetadata(current);
+    expect(current).toHaveProperty("currentTime", 11.5);
+    fireEvent.timeUpdate(original);
+    expect(screen.getByRole("slider", { name: "时间线播放位置" })).toHaveAttribute("aria-valuetext", "00:04.5");
+  });
+  it("maps a sentence to the trimmed source when there is no output", () => {
+    render(<Workbench rendered={false} />);
+    const video = screen.getByLabelText("源素材预览") as HTMLVideoElement;
+    fireEvent.loadedMetadata(video);
+    fireEvent.click(within(screen.getByRole("region", { name: "口播文稿" })).getByText("再看这里。"));
+    expect(video.currentTime).toBe(3.5);
+    expect(screen.queryByLabelText("剪辑成片预览")).toBeNull();
+  });
+});
 
 it("uses the saved plan ratio when an older montage has no canvas ratio",()=>{
   const data=workspace();data.montage!.aspect_ratio=undefined;data.plan={aspect_ratio:"16:9"} as CreationTaskWorkspace["plan"];
@@ -150,6 +604,38 @@ describe("clip thumbnail media facts", () => {
     fireEvent.seeked(video);
     expect(view.container.querySelector('[data-media-state="ready"]')).toBeInTheDocument();
     expect(video).not.toHaveAttribute("src");
+  });
+
+  it("samples a timeline strip across the trimmed source with one decoder and cancels offscreen reads", async () => {
+    const shot = {...clip, source_end_seconds: 8, playback_rate: 2};
+    const strip = (left: number) => <ClipThumbnail clip={shot} taskId="task-1" strip={{left, right:left+320, pixelsPerSecond:100}} />;
+    const view = render(strip(0));
+    const video = thumbnailVideo();
+    fireEvent.loadedMetadata(video);
+    mediaState(video, 2);
+    const samples: number[] = [];
+    while (video.hasAttribute("src") && samples.length < 10) {
+      samples.push(video.currentTime);
+      fireEvent.seeked(video);
+    }
+    expect(samples.length).toBeGreaterThanOrEqual(3);
+    expect(samples[0]).toBeGreaterThanOrEqual(2);
+    expect(samples.at(-1)).toBeGreaterThan(6);
+    expect(samples.at(-1)).toBeLessThan(8);
+    expect(samples.every((time, i) => !i || time > samples[i-1])).toBe(true);
+    expect(drawImage).toHaveBeenCalledTimes(samples.length);
+    expect(createdVideos).toHaveLength(1);
+    expect(video).not.toHaveAttribute("src");
+    view.rerender(<ClipThumbnail clip={{...shot, timeline_end_seconds:3000, source_end_seconds:6002}} taskId="task-1"
+      strip={{left:150000, right:150320, pixelsPerSecond:100}} />);
+    await act(async () => { await Promise.resolve(); });
+    const next = thumbnailVideo();
+    fireEvent.loadedMetadata(next);
+    expect(next.currentTime).toBeGreaterThan(2990);
+    expect(view.container.querySelectorAll("canvas").length).toBeLessThan(20);
+    view.rerender(strip(500));
+    expect(next).not.toHaveAttribute("src");
+    expect(view.container.querySelector("canvas")).toBeNull();
   });
 
   it("reads a 21-shot storyboard with one active decoder and keeps only bounded static frames", async () => {

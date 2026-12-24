@@ -122,14 +122,16 @@ def build_task_narration_router(*, access_for, adoption_for, production_for, exe
         raise http_error_for()(status_code=409, detail='请确认文案和制作要求后使用开始/继续制作，配音必须进入设备队列')
 
     @router.get('/api/creation-tasks/{task_id}/narration/audio')
-    def get_creation_task_narration_audio(task_id: str, request: Request) -> FileResponse:
+    def get_creation_task_narration_audio(task_id: str, request: Request, expected_version_id: str | None = None) -> FileResponse:
         workspace_id = workspace_for()(request)
         task = readable_for()(request, task_id)
+        if expected_version_id is not None and task.current_timeline_version_id != expected_version_id:
+            raise http_error_for()(status_code=409, detail="配音已变化，请刷新作品后再预览")
         artifact = production_for().narration_artifacts.get_narration_artifact(workspace_id, task.narration_cache_key) if task.narration_cache_key else None
         if artifact is None or artifact.task_id != task.id:
             raise http_error_for()(status_code=404, detail='creation task narration not found')
         media_type = {'.wav': 'audio/wav', '.webm': 'audio/webm', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.mp4': 'audio/mp4'}.get(path_for()(artifact.audio_path).suffix.lower(), 'application/octet-stream')
-        return file_response_for()(artifact.audio_path, media_type=media_type, filename=f'narration{path_for()(artifact.audio_path).suffix}')
+        return file_response_for()(artifact.audio_path, media_type=media_type, headers={'Cache-Control': 'private, no-store'}, filename=f'narration{path_for()(artifact.audio_path).suffix}')
 
     @router.get('/api/creation-tasks/{task_id}/narration/waveform')
     def get_creation_task_narration_waveform(task_id: str, request: Request) -> dict:

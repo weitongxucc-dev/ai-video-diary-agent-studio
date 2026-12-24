@@ -77,7 +77,8 @@ def prepare_picture_command(task, plan, command, *, validate_graphic_sources):
             refs.append(f'clip:{edit.clip_id}')
         if hasattr(edit, 'audio_clip_id'):
             refs.append(f'audio:{edit.audio_clip_id}')
-        summary = {'visibility':'修改视频轨可见性', 'lock':'修改视频轨锁定状态', 'reorder':'调整视频轨叠放顺序',
+        summary = {'add':'添加视频轨', 'remove':'删除空视频轨', 'trim':'单独裁剪画面', 'layout':'调整镜头布局',
+                   'visibility':'修改视频轨可见性', 'lock':'修改视频轨锁定状态', 'reorder':'调整视频轨叠放顺序',
                    'move':'移动时间线镜头', 'link':'关联音画片段', 'unlink':'解除音画关联'}[edit.action]
     elif command.operation_type == 'EditGraphicOverlay':
         values = command.values

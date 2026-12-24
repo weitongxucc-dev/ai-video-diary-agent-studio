@@ -94,8 +94,30 @@ class ClipPreviewSubmissionHttpAdapter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def build_task_visual_router(*, workspace_for, task_for, import_for, records_for, store_for, settings_for, http_error_type_for, access_for, sources_for, resolve_source_for, file_response_for, media_required_type_for, actor_for, runtime_for, plan_from_for, base_for, receipt_for, json_response_for, preview_case_for, needs_full_for, clip_submit_for, edit_response_for, picture_error_type_for, route_names) -> APIRouter:
+def build_task_visual_router(*, workspace_for, task_for, import_for, records_for, store_for, settings_for, http_error_type_for, access_for, sources_for, resolve_source_for, file_response_for, media_required_type_for, actor_for, runtime_for, plan_from_for, base_for, receipt_for, json_response_for, preview_case_for, needs_full_for, clip_submit_for, clip_case_for, edit_response_for, picture_error_type_for, route_names) -> APIRouter:
     router = APIRouter()
+
+    @router.get('/api/creation-tasks/{task_id}/picture/{clip_id}')
+    def get_creation_task_picture(task_id: str, clip_id: str, expected_version_id: str, request: Request):
+        task, member = access_for()(task_id, request)
+        try:
+            path = clip_case_for().picture_source(task, member, expected_version_id, clip_id)
+        except (PermissionError, KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail="这段画面暂时不可用，请检查素材和查看权限") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=409, detail="画面已变化，请刷新作品后再预览") from exc
+        return file_response_for()(path, headers={"Cache-Control": "private, no-store"})
+
+    @router.get('/api/creation-tasks/{task_id}/picture-image')
+    def get_creation_task_picture_image(task_id: str, overlay_id: str, expected_version_id: str, request: Request):
+        task, _member = access_for()(task_id, request)
+        try:
+            path = clip_case_for().picture_image(task, expected_version_id, overlay_id, store_for())
+        except (PermissionError, KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail='无法读取这张图片，请检查来源和查看权限') from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=409, detail='图片已变化，请刷新作品后再预览') from exc
+        return file_response_for()(path, media_type='image/png', headers={'Cache-Control': 'private, no-store'})
 
     @router.post('/api/creation-tasks/{task_id}/graphics/import')
     def import_creation_task_graphic(task_id: str, request: Request, image: UploadFile=File(...)):

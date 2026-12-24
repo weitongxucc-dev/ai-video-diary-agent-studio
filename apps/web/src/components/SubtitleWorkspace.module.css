@@ -62,6 +62,24 @@
 .cueRange { font-size:12px; }
 .cueText { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .subtitleCue { display:grid;gap:12px;min-width:0;padding:12px;border:1px solid var(--border-1);border-radius:8px;background:var(--surface-1); }
+.subtitleCue[data-compact] {
+  border: 0;
+  padding: 0;
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  font: 400 var(--font-size-body)/var(--line-body) var(--font-ui);
+}
+.subtitleCue[data-compact] .cueReview { color:var(--warning); border-left:2px solid currentColor; padding-inline-start:var(--space-2); }
+.subtitleCue[data-compact] .cueReview p { margin:0 0 var(--space-1); color:var(--text-1); overflow-wrap:anywhere; }
+.subtitleCue[data-compact] header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--space-1); }
+.subtitleCue[data-compact] header button { color:var(--accent); background:transparent; border:none; cursor:pointer; font:inherit; }
+.subtitleCue[data-compact] .cueFields { align-content:start; overflow:auto; scrollbar-width:thin; gap:var(--space-2); padding:var(--space-1); }
+.subtitleCue[data-compact] .timeFields { flex:1 1 100%; }
+.subtitleCue[data-compact] textarea { min-height:calc(3 * var(--line-body)); }
+.subtitleCue[data-compact] .cueAction { padding-block-start:var(--space-2); border-top:1px solid var(--rule); background:var(--surface-1); }
+.subtitleCue[data-compact] .cueAction button:last-child:enabled { color:var(--accent-contrast); background:var(--accent); }
+.subtitleCue[data-compact] [role="alert"] { color:var(--danger); }
 .cueFields { display:grid;gap:10px;min-width:0; }
 .cueFields label { display:grid;gap:4px;color:var(--text-2);min-width:0; }
 .cueTiming { display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px; }

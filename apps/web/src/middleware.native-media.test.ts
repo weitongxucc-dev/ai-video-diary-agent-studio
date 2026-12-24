@@ -59,6 +59,8 @@ describe("native local media identity forwarding", () => {
       "/api/media/previews/avatar_lipsync/lipsync-preview-1/media",
       "/api/creation-tasks/task-1/person-renders/render-1/media",
       "/api/creation-tasks/task-1/output",
+      "/api/creation-tasks/task-1/picture/clip-1",
+      "/api/creation-tasks/task-1/picture-image",
       "/api/creation-tasks/task-1/covers/cover-1/image",
       "/api/creation-tasks/task-1/output/selected-subtitles",
       "/api/creation-tasks/task-1/audio/artifacts/audio-1",

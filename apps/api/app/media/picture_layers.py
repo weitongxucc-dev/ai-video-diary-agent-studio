@@ -1,12 +1,20 @@
 """Produce bounded static and animated inputs on the picture window clock."""
 def picture_window_layer_arguments(window, output, context, layers, filters, size):
     from app.montage import _write_subtitle_image, _write_cropped_graphic_input, _write_frame_subtitle_input
-    if not layers:
+    if window.layered:
+        graph = [*filters, '[composed]setparams=range=tv,format=yuv420p[windowbase]']
+        input_index = len(window.clips)
+        if not layers:
+            return ['-filter_complex', ';'.join(graph), '-map', '[windowbase]']
+    elif not layers:
         # Some camera/material files decode as full-range yuvj420p.  The
         # picture-fragment contract is explicitly yuv420p, so normalize the
         # filter output before libx264 sees it instead of relying on the
         # encoder's pixel-format hint alone.
         return ['-vf', f'{filters},setparams=range=tv,format=yuv420p']
+    else:
+        graph = [f'[0:v]{filters},setparams=range=tv,format=yuv420p[windowbase]']
+        input_index = 1
     directory = output.parent / f'.{output.stem}-layers'
     directory.mkdir(exist_ok=False)
     arguments = []
@@ -16,11 +24,9 @@ def picture_window_layer_arguments(window, output, context, layers, filters, siz
         cap = request.resources.get('picture_temporary_limit_bytes')
         if cap is not None and sum(path.stat().st_size for path in directory.rglob('*') if path.is_file()) > cap:
             raise ValueError('画面窗口PNG与字幕manifest超过原临时卷许可分配')
-    graph = [f'[0:v]{filters},setparams=range=tv,format=yuv420p[windowbase]']
     label = '[windowbase]'
     captions, caption_paths = [], []
     generated_caption_pngs = {}
-    input_index = 1
     for index, layer in enumerate(layers):
         check_layers()
         if not 0 <= layer.first_frame < layer.last_frame <= window.frame_count:

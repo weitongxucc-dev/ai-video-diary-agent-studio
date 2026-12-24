@@ -13,7 +13,7 @@ class EditConflict(ValueError):
 
 def _matches_saved_clip(clip, saved):
     # Proposals made before explicit video lanes belong to V1 and have no manual links.
-    return asdict(clip) == {'video_track_id': 'v1', 'linked_audio_clip_ids': [], **saved}
+    return asdict(clip) == {'video_track_id': 'v1', 'linked_audio_clip_ids': [], 'layout': None, 'compositing': 'replace', **saved}
 
 
 def apply_visual_effects(plan, payload):

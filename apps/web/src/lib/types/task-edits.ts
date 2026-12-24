@@ -17,11 +17,18 @@ export type CreationTaskEditIntent = {
 };
 export type VideoTrackEdit = { track_id: string } & (
     { action: "visibility"; visible: boolean } | { action: "lock"; locked: boolean }
+    | { action: "add" | "remove" }
+    | { action: "layout"; clip_id: string; compositing: "replace" | "overlay"; layout: import("./timeline").PictureLayout | null }
+    | { action: "trim"; clip_id: string; start_ms: number; end_ms: number }
     | { action: "reorder"; position: number }
     | { action: "move"; clip_id: string; destination_track_id: string; timeline_start_ms: number }
     | { action: "link" | "unlink"; clip_id: string; audio_clip_id: string }
 );
-export type CreationTaskExactEditInput = { operation_type: "EditVideoTrack"; video_track_edit: VideoTrackEdit } | {
+export type SpeechEdit = {
+    operation_type: "RemoveTimelineRanges";
+    range_edit: { removed_ranges_ms: [number, number][]; reason: string };
+};
+export type CreationTaskExactEditInput = SpeechEdit | { operation_type: "EditVideoTrack"; video_track_edit: VideoTrackEdit } | {
     operation_type: "ChangeCrop";
     clip_id: string;
     fit_mode: "fill" | "fit";
@@ -134,6 +141,13 @@ export type CreationTaskExactEditInput = { operation_type: "EditVideoTrack"; vid
     language: "zh-CN" | "en-US";
 } | {
     operation_type: "UpdateSubtitleCue";
+    track_id: string;
+    cue_id: string;
+    confirm_review: true;
+    text?: never;
+} | {
+    operation_type: "UpdateSubtitleCue";
+    confirm_review?: never;
     track_id?: string;
     cue_id: string;
     text: string;
@@ -352,7 +366,7 @@ export type CreationTaskSubtitleSaveInput = Extract<CreationTaskExactEditInput, 
     expected_timeline_sequence: number;
 };
 export type CreationTaskMetadataSaveInput = (CreationTaskClipMetadataInput | Extract<CreationTaskExactEditInput, {
-    operation_type: "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead";
+    operation_type: "RemoveTimelineRanges" | "EditVideoTrack" | "AddFirstSubtitleCue" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "EditGraphicOverlay" | "InsertClipAtPlayhead" | "OverwriteClipAtPlayhead";
 }>) & Pick<CreationTaskSubtitleSaveInput, "request_id" | "expected_timeline_version_id" | "expected_timeline_sequence">;
 export type CreationTaskEditRequestReceipt = {
     request_id: string;

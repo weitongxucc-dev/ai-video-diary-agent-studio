@@ -44,6 +44,45 @@ class TaskWorkspaceFacts:
     cover_frame_available: bool
     image_capability: Any
 
+    def picture_foreground(self):
+        """Use the export clock and bilingual grouping; never read media on a workspace GET."""
+        from app.canvas import canvas_size
+        from app.creation.picture_fragment_layers import picture_layer_ranges
+        from app.subtitle_schedule import narration_schedule, subtitle_schedule
+
+        version, plan = self.task_read.current_version, self.montage
+        if version is None or plan is None or not version.snapshot.get('montage'):
+            return None
+        # A concurrent edit may have moved the working plan past the task we read.
+        saved = creation_task_montage_plan_from_payload(version.snapshot['montage'])
+        if any(getattr(saved, field) != getattr(plan, field) for field in (
+            'clips', 'cues', 'video_tracks', 'graphic_overlays', 'duration_seconds', 'aspect_ratio'
+        )):
+            return None
+        if any(track.timeline_version_id != version.id for track in self.subtitle_tracks):
+            return None
+        try:
+            captions = (subtitle_schedule(self.subtitle_tracks, plan.duration_seconds)
+                        if self.subtitle_tracks or 'subtitle_track_ids' in version.snapshot
+                        else narration_schedule(plan.cues, plan.duration_seconds))
+        except ValueError:
+            # Keep the editor available to repair invalid cue timing.
+            return None
+        graphics = sorted(plan.graphic_overlays, key=lambda item: item.get('z_index', 0))
+        layers = []
+        for kind, value, start, end in picture_layer_ranges(captions, graphics):
+            if end <= start:
+                continue
+            layer = dict(start_frame=start, end_frame=end)
+            if kind == 'graphic':
+                layer['graphic_id'] = value['id']
+            else:
+                layer['caption'] = dict(text=value.text, style=value.subtitle_style,
+                                        ranges=value.subtitle_emphasis_ranges, terms=value.subtitle_emphasis)
+            layers.append(layer)
+        width, height = canvas_size(plan.aspect_ratio)
+        return dict(version_id=version.id, width=width, height=height, layers=layers)
+
 
 @dataclass(frozen=True)
 class TaskWorkspaceReadUseCase:

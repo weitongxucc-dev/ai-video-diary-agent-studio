@@ -1,16 +1,36 @@
-"""Resolve opaque video tracks on the composition's 30 fps picture clock."""
+"""Resolve visible video layers on the composition's 30 fps picture clock."""
 from dataclasses import dataclass
-from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from app.transitions import dissolve_frames, extend_dissolve_sources
+from app.visual_effects import picture_frame
 
 if TYPE_CHECKING:
     from app.montage import MontageClip
 
 
-def picture_frame(seconds):
-    return round(Fraction(str(seconds)) * 30)
+FULL_FRAME = dict(x=0, y=0, width=1, height=1, opacity=1)
+
+
+def _validate_layout(clip):
+    if clip.compositing not in ('replace', 'overlay'):
+        raise ValueError('画面叠放方式无效，请重新选择。')
+    layout = clip.layout
+    if layout is None:
+        return
+    if (not isinstance(layout, dict) or layout.keys() != FULL_FRAME.keys()
+            or any(type(value) not in (int, float) or not 0 <= value <= 1 for value in layout.values())
+            or not layout['width'] or not layout['height']
+            or layout['x'] + layout['width'] > 1 or layout['y'] + layout['height'] > 1):
+        raise ValueError('画面范围或透明度无效，请将画面放在画布内并检查透明度。')
+
+
+def needs_composition(clip):
+    return clip.compositing != 'replace' or clip.layout not in (None, FULL_FRAME)
+
+
+def reject_layered_window():
+    raise ValueError('当前设备无法分段制作叠层画面。请缩短作品或移除叠层后再试。')
 
 
 @dataclass(frozen=True)
@@ -18,6 +38,8 @@ class PictureSpan:
     clip: 'MontageClip | None'
     start: int
     end: int
+    # A missing opaque base means a black canvas, including for a lone inset.
+    overlays: tuple['MontageClip', ...] = ()
 
     @property
     def offset(self):
@@ -28,6 +50,8 @@ def track_picture_spans(plan):
     """Return None when the ordinary consecutive-cut renderer already describes the picture."""
     tracks = getattr(plan, 'video_tracks', ())
     if not tracks:
+        if any(needs_composition(clip) for clip in plan.clips):
+            raise ValueError('叠层画面缺少视频轨道，请检查剪辑后再试。')
         return None
     duration = picture_frame(plan.duration_seconds)
     order = {track.id: index for index, track in enumerate(tracks)}
@@ -38,6 +62,7 @@ def track_picture_spans(plan):
     linear_end = 0
     linear = True
     for clip in plan.clips:
+        _validate_layout(clip)
         track_id = clip.video_track_id
         if track_id not in order:
             raise ValueError('画面片段的轨道已失效')
@@ -46,7 +71,7 @@ def track_picture_spans(plan):
             raise ValueError('画面片段必须占用作品内的完整输出帧')
         ends.setdefault(track_id, []).append((first, last))
         layer = order[track_id]
-        if not tracks[layer].visible or first != linear_end:
+        if not tracks[layer].visible or first != linear_end or needs_composition(clip):
             linear = False
         linear_end = last
         if tracks[layer].visible:
@@ -76,16 +101,27 @@ def track_picture_spans(plan):
                 active.pop(layer, None)
             else:
                 active[layer] = clip
-        top = active[max(active)] if active else None
-        if spans and spans[-1].clip is top:
-            spans[-1] = PictureSpan(top, spans[-1].start, last)
-        else:
-            spans.append(PictureSpan(top, first, last))
+        base = None
+        above = []
+        for layer in sorted(active, reverse=True):
+            clip = active[layer]
+            if needs_composition(clip):
+                above.append(clip)
+            else:
+                base = clip
+            if clip.compositing == 'replace':
+                break
+        overlays = tuple(reversed(above))
+        if spans and spans[-1].clip is base and spans[-1].overlays == overlays:
+            first = spans.pop().start
+        spans.append(PictureSpan(base, first, last, overlays))
     if dissolves:
         by_start = {span.start: index for index, span in enumerate(spans)}
         for outgoing, incoming, frames in dissolves:
             cut = picture_frame(incoming.timeline_start_seconds)
             index = by_start.get(cut)
+            if index and (spans[index - 1].overlays or spans[index].overlays):
+                raise ValueError('叠层画面与叠化转场重叠，请移开叠层或移除转场后再试。')
             if (index is None or index == 0 or spans[index - 1].clip is not outgoing
                     or spans[index].clip is not incoming or spans[index].end < cut + frames):
                 raise ValueError(f'上层画面遮挡了 {cut / 30:.3f}–{(cut + frames) / 30:.3f} 秒叠化或其前一帧，请移开上层镜头或先移除叠化')
@@ -107,9 +143,29 @@ def extend_visible_dissolve_sources(plan, spans):
     return extended, span_transitions
 
 
+def picture_composition_plan(plan) -> list[dict]:
+    return [dict(start_frame=span.start, end_frame=span.end,
+                 clip_ids=([span.clip.id] if span.clip else []) + [clip.id for clip in span.overlays])
+            for span in render_picture_spans(plan)]
+
+
+def video_overlay_count(spans):
+    return sum(len(span.overlays) for span in spans)
+
+
+def picture_input_count(spans):
+    # Every interval has one base input (a source or generated black) plus each inset.
+    return len(spans) + video_overlay_count(spans)
+
+
 def render_picture_count(plan):
     spans = track_picture_spans(plan)
-    return len(spans) if spans is not None else len(plan.clips)
+    return picture_input_count(spans) if spans is not None else len(plan.clips)
+
+
+def render_overlay_count(plan):
+    spans = track_picture_spans(plan)
+    return len(plan.graphic_overlays) + (video_overlay_count(spans) if spans else 0)
 
 
 def render_picture_spans(plan):

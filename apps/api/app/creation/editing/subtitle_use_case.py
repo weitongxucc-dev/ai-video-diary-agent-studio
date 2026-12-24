@@ -23,7 +23,7 @@ from app.creation.editing.subtitle_changes import (prepare_subtitle_content_prop
     apply_subtitle_style_command)
 from app.creation.editing.subtitles import apply_subtitle_cue, subtitle_display_selection
 from app.creation.transactions import clone_subtitle_track, clone_cover_asset
-from app.compound_edits import synchronize_linked_subtitle_cue
+from app.compound_edits import subtitle_review_effects, synchronize_linked_subtitle_cue
 from app.subtitle_alignment import apply_aligned_timings, synchronize_translated_subtitles
 from app.models import utc_now
 from app.montage import creation_task_montage_plan_from_payload, _subtitle_font_and_lines
@@ -405,10 +405,17 @@ class SubtitleEditUseCase:
         cue = next(cue for cue in track.cues if cue.id == values.get('cue_id'))
         if track.language == "en-US" and values.get('style') is not None and values.get('style') != track.style:
             raise ValueError("双语字幕共用样式，请在中文轨调整；英文轨支持文字、断行和强调词。")
-        normalized_text, normalized_line_breaks = normalized_subtitle_text(
-            values.get('text') if values.get('text') is not None else cue.text,
-            values.get('line_breaks') if values.get('line_breaks') is not None else (cue.line_breaks if values.get('text') is None or values.get('text') == cue.text else None),
-        )
+        confirm_review = values.get('confirm_review', False)
+        if confirm_review:
+            if values.get('text', cue.text) != cue.text or any(values.get(key) is not None for key in
+                    ('start_seconds', 'end_seconds', 'line_breaks', 'emphasis', 'style')):
+                raise ValueError('核对时会保留原文。要修改字幕，请单独保存修改。')
+            normalized_text, normalized_line_breaks = cue.text, cue.line_breaks
+        else:
+            normalized_text, normalized_line_breaks = normalized_subtitle_text(
+                values.get('text') if values.get('text') is not None else cue.text,
+                values.get('line_breaks') if values.get('line_breaks') is not None else (cue.line_breaks if values.get('text') is None or values.get('text') == cue.text else None),
+            )
         start = values.get('start_seconds') if values.get('start_seconds') is not None else cue.start_seconds
         end = values.get('end_seconds') if values.get('end_seconds') is not None else cue.end_seconds
         candidate = replace(cue, text=normalized_text, start_seconds=start, end_seconds=end)
@@ -418,7 +425,7 @@ class SubtitleEditUseCase:
             subtitle_schedule([replace(candidate_track, status="valid", style={**style, "enabled": True})],
                               montage.duration_seconds)
             changed_tracks = synchronize_linked_subtitle_cue(tracks, track, candidate_track, cue.id, montage.duration_seconds,
-                                            invalidate_all_english_on_text_change=True)
+                                                            confirm_review=confirm_review)
         except ValueError as exc:
             raise EditPreviewRejected(422, {'error': 'subtitle_cue_rejected',
                 'reason': str(exc), 'submission_effect': 'not_submitted'}) from exc
@@ -430,9 +437,9 @@ class SubtitleEditUseCase:
             or values.get('emphasis') is not None
             or style != track.style
         )
-        if not changed:
+        if not changed and not confirm_review:
             raise SubtitleNoChange(True)
-        summary = "只修改所选字幕条目；配音、镜头和其他字幕保持不变。"
+        summary = "确认这句英文无误，保留原文。" if confirm_review else "修改所选字幕，配音和镜头保持不变。"
         target_refs = [f"subtitle-cue:{track.id}:{cue.id}"]
         operation_payload = {
             "track_id": track.id,
@@ -456,14 +463,17 @@ class SubtitleEditUseCase:
         if before != after and before in positions and after in positions:
             preview["before"]["detail"] = f"{positions[before]} · {preview['before']['detail']}"
             preview["after"]["detail"] = f"{positions[after]} · {preview['after']['detail']}"
-        effects = ["确认后只重建字幕产物并使当前视频输出失效；不会重新生成配音或镜头。"]
+        if confirm_review:
+            operation_payload['confirm_review'] = True
+            preview['before']['label'] = '待核对'
+            preview['after']['label'] = '已核对'
+        effects = ['保存后请重新生成成片。']
         effects.extend(
             f"{'中文' if before.language == 'zh-CN' else '英文'}字幕新增无字幕时段：{start:.2f}–{end:.2f} 秒。"
             for before in tracks for after in changed_tracks if before.id == after.id
             for start, end in new_subtitle_gap_intervals(before, after, montage.duration_seconds)
         )
-        if track.language == "zh-CN" and normalized_text != cue.text and any(item.language == "en-US" for item in tracks):
-            effects.append("中文内容已改变，旧英文翻译将移除；需要重新翻译后才能输出双语字幕。")
+        effects.extend(subtitle_review_effects(tracks, changed_tracks))
         now = utc_now()
         intent = EditIntent(id=f'intent_{uuid4().hex}', workspace_id=command.workspace_id, task_id=task.id,
             raw_command=f'精确操作：{summary}', context_stage='review' if task.stage == 'review' else 'montage',
@@ -483,6 +493,8 @@ class SubtitleEditUseCase:
         operation_payload['track_id']
         cue_id, text = operation_payload['cue_id'], operation_payload['text']
         track, updated_track, linked_tracks = apply_subtitle_cue(current_tracks, operation_payload, montage.duration_seconds)
+        if operation_payload.get('confirm_review'):
+            return montage, [clone_subtitle_track(item, timeline_version_id=result_version_id) for item in linked_tracks]
         cue = next(item for item in track.cues if item.id == cue_id)
         updated_cues, updated_style = updated_track.cues, updated_track.style
         provisional = clone_subtitle_track(track, timeline_version_id=result_version_id,
@@ -500,7 +512,7 @@ class SubtitleEditUseCase:
             if item.id == track.id:
                 continue
             previous = previous_tracks[item.id]
-            if item.cues != previous.cues:
+            if item.artifact_ref is None and item.cues != previous.cues:
                 linked_ref, linked_transform_id = self.montage_edits.publish_subtitle_text(workspace_id=command.workspace_id,
                     task_id=task.id, proposal_id=proposal.id, kind='subtitle_linked_timing_update',
                     input_refs=[previous.artifact_ref or f'subtitle-track:{previous.id}'],
@@ -559,20 +571,19 @@ class SubtitleEditUseCase:
             candidate_track = replace(track, cues=[candidate if item.id == cue.id else item for item in track.cues])
             try:
                 subtitle_schedule([replace(track, status='valid', style={**track.style, 'enabled': True}, cues=[candidate if item.id == cue.id else item for item in track.cues])], montage.duration_seconds)
-                changed_tracks = synchronize_linked_subtitle_cue(tracks, track, candidate_track, cue.id, montage.duration_seconds, invalidate_all_english_on_text_change=True)
+                changed_tracks = synchronize_linked_subtitle_cue(tracks, track, candidate_track, cue.id, montage.duration_seconds)
             except ValueError as exc:
                 raise EditPreviewRejected(status_code=422, detail=str(exc)) from exc
             changed = start != cue.start_seconds or end != cue.end_seconds or normalized_text != cue.text or (normalized_line_breaks != cue.line_breaks) or (payload.emphasis is not None) or (payload.style is not None)
             if not changed:
                 raise edit_preview_failure(status_code=409, error='edit_no_change', reason='字幕文字、时轴和样式没有变化。', impact='没有创建新的时间线版本。', repair_action='修改文字、断行、强调词或字幕样式后再预览。', retryable=False)
-            summary = '只修改所选字幕条目；配音、镜头和其他字幕保持不变。'
+            summary = '修改所选字幕，配音和镜头保持不变。'
             target_refs = [f'subtitle-cue:{track.id}:{cue.id}']
             operation_payload = {'track_id': track.id, 'cue_id': cue.id, 'text': normalized_text, 'start_seconds': start, 'end_seconds': end, 'line_breaks': normalized_line_breaks, 'emphasis': payload.emphasis if payload.emphasis is not None else cue.emphasis, 'style': payload.style if payload.style is not None else track.style, 'expected_text': cue.text, 'base_version_id': base_version.id}
             preview = {'before': {'ref': target_refs[0], 'label': '当前字幕', 'detail': f'{cue.start_seconds:.2f}–{cue.end_seconds:.2f} 秒 · {cue.text}'}, 'after': {'ref': target_refs[0], 'label': '修改后字幕', 'detail': f'{start:.2f}–{end:.2f} 秒 · {normalized_text}'}}
-            effects = ['确认后只重建字幕产物并使当前视频输出失效；不会重新生成配音或镜头。']
+            effects = ['保存后请重新生成成片。']
             effects.extend((f"{('中文' if before.language == 'zh-CN' else '英文')}字幕新增无字幕时段：{start:.2f}–{end:.2f} 秒。" for before in tracks for after in changed_tracks if before.id == after.id for start, end in new_subtitle_gap_intervals(before, after, montage.duration_seconds)))
-            if track.language == 'zh-CN' and normalized_text != cue.text and any((item.language == 'en-US' for item in tracks)):
-                effects.append('中文内容已改变，旧英文翻译将移除；需要重新翻译后才能输出双语字幕。')
+            effects.extend(subtitle_review_effects(tracks, changed_tracks))
         return (summary, target_refs, operation_payload, preview, effects)
 
 
