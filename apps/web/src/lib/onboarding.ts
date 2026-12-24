@@ -3,6 +3,7 @@ import type {
   RuntimeHealthItem,
   RuntimeSettings,
   SetupStatus,
+  SetupPreflightCheckItem,
   SetupPreflightResponse,
   SystemStatus,
 } from "./types";
@@ -148,7 +149,231 @@ function pickHealthItem(
 }
 
 function secretSummary(prefix: string, configured: boolean): string {
-  return `${prefix}：${configured ? "已配置（值不展示）" : "未配置"}`;
+  return `${prefix}：${configured ? "已配置（不会显示具体内容）" : "未配置"}`;
+}
+
+type PreflightEntryCopy = {
+  title: string;
+  detail: string;
+  impact: string;
+};
+
+function preflightEntryCopy(
+  check: SetupPreflightCheckItem,
+  state: OnboardingChecklistState,
+): PreflightEntryCopy {
+  const status = check.status;
+  const withRepair = (impact: string, repair: string) =>
+    state === "ready"
+      ? impact
+      : `${impact} ${check.required ? "需要处理" : "可稍后配置"}：${repair}`;
+
+  switch (check.id) {
+    case "deepseek":
+      return {
+        title: "对话与文字模型",
+        detail:
+          status === "ready"
+            ? "模型配置已保存，实际调用尚未验证。"
+            : status === "not_applicable"
+              ? "当前不需要检查对话与文字模型。"
+              : status === "missing"
+                ? "还没有配置对话与文字模型，请到设置中连接模型。"
+                : "模型服务还没有确认可用，请到设置中检查连接情况。",
+        impact: withRepair(
+          "用于对话助手、选题和写稿；不影响进入工作台和本地视频编辑。",
+          "在设置中连接对话模型。",
+        ),
+      };
+    case "pi":
+      return {
+        title: "对话助手组件",
+        detail:
+          status === "ready"
+            ? "已准备好，实际使用对话助手时再验证。"
+            : status === "not_applicable"
+              ? "当前不需要检查对话助手组件。"
+              : "还没有准备好，对话助手暂时无法启动。",
+        impact: withRepair(
+          "只影响对话助手；不影响进入工作台和本地视频编辑。",
+          "重新安装应用，或联系管理员修复对话助手组件。",
+        ),
+      };
+    case "pi_node":
+      return {
+        title: "对话助手运行环境",
+        detail:
+          status === "ready"
+            ? "已满足运行要求，实际使用对话助手时再验证。"
+            : status === "not_applicable"
+              ? "当前不需要检查对话助手运行环境。"
+              : "运行环境暂不满足要求，对话助手无法启动。",
+        impact: withRepair(
+          "只影响对话助手；不影响进入工作台和本地视频编辑。",
+          "重新安装应用，或联系管理员修复对话助手运行环境。",
+        ),
+      };
+    case "pi_tools":
+      return {
+        title: "对话助手工具",
+        detail:
+          status === "ready"
+            ? "已准备好，实际使用对话助手时再验证。"
+            : status === "not_applicable"
+              ? "当前不需要检查对话助手工具。"
+              : "工具文件缺失或无法读取，对话助手暂时无法使用。",
+        impact: withRepair(
+          "只影响对话助手；不影响进入工作台和本地视频编辑。",
+          "重新安装应用，或联系管理员修复对话助手工具。",
+        ),
+      };
+    case "obsidian":
+      return {
+        title: "本地资料目录",
+        detail:
+          status === "ready"
+            ? "已找到资料目录，可以在选题和写稿时参考其中的笔记。"
+            : status === "invalid"
+              ? "资料目录暂时无法访问，请到设置中重新选择。"
+              : status === "missing"
+                ? "还没有设置资料目录，请到设置中填写。"
+                : status === "not_applicable"
+                  ? "当前不需要检查资料目录。"
+                  : "资料目录还没有准备好，请到设置中确认目录和其中的笔记。",
+        impact: withRepair(
+          "用于读取选题资料和日记笔记；不影响进入工作台和其他编辑。",
+          "在设置中选择保存选题资料和日记的文件夹。",
+        ),
+      };
+    case "video_inbox":
+      return {
+        title: "视频待处理目录",
+        detail:
+          status === "ready"
+            ? "已找到视频待处理目录，可以放入待处理视频。"
+            : status === "missing"
+              ? "还没有设置视频待处理目录。"
+              : status === "not_applicable"
+                ? "当前不需要检查视频待处理目录。"
+                : "视频待处理目录当前不可用，请到设置中检查或重新选择。",
+        impact: withRepair(
+          "用于扫描和导入待处理视频；不影响进入工作台。",
+          "在设置中选择或创建可用的视频待处理文件夹。",
+        ),
+      };
+    case "video_output":
+      return {
+        title: "视频输出目录",
+        detail:
+          status === "ready"
+            ? "已找到视频输出目录，处理完成的视频会保存到这里。"
+            : status === "missing"
+              ? "还没有设置视频输出目录。"
+              : status === "not_applicable"
+                ? "当前不需要检查视频输出目录。"
+                : "视频输出目录当前不可用，请到设置中检查或重新选择。",
+        impact: withRepair(
+          "用于保存处理完成的视频、字幕和素材；不影响进入工作台。",
+          "在设置中选择或创建可用的视频输出文件夹。",
+        ),
+      };
+    case "draft_output":
+      return {
+        title: "剪映素材包",
+        detail:
+          status === "ready"
+            ? "已找到剪映素材包目录，可以生成素材包。"
+            : status === "missing"
+              ? "还没有设置剪映素材包目录，请到设置中填写。"
+              : status === "not_applicable"
+                ? "当前不需要检查剪映素材包目录。"
+                : "剪映素材包目录当前不可用，请到设置中检查或重新选择。",
+        impact: withRepair(
+          "用于生成供剪映使用的素材包；不影响进入工作台和其他编辑。",
+          "在设置中选择或创建可用的剪映素材包文件夹。",
+        ),
+      };
+    case "jianying":
+      return {
+        title: "剪映草稿目录",
+        detail:
+          status === "ready"
+            ? "已找到剪映草稿目录，素材包可以导入剪映。"
+            : status === "degraded"
+              ? "检测到较新版本的剪映草稿，导入时会以兼容方式写入；导入后请在剪映中刷新草稿箱确认。"
+              : status === "not_applicable"
+                ? "当前不需要检查剪映草稿目录。"
+                : "还没有找到剪映草稿目录，请到设置中选择剪映保存草稿的文件夹。",
+        impact: withRepair(
+          "用于把素材包导入剪映草稿箱；不影响进入工作台和其他编辑。",
+          status === "degraded"
+            ? "导入后请在剪映中刷新草稿箱确认。"
+            : "在设置中选择剪映保存草稿的文件夹。",
+        ),
+      };
+    case "ffmpeg":
+      return {
+        title: "视频编码工具",
+        detail:
+          status === "ready"
+            ? "视频编码工具可用，剪辑和导出可以正常进行。"
+            : status === "not_applicable"
+              ? "当前不需要检查视频编码工具。"
+              : "还没有找到视频编码工具，视频剪辑、音频提取和封面生成暂时无法进行。",
+        impact: withRepair(
+          "用于视频预处理、音频提取、字幕和封面生成。",
+          "安装或修复视频编码工具后，重新打开应用再检查。",
+        ),
+      };
+    case "python":
+      return {
+        title: "基础运行环境",
+        detail:
+          status === "ready"
+            ? "基础运行环境已就绪。"
+            : status === "not_applicable"
+              ? "当前不需要检查基础运行环境。"
+              : "基础运行环境暂时不可用，部分本地处理功能会受影响。",
+        impact: withRepair(
+          "用于部分本地处理和离线语音转写；不影响进入工作台。",
+          "重新安装应用，或联系管理员修复基础运行环境。",
+        ),
+      };
+    case "asr":
+      return {
+        title: "语音转写",
+        detail:
+          status === "ready"
+            ? "语音转写已配置，实际转写时再验证。"
+            : status === "not_applicable"
+              ? "当前不需要检查语音转写。"
+              : "语音转写还没有配置完整，暂时无法转写语音。",
+        impact: withRepair(
+          "用于语音日记和语音指令的文字转写；不影响进入工作台和其他编辑。",
+          "在设置中选择转写方式（本地离线识别或腾讯云），并补齐所需内容。",
+        ),
+      };
+    case "local_whisper":
+      return {
+        title: "本地离线语音转写",
+        detail:
+          status === "ready"
+            ? "已设置本地识别程序和模型文件，实际转写时再验证。"
+            : status === "not_applicable"
+              ? "当前不需要检查本地离线语音转写。"
+              : "本地离线语音转写还没有配置完整，不会自动改用云端转写。",
+        impact: withRepair(
+          "用于离线语音转写；不影响进入工作台和其他编辑。",
+          "在设置中配置本地识别程序和模型文件。",
+        ),
+      };
+    default:
+      return {
+        title: check.label,
+        detail: check.summary,
+        impact: withRepair(check.impact, check.repair_action),
+      };
+  }
 }
 
 export function buildOnboardingSnapshot(input: {
@@ -210,35 +435,40 @@ export function buildOnboardingSnapshot(input: {
       setupMissing(setup, "deepseek_api_key");
 
     let state: OnboardingChecklistState = "unknown";
-    let detail = "尚未读取 AI 模型状态。";
+    let detail = "还没有读取模型连接情况。";
 
     if (llmMissing !== null) {
       state = llmMissing ? "missing" : "ready";
       detail = llmMissing
-        ? "请在运行配置中连接模型供应商。"
-        : "模型 API 连接已配置。";
+        ? "还没有连接模型服务，请到设置中完成连接。"
+        : "模型服务已配置。";
     } else if (llmHealth) {
       state = HEALTH_TONE[llmHealth.status];
-      detail = llmHealth.reason;
+      detail =
+        llmHealth.status === "ready"
+          ? "模型服务可以使用。"
+          : llmHealth.status === "missing"
+            ? "还没有完成模型服务设置，请到设置中连接模型。"
+            : "模型服务暂时还没有确认可用，请到设置中检查连接情况。";
     } else if (configuredModelKey.configured) {
       state = "ready";
-      detail = "模型 API 连接已配置。";
+      detail = "模型服务已配置。";
     } else if (!configuredModelKey.configured) {
       state = "missing";
-      detail = "请在运行配置中连接模型供应商。";
+      detail = "还没有连接模型服务，请到设置中完成连接。";
     }
 
     return buildEntry({
       id: "deepseek_api_key",
-      title: "模型与 API",
+      title: "对话与文字模型",
       detail,
-      impact: "没有可用模型，AI 生成、语音转写、运行健康都会失败。",
+      impact: "没有可用的模型，AI 生成、语音转写和运行检查都会受影响。",
       state,
       fixHref: "/settings?section=model",
       fixLabel: "连接模型",
       isSecret: true,
       secretSummary: secretSummary(
-        "模型 API Key",
+        "模型服务密钥",
         configuredModelKey.configured,
       ),
     });
@@ -246,34 +476,34 @@ export function buildOnboardingSnapshot(input: {
 
   const obsidianEntry: OnboardingChecklistEntry = (() => {
     let state: OnboardingChecklistState = "unknown";
-    let detail = "尚未读取 Obsidian 目录状态。";
+    let detail = "还没有读取 Obsidian 资料目录。";
 
     if (status?.obsidian.path) {
       state = obsidianConfigured ? "ready" : "missing";
       detail = obsidianConfigured
-        ? (status.obsidian.markdown_count === null ? "资料目录可用，内容待读取。" : `已发现 ${status.obsidian.markdown_count} 篇笔记。`)
-        : `路径未找到：${status.obsidian.path}`;
+        ? (status.obsidian.markdown_count === null ? "资料目录可用，内容会在需要时读取。" : `已找到资料目录，共 ${status.obsidian.markdown_count} 篇笔记。`)
+        : `找不到目录：${status.obsidian.path}`;
     } else if (status) {
       state = "missing";
-      detail = "Obsidian Vault 路径未填写。";
+      detail = "还没有填写 Obsidian 资料目录。";
     }
 
     return buildEntry({
       id: "obsidian_vault",
-      title: "Obsidian Vault 路径",
+      title: "Obsidian 资料目录",
       detail,
-      impact: "没有 Vault，Agent 拿不到笔记、选题和日记上下文。",
+      impact: "没有资料目录，助手无法参考你的笔记、选题和日记。",
       state,
       fixHref: "/settings",
-      fixLabel: "去设置路径",
+      fixLabel: "去设置目录",
       isSecret: false,
-      secretSummary: "Obsidian Vault：未配置",
+      secretSummary: "Obsidian 资料目录：未配置",
     });
   })();
 
   const videoInboxEntry: OnboardingChecklistEntry = (() => {
     let state: OnboardingChecklistState = "unknown";
-    let detail = "尚未读取视频待处理目录。";
+    let detail = "还没有读取视频待处理目录。";
 
     if (status?.video.inbox_path) {
       state = videoInboxConfigured ? "ready" : "missing";
@@ -281,20 +511,20 @@ export function buildOnboardingSnapshot(input: {
       // writability; the material library reports the directory's real state.
       detail = videoInboxConfigured
         ? `已找到视频待处理目录，当前 ${status.video.pending_count} 个待处理视频。`
-        : `路径未找到：${status.video.inbox_path}`;
+        : `找不到目录：${status.video.inbox_path}`;
     } else if (status) {
       state = "missing";
-      detail = "视频待处理目录未填写。";
+      detail = "还没有填写视频待处理目录。";
     }
 
     return buildEntry({
       id: "video_inbox",
       title: "视频待处理目录",
       detail,
-      impact: "没有 inbox，新视频无法被发现和处理。",
+      impact: "没有视频待处理目录，新视频无法被发现和处理。",
       state,
       fixHref: "/settings",
-      fixLabel: "去设置路径",
+      fixLabel: "去设置目录",
       isSecret: false,
       secretSummary: "视频待处理目录：未配置",
     });
@@ -308,16 +538,16 @@ export function buildOnboardingSnapshot(input: {
     detail: videoOutputConfigured
       ? "已找到视频输出目录。"
       : status?.video.output_path
-        ? `路径未找到：${status.video.output_path}`
-        : "视频输出目录未填写。",
-    impact: "没有输出目录，精剪视频和重录报告会落空。",
+        ? `找不到目录：${status.video.output_path}`
+        : "还没有填写视频输出目录。",
+    impact: "没有视频输出目录，处理完成的视频和重录报告将无法保存。",
     state: videoOutputConfigured
       ? "ready"
       : status?.video.output_path
         ? "missing"
         : "missing",
     fixHref: "/settings",
-    fixLabel: "去设置路径",
+    fixLabel: "去设置目录",
     isSecret: false,
     secretSummary: "视频输出目录：未配置",
   });
@@ -326,26 +556,28 @@ export function buildOnboardingSnapshot(input: {
     if (draftOutput.configured) {
       return buildEntry({
         id: "draft_output",
-        title: "剪映素材包输出",
+        title: "剪映素材包",
         detail: jianyingRoot.configured
-          ? "draft_output_path 与 jianying_draft_root_path 均已配置，可自动生成素材包并尝试导入剪映。"
-          : "draft_output_path 已配置；jianying_draft_root_path 未填写时只会写素材包 fallback。",
-        impact: "已具备剪映素材包输出能力。",
+          ? "剪映素材包目录和剪映草稿位置都已设置，可以自动生成素材包并尝试导入剪映。"
+          : "剪映素材包目录已设置；还没有设置剪映草稿位置，目前只会生成素材包，不会自动导入剪映。",
+        impact: jianyingRoot.configured
+          ? "可以生成剪映素材包并尝试导入剪映。"
+          : "可以生成剪映素材包；补上剪映草稿位置后可以尝试自动导入。",
         state: jianyingRoot.configured ? "ready" : "attention",
         fixHref: "/settings",
         fixLabel: jianyingRoot.configured
-          ? "查看路径"
-          : "去补 jianying_draft_root_path",
+          ? "查看设置"
+          : "去设置剪映草稿位置",
         isSecret: false,
-        secretSummary: `剪映素材包：${jianyingRoot.configured ? "已配置" : "draft_output 已配置 / 剪映根目录未配置"}`,
+        secretSummary: `剪映素材包：${jianyingRoot.configured ? "已配置" : "素材包目录已配置，剪映草稿位置未配置"}`,
       });
     }
     if (settingsError) {
       return buildEntry({
         id: "draft_output",
-        title: "剪映素材包输出",
-        detail: `无法读取运行配置：${settingsError}`,
-        impact: "设置读取失败，先修复 /api/settings/runtime。",
+        title: "剪映素材包",
+        detail: "暂时无法读取设置，请重新检查。",
+        impact: "暂时无法确认剪映素材包设置；设置恢复后重新检查即可。",
         state: "unknown",
         fixHref: "/settings",
         fixLabel: "查看设置",
@@ -355,13 +587,13 @@ export function buildOnboardingSnapshot(input: {
     }
     return buildEntry({
       id: "draft_output",
-      title: "剪映素材包输出",
+      title: "剪映素材包",
       detail:
-        "需在设置中填写 draft_output_path，用于把素材包自动落到剪映目录。",
-      impact: "没有输出目录，剪映素材包无法落地。",
+        "请到设置中填写剪映素材包目录，用于生成供剪映使用的素材包。",
+      impact: "没有设置剪映素材包目录，剪映素材包无法生成。",
       state: "missing",
       fixHref: "/settings",
-      fixLabel: "去设置路径",
+      fixLabel: "去设置目录",
       isSecret: false,
       secretSummary: "剪映素材包：未配置",
     });
@@ -369,44 +601,44 @@ export function buildOnboardingSnapshot(input: {
 
   const databaseEntry: OnboardingChecklistEntry = buildEntry({
     id: "database",
-    title: "SQLite 数据库",
+    title: "工作数据存储",
     detail: databaseConfigured
-      ? `已就绪：${status?.storage.database_path ?? ""}`
-      : "数据库文件尚未生成，请确认 database_path 指向的目录可写。",
-    impact: "没有数据库，创作任务状态、偏好、反馈学习都会丢失。",
+      ? "数据保存位置可用。"
+      : "还没有找到数据文件，请确认数据保存位置可以使用。",
+    impact: "没有可用的数据存储，创作任务、偏好设置和反馈学习都无法保存。",
     state: databaseConfigured ? "ready" : "missing",
     fixHref: "/settings",
-    fixLabel: "去设置路径",
+    fixLabel: "去设置目录",
     isSecret: false,
-    secretSummary: "数据库：未配置",
+    secretSummary: "工作数据存储：未配置",
   });
 
   const ffmpegEntry: OnboardingChecklistEntry = buildEntry({
     id: "ffmpeg",
-    title: "ffmpeg 可执行",
+    title: "视频编码工具",
     detail: ffmpegConfigured
-      ? "ffmpeg 可用，视频流水线可以工作。"
-      : "未检测到 ffmpeg；视频精剪、合并、静音切除都无法执行。",
-    impact: "ffmpeg 不可用会直接阻断视频流水线。",
+      ? "视频编码工具可用，视频剪辑和导出可以正常进行。"
+      : "还没有找到视频编码工具，视频精剪、合并和静音处理暂时无法进行。",
+    impact: "缺少视频编码工具，视频处理能力会受到限制。",
     state: ffmpegConfigured ? "ready" : "missing",
     fixHref: "https://ffmpeg.org/download.html",
-    fixLabel: "安装 ffmpeg",
+    fixLabel: "安装视频编码工具",
     isSecret: false,
-    secretSummary: "ffmpeg：不可用",
+    secretSummary: "视频编码工具：不可用",
   });
 
   const productHuntEntry: OnboardingChecklistEntry = buildEntry({
     id: "product_hunt_token",
-    title: "Product Hunt Token",
+    title: "Product Hunt 资讯来源",
     detail: productHunt.configured
-      ? "已配置（值不展示）。"
+      ? "已配置（不会显示具体内容）。"
       : "可选；不填会跳过 Product Hunt 来源。",
-    impact: "跳过 Product Hunt 会让信息源少一类。",
+    impact: "跳过 Product Hunt 会让资讯来源少一类。",
     state: productHunt.configured ? "ready" : "attention",
     fixHref: "/settings",
-    fixLabel: "去设置 Token",
+    fixLabel: "去设置来源",
     isSecret: true,
-    secretSummary: secretSummary("Product Hunt Token", productHunt.configured),
+    secretSummary: secretSummary("Product Hunt 来源密钥", productHunt.configured),
   });
 
   const asrEntry: OnboardingChecklistEntry = (() => {
@@ -415,63 +647,63 @@ export function buildOnboardingSnapshot(input: {
     const hasLocal =
       localWhisperRuntime.configured && localWhisperModel.configured;
     const useCloud = settingsValue(settings, "ASR_PROVIDER").value === "tencentcloud";
-    const provider = useCloud ? "腾讯云 ASR" : "本地 Whisper";
+    const provider = useCloud ? "腾讯云语音转写" : "本地离线语音转写";
     if (useCloud ? hasTencent : hasLocal) {
       return buildEntry({
         id: "tencentcloud_asr",
-        title: "语音识别 (ASR)",
-        detail: `${provider} 已配置，实际转写尚需验证。`,
-        impact: "已具备 ASR 能力。",
+        title: "语音转写",
+        detail: `${provider}已配置，实际转写时再验证。`,
+        impact: "可以使用语音转写。",
         state: "ready",
         fixHref: "/settings",
-        fixLabel: "查看 ASR 设置",
+        fixLabel: "查看语音转写设置",
         isSecret: true,
-        secretSummary: `ASR：${provider}`,
+        secretSummary: `语音转写：${provider}`,
       });
     }
     return buildEntry({
       id: "tencentcloud_asr",
-      title: "语音识别 (ASR)",
+      title: "语音转写",
       detail:
-        `${provider} 配置不完整，语音指令无法转写；不会自动切换。`,
-      impact: "没有 ASR，语音指令功能会完全不可用。",
+        `${provider}还没有配置完整，语音暂时无法转写；不会自动改用另一种方式。`,
+      impact: "没有可用的语音转写，语音日记和语音指令无法转写。",
       state: "missing",
       fixHref: "/settings",
-      fixLabel: "去设置 ASR",
+      fixLabel: "去设置语音转写",
       isSecret: true,
-      secretSummary: secretSummary("ASR 凭据", false),
+      secretSummary: secretSummary("语音转写设置", false),
     });
   })();
 
   const localWhisperEntry: OnboardingChecklistEntry = buildEntry({
     id: "local_whisper",
-    title: "本地 Whisper 路径",
+    title: "本地离线语音转写",
     detail:
       localWhisperRuntime.configured && localWhisperModel.configured
-        ? "已配置所选运行程序和模型路径，实际转写尚需验证。"
-        : "所选本地 Whisper 程序或模型路径未填写，不会自动改用云端。",
-    impact: "没有本地 Whisper，离线场景下无法转写。",
+        ? "已设置本地识别程序和模型文件，实际转写时再验证。"
+        : "还没有填写本地识别程序或模型文件，不会自动改用云端转写。",
+    impact: "没有本地离线语音转写，断网时无法转写语音。",
     state:
       localWhisperRuntime.configured && localWhisperModel.configured
         ? "ready"
         : "attention",
     fixHref: "/settings",
-    fixLabel: "去设置本地 Whisper",
+    fixLabel: "去设置本地语音转写",
     isSecret: false,
-    secretSummary: "本地 Whisper：未配置",
+    secretSummary: "本地离线语音转写：未配置",
   });
 
   let sections: OnboardingChecklistSection[] = [
     {
       id: "model",
       title: "AI 模型",
-      description: "确保 AI 模型可用，才能继续生成选题、口播稿、剪辑计划。",
+      description: "模型服务可用后，才能继续生成选题、口播稿和剪辑计划。",
       entries: [modelEntry, productHuntEntry, asrEntry, localWhisperEntry],
     },
     {
       id: "paths",
       title: "本地目录",
-      description: "Obsidian、视频、剪映与数据库都依赖本地路径。",
+      description: "Obsidian、视频、剪映和数据存储都需要设置本地目录。",
       entries: [
         obsidianEntry,
         videoInboxEntry,
@@ -482,8 +714,8 @@ export function buildOnboardingSnapshot(input: {
     },
     {
       id: "system",
-      title: "系统依赖",
-      description: "ffmpeg 等系统依赖必须可用，否则视频流水线会被阻断。",
+      title: "视频处理",
+      description: "视频编码工具可用后，才能正常剪辑和导出视频。",
       entries: [ffmpegEntry],
     },
   ];
@@ -496,17 +728,18 @@ export function buildOnboardingSnapshot(input: {
           : check.required
             ? "missing"
             : "attention";
+      const copy = preflightEntryCopy(check, state);
       return {
         ...buildEntry({
           id: check.id,
-          title: check.label,
-          detail: check.summary,
-          impact: `${check.impact} ${check.required ? "修复" : "可稍后配置"}：${check.repair_action}`,
+          title: copy.title,
+          detail: copy.detail,
+          impact: copy.impact,
           state,
           fixHref: "/settings",
           fixLabel: check.settings_target ? "打开对应设置" : "查看设置",
           isSecret: check.id === "deepseek" || check.id === "asr",
-          secretSummary: `${check.label}：${describeState(state)}`,
+          secretSummary: `${copy.title}：${describeState(state)}`,
         }),
         required: check.required,
       };
@@ -516,14 +749,14 @@ export function buildOnboardingSnapshot(input: {
         id: "required",
         title: "工作区存储",
         description:
-          "既定工作区存储必须可用；身份和成员关系由服务端核实。",
+          "工作区存储必须可用，用于保存当前工作区的数据；不会自动切换到其他磁盘。",
         entries: preflightEntries.filter((entry) => entry.required),
       },
       {
         id: "optional",
         title: "可稍后配置",
         description:
-          "语音识别、知识库、剪映和模型增强不会锁死工作台，只影响对应功能。",
+          "语音识别、知识库、剪映和对话助手不会阻止进入工作台，只影响对应功能。",
         entries: preflightEntries.filter((entry) => !entry.required),
       },
     ];
@@ -579,7 +812,7 @@ export function summarizeOnboardingHealth(snapshot: OnboardingSnapshot): {
   detail: string;
 } {
   if (!snapshot.sources.preflight) {
-    return { tone: "red", headline: "无法确认工作区存储", detail: "请重新检查。可选配置状态不能代替工作区存储检查。" };
+    return { tone: "red", headline: "无法确认工作区存储", detail: "请重新检查。其他可选项目的状态不能替代工作区存储检查。" };
   }
   if (snapshot.ready) {
     if (snapshot.attentionCount > 0) {
@@ -609,6 +842,6 @@ export function summarizeOnboardingHealth(snapshot: OnboardingSnapshot): {
   return {
     tone: "yellow",
     headline: `有 ${snapshot.attentionCount} 项需要关注`,
-    detail: "没有阻断项，但建议补齐这些项以获得最佳体验。",
+    detail: "没有必须先处理的项目，建议补齐这些项以获得完整体验。",
   };
 }
