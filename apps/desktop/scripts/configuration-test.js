@@ -54,6 +54,16 @@ try {
   assert.equal(web.FIXTURE_ENV, 'preserved');
   assert.deepEqual(environment, { PATH: '/fixture/bin', FIXTURE_ENV: 'preserved' }, 'child assembly does not mutate the inherited environment');
 
+  const packaged = createServiceConfiguration({ userDataPath, desktopDirectory, resourcesPath,
+    environment: { PATH: '/fixture/bin' }, buildIdentity: 'fixture-build-identity', isPackaged: true }).apiEnvironment(32105);
+  assert.equal(packaged.AI_VIDEO_DIARY_PI_EXECUTABLE, path.join(resourcesPath, 'pi', 'bin', 'pi'),
+    'packaged builds pin the bundled Pi launcher so the API never consults global installs');
+  assert.equal(packaged.AI_VIDEO_DIARY_PI_NODE_EXECUTABLE, path.join(resourcesPath, 'node', 'bin', 'node'),
+    'packaged builds pin the bundled node so a missing runtime fails closed instead of using a global node');
+  assert.ok(packaged.PATH.startsWith(path.join(resourcesPath, 'node', 'bin') + path.delimiter),
+    'packaged builds prepend the bundled node bin so checks and execution share one node');
+  assert.ok(packaged.PATH.endsWith('/fixture/bin'), 'the inherited PATH remains available after the bundled node bin');
+
   fs.mkdirSync(path.join(desktopDirectory, 'assets'), { recursive: true });
   const distributionPath = path.join(desktopDirectory, 'assets', 'distribution-config.generated.json');
   fs.writeFileSync(distributionPath, JSON.stringify({ authMode: 'supabase', supabaseUrl: 'https://fixture.invalid', supabasePublishableKey: 'fixture-public-key' }));

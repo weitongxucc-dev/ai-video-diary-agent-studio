@@ -28,7 +28,7 @@ function resolveWebPort({ hasLocalWebPort, localWebPort, explicitUserDataPath, i
   return Number(value);
 }
 
-function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirectory, environment, buildIdentity }) {
+function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirectory, environment, buildIdentity, isPackaged }) {
   function userDotenvPath() {
     return path.join(userDataPath, '.env');
   }
@@ -54,6 +54,21 @@ function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirect
       AVATAR_MODEL_WORKER_PATH: path.join(resourcePath, 'model-workers', 'musetalk_worker.py'),
       LATENTSYNC_WORKER_PATH: path.join(resourcePath, 'model-workers', 'latentsync_worker.py'),
       AI_VIDEO_DIARY_PI_EXTENSION: path.join(resourcePath, 'agent-tools', 'diary_tools.ts'),
+    };
+  }
+
+  // Packaged apps carry their own Node runtime and Pi SDK and must never fall
+  // back to the user's global installs. Pinning AI_VIDEO_DIARY_PI_EXECUTABLE
+  // stops runtime_checks._pi_executable() from consulting PATH/nvm, and
+  // AI_VIDEO_DIARY_PI_NODE_EXECUTABLE pins the exact bundled node so both the
+  // startup check and the Pi host fail closed instead of resolving a global
+  // node. The bundled node bin stays first on PATH for the launcher shebang
+  // and any child process that still resolves node by name.
+  function packagedRuntimeEnv(basePath) {
+    return {
+      AI_VIDEO_DIARY_PI_EXECUTABLE: path.join(resourcesPath, 'pi', 'bin', 'pi'),
+      AI_VIDEO_DIARY_PI_NODE_EXECUTABLE: path.join(resourcesPath, 'node', 'bin', 'node'),
+      PATH: [path.join(resourcesPath, 'node', 'bin'), basePath].join(path.delimiter),
     };
   }
 
@@ -88,8 +103,10 @@ function createServiceConfiguration({ userDataPath, resourcesPath, desktopDirect
 
 
   function apiEnvironment(port) {
+    const modelEnv = localModelEnv();
+    const runtimeEnv = isPackaged ? packagedRuntimeEnv(modelEnv.PATH) : {};
     return {
-      ...environment, ...distributionAuthEnv(), ...deviceIdentityEnv(), ...localModelEnv(),
+      ...environment, ...distributionAuthEnv(), ...deviceIdentityEnv(), ...modelEnv, ...runtimeEnv,
       ...(buildIdentity ? { YAOHE_BUILD_IDENTITY: buildIdentity } : {}),
       DEVICE_RESOURCE_PROFILE_PATH: path.join(userDataPath, 'device-resource-profile.json'),
       DEVICE_RESOURCE_MODE: environment.DEVICE_RESOURCE_MODE || 'normal',

@@ -5,12 +5,11 @@ import json
 import logging
 import os
 from pathlib import Path
-import shutil
 import subprocess
 from threading import Lock
 
 from app.assistant.provider_catalog import provider_spec
-from app.assistant.runtime_checks import _pi_executable, runtime_node_path, sdk_module
+from app.assistant.runtime_checks import _node_executable, _pi_executable, runtime_node_path, sdk_module
 from app.assistant.runtime_paths import extension_path, runtime_bundle
 
 _catalog_lock = Lock()
@@ -41,7 +40,7 @@ def _read_snapshot(node: str, module: Path, script: Path) -> dict:
 def model_catalog() -> dict:
     pi = _pi_executable()
     module = sdk_module(pi) if pi else None
-    node = shutil.which("node", path=runtime_node_path(pi, os.environ.get("PATH", ""))) if module else None
+    node = _node_executable(pi, runtime_node_path(pi, os.environ.get("PATH", ""))) if module else None
     if not node or not module:
         return {}
     extension = extension_path().absolute()

@@ -1,6 +1,8 @@
 #!/bin/bash
 # Build AI视频日记 Agent Studio macOS .app
-# Prerequisites: node, pnpm, python3, pyinstaller
+# Prerequisites: node, pnpm, python3, pyinstaller, curl, tar, npm
+# build:services fetches the pinned Node 22.24.0 tarball and installs Pi 1.10.0
+# (scripts/bundle-runtime.js) before packaging, so the build needs network access.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

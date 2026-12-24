@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from datetime import datetime
 from functools import partial
 
 from app.assistant.failures import AssistantUnavailable
-from app.assistant.runtime_checks import _pi_executable, runtime_node_path, sdk_module
+from app.assistant.runtime_checks import _node_executable, _pi_executable, runtime_node_path, sdk_module
 from app.assistant.runtime_configuration import _agent_root, _configured_model
 from app.assistant.runtime_context import prepare_runtime, session_identity
 from app.assistant.runtime_paths import extension_path, runtime_bundle
@@ -25,7 +24,7 @@ def _command():
     pi = _pi_executable()
     path = runtime_node_path(pi, os.environ.get('PATH', ''))
     module = sdk_module(pi) if pi else None
-    node = shutil.which('node', path=path)
+    node = _node_executable(pi, path)
     bridge = runtime_bundle(extension_path().absolute()) / 'host.mjs'
     if module is None or node is None or not bridge.is_file():
         raise AssistantUnavailable('暂时无法读取这段对话的容量。')

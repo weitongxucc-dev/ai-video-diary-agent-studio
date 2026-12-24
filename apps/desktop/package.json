@@ -12,10 +12,12 @@
     "test:build-identity": "node scripts/build-identity-test.js",
     "test:device-identity": "node scripts/device-identity-test.js",
     "test:lifecycle": "node scripts/lifecycle-smoke.js",
+    "test:runtime-node-pin": "node scripts/runtime-node-pin-test.js",
     "build:web": "NEXT_PUBLIC_AUTH_MODE=\"${NEXT_PUBLIC_AUTH_MODE:-local}\"; export NEXT_PUBLIC_AUTH_MODE; node scripts/write-distribution-config.js && cd ../web && pnpm build && node ../desktop/scripts/bundle-standalone.js",
     "build:api": "cd ../api && .venv/bin/python -m PyInstaller pyinstaller.spec --distpath ../desktop/dist --workpath ../desktop/build-api --clean --noconfirm",
     "build:programmatic": "node scripts/bundle-programmatic.mjs",
-    "build:services": "pnpm build:web && pnpm build:api && pnpm build:programmatic",
+    "build:runtime": "node scripts/bundle-runtime.js",
+    "build:services": "pnpm build:runtime && pnpm build:web && pnpm build:api && pnpm build:programmatic",
     "build": "pnpm build:services && pnpm generate:build-identity && electron-builder --mac",
     "build:mac": "pnpm build",
     "pack": "pnpm build:services && pnpm generate:build-identity && electron-builder --dir",
@@ -72,7 +74,9 @@
       { "from": "../api/agent_tools", "to": "agent-tools", "filter": ["**/*.ts"] },
       { "from": "../api/agent_runtime", "to": "agent_runtime", "filter": ["**/*.mjs", "**/*.md", "**/*.json", "!tests/**"] },
       { "from": "../web/.next/standalone-bundled/apps/web", "to": "web", "filter": ["**/*"] },
-      { "from": "../web/.next/standalone-bundled/apps/web/node_modules", "to": "web/node_modules", "filter": ["**/*"] }
+      { "from": "../web/.next/standalone-bundled/apps/web/node_modules", "to": "web/node_modules", "filter": ["**/*"] },
+      { "from": "dist/node", "to": "node", "filter": ["**/*"] },
+      { "from": "dist/pi", "to": "pi", "filter": ["**/*"] }
     ],
     "publish": {
       "provider": "github",

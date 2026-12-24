@@ -4,7 +4,7 @@
 
 ### 内部测试包
 
-当前阶段的交付优先级见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)：内部测试包先验证用户本机的安装包真实运行与主要流程，现阶段可临时复用已有模型和运行环境；新电脑依赖准备与独立测试者安装后续验证。**复用宿主环境只是当前测试包的过渡做法，不构成正式交付验收依据；正式桌面产品须随包携带匹配的 Pi SDK、Node 运行时，不回退全局安装或个人配置（见[架构§5.1.2](../../docs/system-architecture.md#512-桌面助手独立交付)）。** 这不改变下面两种身份模式或公开Release门禁。
+当前阶段的交付优先级见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)：内部测试包先验证用户本机的安装包真实运行与主要流程，现阶段可临时复用已有模型和运行环境；新电脑依赖准备与独立测试者安装后续验证。**复用宿主环境只是当前测试包的过渡做法，不构成正式交付验收依据；正式桌面产品须随包携带匹配的 Pi SDK、Node 运行时，不回退全局安装或个人配置（见[架构§5.1.2](../../docs/system-architecture.md#512-桌面助手独立交付)）。** R3 起 `build:runtime` 在打包前把匹配的 Node 与 Pi 物化进安装包。这不改变下面两种身份模式或公开Release门禁。
 
 `.github/workflows/internal-macos-test.yml` 只允许手动触发，分别在原生 arm64 和 Intel runner 上构建：
 
@@ -12,6 +12,7 @@
 - 交付给独立测试者的包必须选择 `supabase`，并由 GitHub Actions variables 或 secrets 提供 Supabase URL 与 publishable key。
 - 分发配置只包含可公开的 URL 和 publishable key；service-role、secret key、账号密码和管理凭据不得进入安装包。
 - 使用 uv 管理的 Python 3.11.15 构建 API；模型与工具资源按桌面打包配置随包提供。
+- `build:runtime` 按宿主机架构下载 Node 22.24.0 官方发行包并用 `npm install` 物化 Pi 1.10.0，进入 `Contents/Resources/{node,pi}` 与候选输入身份。
 - 校验二进制架构。
 - 对 `.app` 做 ad-hoc 签名并启动打包后的 API 健康 smoke。
 - 生成 DMG、ZIP 和按架构命名的 `SHA256SUMS-<arch>.txt`。
@@ -34,6 +35,8 @@
 缺少任一项都会失败，不允许生成“看起来成功”的未签名 Release。每个架构必须通过 `codesign`、Gatekeeper `spctl` 和 `stapler` 验证，之后才会统一发布 DMG、ZIP 和 `latest-mac.yml`。
 
 正式发布必须使用 `supabase` 身份模式。发布前必须对实际 `release.yml` 生成的配置做包内检查：账号登录可用，URL 和 publishable key 存在，且不包含任何管理密钥。文档声明不能替代 workflow 的实际配置。
+
+随包 Node/Pi 位于 asar 之外的 `Contents/Resources`，其中 `node/bin/node` 等 Mach-O 二进制不在 electron-builder 默认签名清单里；正式 Release 必须确认这些二进制被同一签名身份覆盖并通过 `codesign --verify --deep`、`spctl` 与 `stapler`，不能仅凭 DMG 生成成功宣称签名完成。
 
 ## 发布前门禁
 

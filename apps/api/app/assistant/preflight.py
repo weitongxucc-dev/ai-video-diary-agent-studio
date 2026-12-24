@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 from app.assistant.failures import _fail, FAILURE_RUNTIME_MISSING, FAILURE_TOOL_FAILED
-from app.assistant.runtime_checks import runtime_bundle
+from app.assistant.runtime_checks import _node_executable, runtime_bundle
 from app.assistant.business_failure import _safe_business_failure
 
 def _read_host_facts(kind, extension, env, cwd, run_process, business_handler, source_binding):
-    node = shutil.which("node", path=env["PATH"])
+    node = _node_executable(None, env["PATH"])
     if node is None:
         raise _fail(FAILURE_RUNTIME_MISSING)
     message = json.dumps({"factMode": kind, "extensionPath": str(extension.resolve()),
@@ -45,7 +44,7 @@ def read_task_before_pi(extension: Path, env: dict[str, str], cwd: Path, *, run_
                         business_handler=None, source_binding=None) -> dict:
     if business_handler is not None:
         return _read_host_facts("task", extension, env, cwd, run_process, business_handler, source_binding)
-    node = shutil.which("node", path=env["PATH"])
+    node = _node_executable(None, env["PATH"])
     if node is None:
         raise _fail(FAILURE_RUNTIME_MISSING)
     # Use the exact packaged extension and its existing HTTP whitelist. No Pi hook
@@ -74,7 +73,7 @@ def read_memory_before_pi(extension: Path, env: dict[str, str], cwd: Path, *, ru
                           business_handler=None, source_binding=None) -> dict:
     if business_handler is not None:
         return _read_host_facts("memory", extension, env, cwd, run_process, business_handler, source_binding)
-    node = shutil.which("node", path=env["PATH"])
+    node = _node_executable(None, env["PATH"])
     if node is None:
         raise _fail(FAILURE_RUNTIME_MISSING)
     script = "const {readCreatorMemoryFacts}=await import(process.argv[1]); console.log(JSON.stringify(await readCreatorMemoryFacts()));"

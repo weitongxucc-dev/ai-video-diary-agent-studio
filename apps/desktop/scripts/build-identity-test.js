@@ -45,6 +45,10 @@ function main() {
     write(root, 'apps/desktop/dist/api-server', 'api-v1');
     write(root, 'apps/desktop/dist/programmatic/yaohe.mjs', 'cli-v1');
     write(root, 'apps/desktop/dist/programmatic/yaohe-mcp.mjs', 'mcp-v1');
+    write(root, 'apps/desktop/dist/node/bin/node', 'node-runtime-v1');
+    write(root, 'apps/desktop/dist/pi/bin/pi', 'pi-launcher-v1');
+    write(root, 'apps/desktop/dist/pi/install/current-version', '1.10.0\n');
+    write(root, 'apps/desktop/dist/pi/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js', 'pi-sdk-v1');
     write(root, 'apps/api/model_workers/voice.py', 'worker-v1');
     write(root, 'apps/api/agent_tools/diary_tools.ts', 'agent-tools-v1');
     write(root, 'apps/api/agent_runtime/host.mjs', 'sdk-bridge-v1');
@@ -75,6 +79,10 @@ function main() {
       'agent-tools/diary_tools.ts',
       'programmatic/yaohe.mjs',
       'programmatic/yaohe-mcp.mjs',
+      'node/bin/node',
+      'pi/bin/pi',
+      'pi/install/current-version',
+      'pi/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js',
       'agent_runtime/host.mjs',
       'agent_runtime/skills/local-edit/SKILL.md',
       'agent_runtime/skills/local-edit/manifest.json',
@@ -84,7 +92,7 @@ function main() {
       'web/.next/server/app/production/page.js',
     ]) assert.equal(first.inputs.some((input) => input.path === inputPath), true, `${inputPath} must be covered`);
     assert.equal(isStrictlyOrdered(first.inputs, compareIdentityPaths), true, 'fixture inputs must use strict code-unit order');
-    assert.equal(first.inputs.some((input) => input.path.includes('node_modules')), false, 'excluded pnpm dependencies must not enter the identity manifest');
+    assert.equal(first.inputs.some((input) => input.path.startsWith('desktop/node_modules')), false, 'excluded pnpm dependencies must not enter the identity manifest');
 
     for (const relativePath of [
       'apps/desktop/main.js',
@@ -95,6 +103,8 @@ function main() {
       'apps/desktop/runtime/supervisor.js',
       'apps/desktop/package.json',
       'apps/desktop/assets/runtime.json',
+      'apps/desktop/dist/node/bin/node',
+      'apps/desktop/dist/pi/bin/pi',
       'apps/api/agent_tools/diary_tools.ts',
       'apps/api/agent_runtime/host.mjs',
       'apps/api/agent_runtime/skills/local-edit/SKILL.md',
