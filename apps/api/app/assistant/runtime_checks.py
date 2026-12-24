@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from app.assistant.tool_sources import tool_sources_readable
 from app.assistant.failures import _FAILURES, FAILURE_RUNTIME_MISSING
+from app.assistant.runtime_paths import runtime_bundle
+from app.editing_resource_catalog import PACKAGED_CORE_METHODS, read_packaged_skill_document
 
 PI_SDK_VERSION = "1.10.0"
 
@@ -43,15 +45,18 @@ def runtime_node_path(pi: str | None, path: str) -> str:
     return os.pathsep.join([*dirs, path])
 
 
-def runtime_bundle(extension: Path) -> Path:
-    return extension.parent.parent / "agent_runtime"
-
-
 def runtime_bundle_readable(extension: Path) -> bool:
     root = runtime_bundle(extension)
-    names = ["host.mjs", "session.mjs", "context-policy.mjs", "result.mjs", "input-delivery.mjs", "prompts/review-result.md",
-             *(f"skills/{name}/SKILL.md" for name in ("source-speech", "narration-materials", "local-edit", "visual-template"))]
-    return all((root / name).is_file() and os.access(root / name, os.R_OK) for name in names)
+    names = (
+        "host.mjs", "session.mjs", "context-policy.mjs", "context-capacity.mjs", "result.mjs", "input-delivery.mjs",
+        "native-tools.mjs", "pi-model-catalog.mjs", "model-attempts.mjs",
+        "home-evidence-continuation.mjs", "output-review-continuation.mjs",
+        "skills/manifest.mjs", "skills/read-packaged-skill.mjs",
+        "prompts/action-selection.md", "prompts/review-result.md",
+    )
+    if not all((root / name).is_file() and os.access(root / name, os.R_OK) for name in names):
+        return False
+    return all(read_packaged_skill_document(root / "skills", name) is not None for name in PACKAGED_CORE_METHODS)
 
 def _pi_executable() -> str | None:
     configured = os.getenv("AI_VIDEO_DIARY_PI_EXECUTABLE")

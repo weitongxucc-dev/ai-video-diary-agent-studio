@@ -105,6 +105,22 @@ beforeEach(() => {
   api.getVoiceProfiles.mockResolvedValue({ voices: [], total_count: 0 });
 });
 
+it("独立试用只展示已有型号和管理位置，不要求重填或修改连接", async () => {
+  vi.stubEnv("AI_VIDEO_DIARY_READ_ONLY_WORKSPACE_CONFIG_ROOT", "/fixture/connections");
+  try {
+    const observed = runtimeWithServiceState("密钥状态未知", false);
+    api.getRuntimeSettings.mockResolvedValue({ ...observed, connection_revision: "opened" });
+    await renderSettings();
+    expect(screen.getByText(/试用版沿用/)).toHaveTextContent(/原版/);
+    expect(screen.getByText("MiniMax-M3")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /保存连接|添加连接|移除密钥/ })).toBeNull();
+    expect(document.querySelector('input[name="llm_api_key"]')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/fixture\/connections|服务可用/);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("SettingsPage · LLM 服务状态徽章四档", () => {
   it("无已确认服务商时，留空保存不提交推测的默认连接", async () => {
     const observed = runtimeWithServiceState("密钥状态未知", false);
@@ -388,8 +404,8 @@ it("exposes every settings destination directly and keeps public legal links in 
  api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("available"));api.getLocalModels.mockResolvedValue({models:[]});api.getProductionFoundation.mockResolvedValue(null);
  render(await SettingsPage({searchParams:Promise.resolve({section:"about"})}));
  const nav=screen.getByRole("navigation",{name:"设置分类"});
- expect(within(nav).getAllByRole("link")).toHaveLength(10);
- for(const label of ["我的空间","外观与操作","AI 服务","制作设置","人物与声音","素材与存储","听写与设备","信息源","高级诊断","隐私、帮助与关于"])expect(within(nav).getByRole("link",{name:label})).toBeInTheDocument();
+ expect(within(nav).getAllByRole("link")).toHaveLength(11);
+ for(const label of ["我的空间","外观与操作","对话偏好","AI 服务","制作设置","人物与声音","素材与存储","听写与设备","信息源","高级诊断","隐私、帮助与关于"])expect(within(nav).getByRole("link",{name:label})).toBeInTheDocument();
  expect(screen.queryByText("对话用量与诊断")).not.toBeInTheDocument();
  expect(screen.getByRole("link",{name:"隐私政策"})).toHaveAttribute("href","/privacy");expect(screen.getByRole("link",{name:"使用条款"})).toHaveAttribute("href","/terms");expect(screen.getByRole("button",{name:"打开使用帮助"})).toBeInTheDocument();
 });
@@ -404,12 +420,12 @@ it("explains the current setting impact and points to the real repair surface", 
 });
 
 
-it.each(["model", "production", "voices", "asr"] as const)("keeps creation deep link %s selected in the settings navigation",async section=>{
+it.each(["model", "production", "voices", "asr", "dialog"] as const)("keeps creation deep link %s selected in the settings navigation",async section=>{
  api.getRuntimeSettings.mockResolvedValue(runtimeWithServiceState("available"));api.getLocalModels.mockResolvedValue({models:[]});api.getProductionFoundation.mockResolvedValue(null);
  render(await SettingsPage({searchParams:Promise.resolve({section})}));
  const nav=screen.getByRole("navigation",{name:"设置分类"});
  expect(within(nav).getByRole("link",{current:"page"})).toHaveAttribute("href",`/settings?section=${section}`);
- expect(within(nav).getByRole("link",{name:{model:"AI 服务",production:"制作设置",voices:"人物与声音",asr:"听写与设备"}[section]!})).toHaveAttribute("href",`/settings?section=${section}`);
+ expect(within(nav).getByRole("link",{name:{model:"AI 服务",production:"制作设置",voices:"人物与声音",asr:"听写与设备",dialog:"对话偏好"}[section]!})).toHaveAttribute("href",`/settings?section=${section}`);
  if (section === "production") expect(screen.getByRole("link", { name: "查看视频模板" })).toHaveAttribute("href", "/templates?mode=manage");
 });
 

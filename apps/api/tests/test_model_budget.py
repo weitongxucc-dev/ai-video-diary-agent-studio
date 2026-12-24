@@ -42,20 +42,26 @@ def test_concurrent_reservations_and_restarts_share_one_cap(tmp_path):
     repo = ConversationRepository(tmp_path / "budget.db")
     scope = start(repo)
     admission = ModelAdmission.from_settings(settings())
-    events = [request(admission), request(admission)]
+    events = [request(admission, context_window=80) for _ in range(2)]
     with ThreadPoolExecutor(2) as workers:
         accepted = list(workers.map(lambda e: repo.reserve_model_attempt(*scope, admission, e), events))
     assert sorted(accepted) == [False, True]
     first = events[accepted.index(True)]
     reopened = ConversationRepository(repo.database_path)
-    for policy in [settings(), settings(999, currency="USD"), replace(settings(), llm_goal_budget=None)]:
-        assert not reopened.reserve_model_attempt(*scope, ModelAdmission.from_settings(policy), request(admission))
+    small_request = dict(context_window=8, max_output=1)
+    assert not reopened.reserve_model_attempt(*scope, admission, request(admission))
+    for policy in [settings(999, currency="USD"), replace(settings(), llm_goal_budget=None)]:
+        assert not reopened.reserve_model_attempt(*scope, ModelAdmission.from_settings(policy), request(admission, **small_request))
     higher = ModelAdmission.from_settings(settings(240))
     assert not reopened.reserve_model_attempt(*scope, higher, first)
-    assert reopened.reserve_model_attempt(*scope, higher, request(higher))
     assert not reopened.reserve_model_attempt(*scope, higher, request(higher))
-    assert not reopened.reserve_model_attempt("w", "other", *scope[2:], higher, request(higher))
-    assert not reopened.reserve_model_attempt("other", *scope[1:], higher, request(higher))
+    assert not reopened.reserve_model_attempt("w", "other", *scope[2:], higher, request(higher, **small_request))
+    assert not reopened.reserve_model_attempt("other", *scope[1:], higher, request(higher, **small_request))
+    affordable = request(higher, **small_request)
+    assert reopened.reserve_model_attempt(*scope, higher, affordable)
+    assert not reopened.reserve_model_attempt(*scope, higher, affordable)
+    assert reopened.reserve_model_attempt(*scope, higher, request(higher, **small_request))
+    assert not reopened.reserve_model_attempt(*scope, higher, request(higher, **small_request))
 
 
 def test_charged_usage_is_not_paid_amount_or_a_second_reservation(tmp_path):
@@ -100,6 +106,93 @@ def test_token_cap_holds_across_restart_and_releases_only_measured_unused_tokens
         response_model="example", usage_source="provider", provider_usage={"input":6,"output":2,"totalTokens":8}))
     assert reopened.reserve_model_attempt(*scope, admission, request(admission))
     assert not reopened.reserve_model_attempt(*scope, admission, request(admission))
+
+
+def test_compaction_sections_share_the_original_token_cap_after_restart(tmp_path):
+    path = tmp_path / "compaction-budget.db"
+    repo = ConversationRepository(path)
+    origin = start(repo)
+    original = ModelAdmission.from_settings(settings(10_000_000, limit_tokens=1_500_000))
+    large = dict(context_window=1_000_000, max_output=8_192)
+    assert repo.reserve_model_attempt(*origin, original, request(original, **large))
+    repo.finish_turn(origin[-1], "completed", result={"session_id": "session", "context_source_entry_id": "reply"})
+
+    reopened = ConversationRepository(path)
+    request_id = str(uuid4())
+    scope = dict(zip(("workspace_id", "member_id", "conversation_id"), origin[:3]))
+    compaction, created = reopened.begin_context_compaction(**scope, request_id=request_id, session_id="session",
+        before_entry_id="reply", source_entry_id="reply", binding={"requires_reservation": True})
+    assert created
+    target = (*origin[:3], compaction["turn_id"])
+    raised = ModelAdmission.from_settings(settings(10_000_000, limit_tokens=4_000_000))
+    denied = reopened.reserve_model_attempt(*target, raised, request(raised, **large), detailed=True)
+    assert not denied.allowed and denied.reason == "limit_exceeded"
+
+    section = dict(context_window=250_000, max_output=8_192)
+    assert reopened.reserve_model_attempt(*target, raised, request(raised, **section))
+    reopened = ConversationRepository(path)
+    denied = reopened.reserve_model_attempt(*target, raised, request(raised, **section), detailed=True)
+    assert not denied.allowed and denied.reason == "limit_exceeded"
+    reopened.finish_context_compaction(**scope, request_id=request_id, outcome="failed", reason="not_allowed")
+    new_goal = start(reopened, origin[2])
+    assert reopened.reserve_model_attempt(*new_goal, raised, request(raised, **large))
+    assert reopened.reserve_model_attempt(*new_goal, raised, request(raised, **large))
+
+
+def test_current_lower_caps_still_apply_and_successful_reservation_preserves_them(tmp_path):
+    repo = ConversationRepository(tmp_path / "lower-budget.db")
+    scope = start(repo)
+    original = ModelAdmission.from_settings(settings(300, limit_tokens=300))
+    assert repo.reserve_model_attempt(*scope, original, request(original))
+
+    low_money = ModelAdmission.from_settings(settings(239, limit_tokens=300))
+    low_tokens = ModelAdmission.from_settings(settings(300, limit_tokens=219))
+    for lower in (low_money, low_tokens):
+        refused = repo.reserve_model_attempt(*scope, lower, request(lower), detailed=True)
+        assert not refused.allowed and refused.reason == "limit_exceeded"
+    tight = ModelAdmission.from_settings(settings(239, limit_tokens=219))
+    assert repo.reserve_model_attempt(*scope, tight, request(tight, context_window=98))
+
+    reopened = ConversationRepository(repo.database_path)
+    still_tight = reopened.reserve_model_attempt(*scope, original, request(original, context_window=1, max_output=1), detailed=True)
+    assert not still_tight.allowed and still_tight.reason == "limit_exceeded"
+
+
+def test_legacy_mixed_cap_rows_preserve_each_lowest_limit(tmp_path):
+    repo = ConversationRepository(tmp_path / "legacy-levels.db")
+    scope = start(repo)
+    current = ModelAdmission.from_settings(settings(300, limit_tokens=300))
+    first, second = [request(current, context_window=38, max_output=1) for _ in range(2)]
+    for event in (first, second):
+        assert repo.reserve_model_attempt(*scope, current, event)
+    # Recreate rows recorded under distinct limits before the sticky cap.
+    with repo._connect() as conn:
+        conn.execute("UPDATE assistant_model_reservations SET limit_micros=130 WHERE attempt_id=?", (first["attempt"]["id"],))
+        conn.execute("UPDATE assistant_model_reservations SET limit_tokens=130 WHERE attempt_id=?", (second["attempt"]["id"],))
+    reopened = ConversationRepository(repo.database_path)
+    money_only = request(current, context_window=40, max_output=10)
+    rate = {**current.rate.model_dump(), "input_micros_per_million": 500_000}
+    cheaper = ModelAdmission.from_settings(settings(300, limit_tokens=300, rates=[rate]))
+    tokens_only = request(cheaper, context_window=52, max_output=1)
+    for admission, event in ((current, money_only), (cheaper, tokens_only)):
+        refused = reopened.reserve_model_attempt(*scope, admission, event, detailed=True)
+        assert not refused.allowed and refused.reason == "limit_exceeded"
+    assert reopened.reserve_model_attempt(*scope, current, request(current, context_window=48, max_output=1))
+
+
+@pytest.mark.parametrize("legacy_limit", [None, 0, "unknown"])
+def test_incomplete_legacy_token_limit_cannot_be_replaced_with_current_limit(tmp_path, legacy_limit):
+    repo = ConversationRepository(tmp_path / "unknown-cap.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings(300, limit_tokens=300))
+    first = request(admission)
+    assert repo.reserve_model_attempt(*scope, admission, first)
+    assert repo.reserve_model_attempt(*scope, admission, request(admission))
+    with repo._connect() as conn:
+        conn.execute("UPDATE assistant_model_reservations SET limit_tokens=? WHERE attempt_id=?", (legacy_limit, first["attempt"]["id"]))
+    reopened = ConversationRepository(repo.database_path)
+    denied = reopened.reserve_model_attempt(*scope, admission, request(admission, context_window=38, max_output=1), detailed=True)
+    assert not denied.allowed and denied.reason is None
 
 
 @pytest.mark.parametrize("changes", [
@@ -437,7 +530,7 @@ def test_adoption_shares_the_home_allowance_and_rechecks_revocation(goal_case):
     repo = case.conversations
     origin = ("local", case.actor.member_id, case.chat["id"], case.turn["id"])
     first = ModelAdmission.from_settings(settings())
-    assert repo.reserve_model_attempt(*origin, first, request(first))
+    assert repo.reserve_model_attempt(*origin, first, request(first, context_window=70))
     complete(case)
     roots = register(case)
     bind(case, roots)
@@ -447,12 +540,16 @@ def test_adoption_shares_the_home_allowance_and_rechecks_revocation(goal_case):
     child = (*origin[:3], claim["turn_id"])
     assert not repo.reserve_model_attempt(*child, first, request(first))
     raised = ModelAdmission.from_settings(settings(360))
-    assert repo.reserve_model_attempt(*child, raised, request(raised))
+    assert not repo.reserve_model_attempt(*child, raised, request(raised))
+    small = dict(context_window=18, max_output=1)
+    with ThreadPoolExecutor(2) as workers:
+        attempts = [workers.submit(repo.reserve_model_attempt, *child, raised, request(raised, **small)) for _ in range(2)]
+    assert sorted(attempt.result() for attempt in attempts) == [False, True]
     records = case.repo.task_authorization_records
     authority = records.get_task_authorization("local", case.task.id)
     records.save_task_authorization(replace(authority, revision=authority.revision+1,
         revoked_at=case.authorizations.clock()), expected_revision=authority.revision)
-    assert not repo.reserve_model_attempt(*child, raised, request(raised))
+    assert not repo.reserve_model_attempt(*child, raised, request(raised, context_window=8, max_output=1))
 
 
 def test_unbounded_continuation_still_rechecks_task_revocation_before_dispatch(goal_case):

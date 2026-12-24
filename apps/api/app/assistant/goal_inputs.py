@@ -1,6 +1,6 @@
 """Derive goal authorization from existing consumed input receipts, without a queue."""
 import json
-from app.assistant.inputs import active_input
+from app.assistant.inputs import active_input, consumed_inputs
 
 
 def input_goal_authorization(conn, root, turn):
@@ -13,12 +13,13 @@ def input_goal_authorization(conn, root, turn):
     rows=conn.execute("SELECT id,events_json FROM assistant_conversation_turns WHERE conversation_id=? "
         "AND sequence>=? AND sequence<=? ORDER BY sequence",(root["conversation_id"],root["sequence"],turn["sequence"])).fetchall()
     for row in rows:
-        for item in json.loads(row["events_json"]):
-            if (item.get("type") == "assistant_input" and item["status"] in {"consumed","completed"}
+        for item in consumed_inputs(json.loads(row["events_json"])):
+            if (item["status"] != "interrupted"
                     and ('understanding' not in item or (item.get('understanding') or {}).get('kind') in {'effective_modification','adoption'})):
                 chain.append({**item,"source_turn_id":row["id"]})
     position=next(index for index,item in enumerate(chain) if item["input_id"] == current["input_id"])
     chain=chain[:position+1]
+    # Promotion changes when the SDK receives the input, not which instructions it may inherit.
     follow_up=next((index for index in range(len(chain)-1,-1,-1) if chain[index]["mode"] == "follow_up"),None)
     selected=chain[follow_up:] if follow_up is not None else chain
     instructions=([root["user_message"]] if follow_up is None else [])+[item["message"] for item in selected]

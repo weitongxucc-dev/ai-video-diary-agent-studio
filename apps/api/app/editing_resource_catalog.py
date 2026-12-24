@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
+from stat import S_ISREG
+from types import MappingProxyType
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.assistant.runtime_paths import extension_path, runtime_bundle
 from app.creation import openfilm_transition_catalog
 from app.creation.video_template_use_case import VideoTemplateUseCase
 from app.creation.visual_template_contracts import VisualTemplate
@@ -417,6 +421,38 @@ def _packaged_music_resource() -> EditingResource:
     )
 
 
+PACKAGED_CORE_METHODS = MappingProxyType({
+    "source-speech": "原声口播",
+    "narration-materials": "旁白配素材",
+    "local-edit": "局部改片",
+    "visual-template": "动画与模板",
+})
+
+# Only the shipped single-line name and description belong to this header.
+# Keep this preflight consistent with the Pi bridge before either exposes a method.
+_PACKAGED_METHOD_HEADER = re.compile(r"\A---\nname: ([a-z0-9]+(?:-[a-z0-9]+)*)\ndescription: ([^\n]+)\n---\n")
+_SKILL_DOCUMENT_UNAVAILABLE = "此安装缺少或无法读取制作方法文件，请更新安装后重试。"
+
+
+def read_packaged_skill_document(skills_root: Path, name: str) -> bytes | None:
+    source = skills_root / name / "SKILL.md"
+    try:
+        if skills_root.is_symlink() or source.parent.is_symlink() or not S_ISREG(source.lstat().st_mode):
+            return None
+        content = source.read_bytes()
+        text = content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except (OSError, UnicodeError):
+        return None
+    header = _PACKAGED_METHOD_HEADER.match(text)
+    if not header or header[1] != name or not text[header.end():].strip() or "\x00" in text:
+        return None
+    description = header[2].strip()
+    if (not description or not description[0].isalpha() or description.lower() in ("null", "true", "false")
+            or re.search(r"[\x00-\x1f\x7f]|:(?:\s|$)|\s#", description)):
+        return None
+    return content
+
+
 def packaged_skill_resources() -> list[EditingResource]:
     """Project the checked-in Skill manifests into the read-only catalog.
 
@@ -425,18 +461,12 @@ def packaged_skill_resources() -> list[EditingResource]:
     catalog only exposes that record for discovery; execution still goes
     through ``read_creation_skill`` and the existing product tools.
     """
-    skills_root = Path(__file__).resolve().parent.parent / "agent_runtime" / "skills"
+    skills_root = runtime_bundle(extension_path()) / "skills"
     resources: list[EditingResource] = []
-    core_methods = {
-        "source-speech": "原声口播",
-        "narration-materials": "旁白配素材",
-        "local-edit": "局部改片",
-        "visual-template": "动画与模板",
-    }
     native_methods = []
-    for name, label in core_methods.items():
-        source = skills_root / name / "SKILL.md"
-        digest = _sha256_file(source) if source.is_file() else None
+    for name, label in PACKAGED_CORE_METHODS.items():
+        content = read_packaged_skill_document(skills_root, name)
+        digest = hashlib.sha256(content).hexdigest() if content is not None else None
         native_methods.append(EditingResource(
             id=f"skill:{name}", category_id="skills", name=name,
             version=1, status="connected" if digest else "failed", resource_type="skill",
@@ -446,51 +476,84 @@ def packaged_skill_resources() -> list[EditingResource]:
             runtime_requirements={
                 "label": label, "runnable": False, "execution_mode": "method-only",
                 **({"skill_version": f"sha256:{digest}"} if digest else
-                   {"status_reason": "此安装缺少制作方法文件，请更新安装后重试。"}),
+                   {"status_reason": _SKILL_DOCUMENT_UNAVAILABLE}),
             },
             entrypoints=["read_creation_skill"],
         ))
+    if skills_root.is_symlink():
+        return native_methods
     for manifest_path in sorted(skills_root.glob("*/manifest.json")):
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        _validate_packaged_skill_manifest(manifest, manifest_path)
-        provenance = manifest["provenance"]
-        catalog_status = manifest.get("catalog_status", "connected")
-        status_reason = manifest.get("status_reason")
-        if catalog_status == "connected" and not manifest_path.with_name("SKILL.md").is_file():
-            catalog_status = "failed"
-            status_reason = "此安装缺少制作方法文件，请更新安装后重试。"
-        repair_action = manifest.get("repair_action")
-        resources.append(EditingResource(
-            id=f"skill:{manifest['name']}", category_id="skills", name=manifest["name"],
-            version=1, status=catalog_status, resource_type="skill",
-            preview=ResourcePreview(kind="method_document"),
-            provenance=[ResourceProvenance(
-                repository=provenance["repository"], revision=provenance["revision"],
-                path=provenance["path"], license=provenance["license"],
-                license_spdx=provenance["license_spdx"],
-            )],
-            runtime_requirements={"manifest_schema_version": manifest["schema_version"],
-                                  "manifest_version": manifest["version"], "skill_version": manifest["version"],
-                                  **manifest["runtime"],
-                                  "adapter": manifest["entry"]["adapter"],
-                                  "dependencies": {"skills": manifest["dependencies"]["skills"],
-                                                    "tools": manifest["dependencies"]["tools"],
-                                                    "host": manifest.get("host_dependencies", [])},
-                                  "capabilities": {"inputs": manifest["inputs"], "outputs": manifest["outputs"],
-                                                    "permissions": manifest["permissions"], "dependencies": manifest["dependencies"]},
-                                  "install_checks": manifest["install_checks"],
-                                  "adoption": manifest["adoption"],
-                                  "rollback": manifest["rollback"],
-                                  "evaluation": manifest["evaluation"],
-                                  **({"status_reason": status_reason} if status_reason else {}),
-                                  **({"repair_action": repair_action} if repair_action else {}),
-                                  **({"external_capabilities": manifest["capabilities"]}
-                                     if isinstance(manifest.get("capabilities"), list) else {}),
-                                  **({"adapter_contract": manifest["adapter_contract"]}
-                                     if isinstance(manifest.get("adapter_contract"), dict) else {})},
-            entrypoints=["read_creation_skill"],
-        ))
+        if manifest_path.parent.name in PACKAGED_CORE_METHODS or manifest_path.parent.is_symlink():
+            continue
+        try:
+            if S_ISREG(manifest_path.lstat().st_mode):
+                resources.append(_imported_skill_resource(skills_root, manifest_path))
+        except (OSError, ValueError):
+            # A broken optional installation cannot change another method's availability.
+            continue
     return resources + native_methods
+
+
+def _imported_skill_resource(skills_root: Path, manifest_path: Path) -> EditingResource:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    _validate_packaged_skill_manifest(manifest, manifest_path)
+    name = manifest["name"]
+    provenance = manifest["provenance"]
+    catalog_status = manifest.get("catalog_status", "connected")
+    status_reason = manifest.get("status_reason")
+    if catalog_status == "connected" and read_packaged_skill_document(skills_root, name) is None:
+        catalog_status = "failed"
+        status_reason = _SKILL_DOCUMENT_UNAVAILABLE
+    repair_action = manifest.get("repair_action")
+    return EditingResource(
+        id=f"skill:{name}", category_id="skills", name=name,
+        version=1, status=catalog_status, resource_type="skill",
+        preview=ResourcePreview(kind="method_document"),
+        provenance=[ResourceProvenance(
+            repository=provenance["repository"], revision=provenance["revision"],
+            path=provenance["path"], license=provenance["license"],
+            license_spdx=provenance["license_spdx"],
+        )],
+        runtime_requirements={"manifest_schema_version": manifest["schema_version"],
+                              "manifest_version": manifest["version"], "skill_version": manifest["version"],
+                              **manifest["runtime"],
+                              "adapter": manifest["entry"]["adapter"],
+                              "dependencies": {"skills": manifest["dependencies"]["skills"],
+                                                "tools": manifest["dependencies"]["tools"],
+                                                "host": manifest.get("host_dependencies", [])},
+                              "capabilities": {"inputs": manifest["inputs"], "outputs": manifest["outputs"],
+                                                "permissions": manifest["permissions"], "dependencies": manifest["dependencies"]},
+                              "install_checks": manifest["install_checks"],
+                              "adoption": manifest["adoption"],
+                              "rollback": manifest["rollback"],
+                              "evaluation": manifest["evaluation"],
+                              **({"status_reason": status_reason} if status_reason else {}),
+                              **({"repair_action": repair_action} if repair_action else {}),
+                              **({"external_capabilities": manifest["capabilities"]}
+                                 if isinstance(manifest.get("capabilities"), list) else {}),
+                              **({"adapter_contract": manifest["adapter_contract"]}
+                                 if isinstance(manifest.get("adapter_contract"), dict) else {})},
+        entrypoints=["read_creation_skill"],
+    )
+
+
+_SKILL_STATUSES = ("connected", "catalog_only", "planned", "failed")
+# Same method-only authority as the Pi manifest reader.
+_SKILL_TOOL_DEPENDENCIES = frozenset({
+    "read_current_task", "read_task_object", "read_task_edit_capabilities",
+    "read_material_evidence", "read_task_observations", "observe_task_output",
+    "read_editing_resource_catalog", "read_video_templates", "read_visual_template",
+    "read_edit_history", "read_edit_control_context", "read_timeline_restore_request",
+    "preview_typed_edit", "apply_typed_edit", "read_creation_skill",
+})
+
+
+def _skill_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _skill_text_list(value: object) -> bool:
+    return isinstance(value, list) and all(_skill_text(item) for item in value)
 
 
 def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:
@@ -502,35 +565,44 @@ def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:
     missing = [key for key in required if key not in manifest]
     if missing:
         raise ValueError(f"Skill manifest 缺少字段：{','.join(missing)}")
-    if manifest["schema_version"] != 1 or not all(isinstance(manifest[key], str) and manifest[key].strip() for key in ("name", "version")):
+    name = path.parent.name
+    if (manifest["schema_version"] != 1 or isinstance(manifest["schema_version"], bool)
+            or manifest["name"] != name or not _skill_text(manifest["version"])):
         raise ValueError("Skill manifest 版本或身份无效")
     entry = manifest["entry"]
-    if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ("skill", "adapter")):
+    if (not isinstance(entry, dict) or entry.get("skill") != f"read_creation_skill:{name}"
+            or not _skill_text(entry.get("adapter"))):
         raise ValueError("Skill manifest entry 无效")
-    if any(not isinstance(manifest[key], list) for key in ("inputs", "outputs", "permissions")):
-        raise ValueError("Skill manifest 能力声明必须是数组")
+    if (any(not _skill_text_list(manifest[key]) for key in ("inputs", "outputs", "permissions"))
+            or any(re.search(r"network|shell|arbitrary|github|download|execute", item, re.I)
+                   for item in manifest["permissions"])):
+        raise ValueError("Skill manifest 能力或权限声明无效")
     dependencies = manifest["dependencies"]
     if (not isinstance(dependencies, dict)
-            or not isinstance(dependencies.get("skills"), list)
-            or not isinstance(dependencies.get("tools"), list)):
+            or not _skill_text_list(dependencies.get("skills"))
+            or not _skill_text_list(dependencies.get("tools"))
+            or any(tool not in _SKILL_TOOL_DEPENDENCIES for tool in dependencies["tools"])):
         raise ValueError("Skill manifest dependencies 无效")
     runtime = manifest["runtime"]
-    if (not isinstance(runtime, dict) or runtime.get("execution_mode") != "method-only"
+    if (not isinstance(runtime, dict) or not _skill_text(runtime.get("kind"))
+            or runtime.get("execution_mode") != "method-only"
+            or any(key in runtime for key in ("manifest_schema_version", "manifest_version", "skill_version"))
             or runtime.get("runnable") is not False
             or any(runtime.get(key) is not False for key in ("network", "shell", "arbitrary_code"))):
         raise ValueError("Skill manifest runtime 必须是不可直接运行的方法文档")
     install = manifest["install_checks"]
     if (not isinstance(install, dict) or install.get("mode") != "package-time"
             or any(install.get(key) is not False for key in ("network", "shell", "arbitrary_code"))
-            or not isinstance(install.get("checks"), list) or not install["checks"]):
+            or not _skill_text_list(install.get("checks")) or not install["checks"]):
         raise ValueError("Skill manifest 安装前检查无效")
     adoption = manifest["adoption"]
     if (not isinstance(adoption, dict) or adoption.get("status") != "installed"
+            or adoption.get("entrypoint") != "read_creation_skill"
             or adoption.get("writes") is not False or adoption.get("requires_explicit_edit_authorization") is not True):
         raise ValueError("Skill manifest 采用边界无效")
     rollback = manifest["rollback"]
-    if (not isinstance(rollback, dict) or not isinstance(rollback.get("mode"), str)
-            or not isinstance(rollback.get("pre_adoption"), str) or not isinstance(rollback.get("post_adoption"), str)
+    if (not isinstance(rollback, dict)
+            or not all(_skill_text(rollback.get(key)) for key in ("mode", "pre_adoption", "post_adoption"))
             or rollback.get("deletes_user_data") is not False):
         raise ValueError("Skill manifest 回滚边界无效")
     provenance = manifest["provenance"]
@@ -539,33 +611,34 @@ def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:
                        for key in ("repository", "revision", "path", "license", "license_spdx"))):
         raise ValueError("Skill manifest provenance 无效")
     evaluation = manifest["evaluation"]
-    if not isinstance(evaluation, dict) or not isinstance(evaluation.get("status"), str) or not isinstance(evaluation.get("evidence"), list):
+    if (not isinstance(evaluation, dict) or not _skill_text(evaluation.get("status"))
+            or not _skill_text_list(evaluation.get("evidence"))):
         raise ValueError("Skill manifest 评测声明无效")
     catalog_status = manifest.get("catalog_status", "connected")
-    if catalog_status not in {"connected", "catalog_only", "planned", "failed"}:
+    if catalog_status not in _SKILL_STATUSES:
         raise ValueError("Skill manifest catalog_status 无效")
-    if catalog_status != "connected" and not isinstance(manifest.get("status_reason"), str):
+    if catalog_status != "connected" and not _skill_text(manifest.get("status_reason")):
         raise ValueError("非 connected Skill manifest 必须说明状态原因")
     capabilities = manifest.get("capabilities")
-    if capabilities is not None:
+    if "capabilities" in manifest:
         if not isinstance(capabilities, list) or not capabilities:
             raise ValueError("Skill manifest capabilities 无效")
         for capability in capabilities:
             if not isinstance(capability, dict) or not all(isinstance(capability.get(key), str) and capability[key].strip()
                                                            for key in ("id", "status", "stability", "label")):
                 raise ValueError("Skill manifest capability 身份无效")
-            if capability["status"] not in {"connected", "catalog_only", "planned", "failed"}:
+            if capability["status"] not in _SKILL_STATUSES:
                 raise ValueError("Skill manifest capability status 无效")
-            if not isinstance(capability.get("inputs"), list) or not isinstance(capability.get("outputs"), list):
+            if not _skill_text_list(capability.get("inputs")) or not _skill_text_list(capability.get("outputs")):
                 raise ValueError("Skill manifest capability 输入输出无效")
-            if not isinstance(capability.get("dependencies"), list) or not isinstance(capability.get("risk"), str):
+            if not _skill_text_list(capability.get("dependencies")) or not _skill_text(capability.get("risk")):
                 raise ValueError("Skill manifest capability 依赖或风险无效")
             if capability.get("runnable") is not False:
                 raise ValueError("Skill manifest capability 必须明确不可直接运行")
-            if capability["status"] != "connected" and not isinstance(capability.get("unavailable_reason"), str):
+            if capability["status"] != "connected" and not _skill_text(capability.get("unavailable_reason")):
                 raise ValueError("非 connected capability 必须说明不可用原因")
             runtime_requirements = capability.get("runtime_requirements")
-            if runtime_requirements is not None:
+            if "runtime_requirements" in capability:
                 if (not isinstance(runtime_requirements, dict)
                         or runtime_requirements.get("execution_mode") != "method-only"
                         or runtime_requirements.get("runnable") is not False
@@ -573,10 +646,10 @@ def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:
                         or not isinstance(runtime_requirements.get("host_entrypoints"), list)):
                     raise ValueError("Skill manifest capability runtime_requirements 无效")
     adapter_contract = manifest.get("adapter_contract")
-    if adapter_contract is not None:
+    if "adapter_contract" in manifest:
         if (not isinstance(adapter_contract, dict)
-                or adapter_contract.get("status") not in {"connected", "catalog_only", "planned", "failed"}
-                or not isinstance(adapter_contract.get("version"), str)
+                or adapter_contract.get("status") not in _SKILL_STATUSES
+                or not _skill_text(adapter_contract.get("version"))
                 or not isinstance(adapter_contract.get("runtime_requirements"), dict)
                 or adapter_contract["runtime_requirements"].get("execution_mode") != "method-only"
                 or adapter_contract["runtime_requirements"].get("runnable") is not False
@@ -585,7 +658,7 @@ def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:
             raise ValueError("Skill manifest adapter_contract 无效")
         for operation in adapter_contract["operation_map"].values():
             if (not isinstance(operation, dict)
-                    or operation.get("status") not in {"connected", "catalog_only", "planned", "failed"}
+                    or operation.get("status") not in _SKILL_STATUSES
                     or operation.get("runnable") is not False
                     or not isinstance(operation.get("missing"), list)
                     or not isinstance(operation.get("runtime_requirements"), dict)
@@ -594,7 +667,7 @@ def _validate_packaged_skill_manifest(manifest: object, path: Path) -> None:
                 raise ValueError("Skill manifest adapter_contract operation_map 无效")
         for lifecycle in adapter_contract["lifecycle"].values():
             if (not isinstance(lifecycle, dict)
-                    or lifecycle.get("status") not in {"connected", "catalog_only", "planned", "failed"}
+                    or lifecycle.get("status") not in _SKILL_STATUSES
                     or lifecycle.get("runnable") is not False
                     or not isinstance(lifecycle.get("missing"), list)):
                 raise ValueError("Skill manifest adapter_contract lifecycle 无效")

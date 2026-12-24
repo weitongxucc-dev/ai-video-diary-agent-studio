@@ -6,12 +6,16 @@ Only explicit owner/access ports are assembled by the application host.
 from __future__ import annotations
 
 from contextlib import nullcontext
+from json import JSONDecodeError
 import logging
+import re
 from uuid import UUID
+
+from pydantic import ValidationError
 
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.local_edit import apply_local_edit
-from app.llm_connections import LlmConnectionSelectionError
+from app.llm_connections import LlmConnectionSelectionError, snapshot_workspace_default
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -32,10 +36,11 @@ from app.schemas import (
     AssistantConversationStopRequest, CreationTaskAssistantTurnRequest,
     CreationTaskAssistantTurnResponse, TaskMediaJobResponse,
     CreationTaskScriptResponse, CreationTaskTopicsResponse,
-    CreationTaskEditPreviewResponse, AssistantScriptWindowRequestResponse,
+    CreationTaskEditPreviewResponse, AssistantScriptWindowRequestResponse, TaskLlmConnectionSelection,
 )
 
 logger = logging.getLogger(__name__)
+_ORIGINAL_MODEL_UNAVAILABLE = "无法核实原对话使用的服务，请打开作品核对后再继续。"
 
 
 def task_access_unavailable_detail():
@@ -203,8 +208,17 @@ class TaskTurnHTTPAdapter:
             direct_admission=getattr(request.state, "direct_turn_admission", None)),
             request, on_event=on_event)
 
-    def input_context(self, request, context, reference):
-        return self._drive(self._admission().freeze_input(context, reference), request)
+    def input_context(self, request, context, reference, *, conversation_id=None, target_turn_id=None):
+        frozen = self._drive(self._admission().freeze_input(context, reference), request)
+        if frozen.get('kind') == 'task' and target_turn_id is not None:
+            workspace_id, _member_id = self._member_scope(request)
+            selection, implicit = self._original_input_model(request, workspace_id, conversation_id, target_turn_id)
+            self._request_model_settings(request, workspace_id, selection, implicit)
+            if selection is not None:
+                frozen['llm_connection'] = selection
+        # The original receipt, not the renderer-visible queued input, owns the default snapshot.
+        frozen.pop('implicit_llm_connection', None)
+        return frozen
 
     def frozen_references(self, request, conversation_id, turn_id):
         workspace_id, member_id = self._member_scope(request)
@@ -216,8 +230,16 @@ class TaskTurnHTTPAdapter:
         workspace_id, member_id, _conversation = self._conversation_owner(request, conversation_id)
 
         def verify(item):
-            return self._drive(self._admission().verify_input(item,
+            verified = self._drive(self._admission().verify_input(item,
                 conversation_id=conversation_id, owner=(workspace_id, member_id), turn_id=turn_id), request)
+            if item['request_context'].get('kind') == 'task':
+                try:
+                    selection, implicit = self._original_input_model(request, workspace_id, conversation_id, item['target_turn_id'])
+                    self._request_model_settings(request, workspace_id, selection, implicit)
+                except HTTPException as exc:
+                    message = exc.detail.get('message') if isinstance(exc.detail, dict) else exc.detail
+                    raise ValueError(message) from exc
+            return verified
 
         return AssistantInputDelivery(self._conversations_for(), conversation_id=conversation_id,
             workspace_id=workspace_id, member_id=member_id, turn_id=turn_id, verify=verify)
@@ -239,10 +261,13 @@ class TaskTurnHTTPAdapter:
 
     def _drive(self, operation, request, *, on_event=None, response_model=CreationTaskAssistantTurnResponse,
                claimed_turn_id=None):
+        replayed = False
         try:
             stage = next(operation)
             while True:
                 try:
+                    if isinstance(stage, task.ReplayTurn):
+                        replayed = True
                     result = self._answer(stage, request, on_event, response_model)
                 except HTTPException as exc:
                     stage = operation.throw(admission.TurnRejected(exc.status_code, exc.detail))
@@ -259,7 +284,7 @@ class TaskTurnHTTPAdapter:
             value = done.value
             # Background continuations commit their own turn without returning an HTTP response.
             turn_id = claimed_turn_id if claimed_turn_id is not None else getattr(value, "turn_id", None)
-            if self._agent_run_finalize is not None and isinstance(turn_id, (UUID, str)):
+            if not replayed and self._agent_run_finalize is not None and isinstance(turn_id, (UUID, str)):
                 turn_id = str(turn_id)
                 logger.info("assistant_agent_run_finalize_call turn_id=%s", turn_id)
                 try:
@@ -299,17 +324,76 @@ class TaskTurnHTTPAdapter:
             return None
         return {key: facts[key] for key in ("version", "title", "body")}
 
-    def _goal_settings(self, goal):
-        # Follow-up inputs may change the editing target, never the authorized service.
-        original = self._conversations_for().consumed_turn_request_context(
-            goal["original_turn_id"], goal["conversation_id"], goal["workspace_id"], goal["member_id"],
-            original=True)
-        if not original:
-            raise AssistantUnavailable("无法核实原对话使用的服务，请打开作品核对后再继续。")
-        if original.get("llm_connection") is not None and not self._continuation_access(goal):
+    def _original_task_model(self, repository, conversation, turn_id, *, task_id=None):
+        def read_receipt(receipt_turn_id):
+            try:
+                context = repository.consumed_turn_request_context(
+                    receipt_turn_id, conversation["id"], conversation["workspace_id"],
+                    conversation["member_id"], original=True,
+                )
+            except JSONDecodeError as exc:
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE) from exc
+            if not isinstance(context, dict) or context.get("kind") != "task":
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+            return context
+
+        original = read_receipt(turn_id)
+        receipt_task_id = original.get("task_id")
+        if (not isinstance(receipt_task_id, str) or not receipt_task_id.strip()
+                or (task_id is not None and receipt_task_id != task_id)
+                or (conversation["scope_kind"] == "task" and receipt_task_id != conversation["scope_id"])):
+            raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+        # A business-event receipt points directly to the root that owns model selection.
+        if original.get("source_kind") == "business_event":
+            root_id = original.get("original_turn_id")
+            if not isinstance(root_id, str) or not root_id or root_id == turn_id:
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+            original = read_receipt(root_id)
+        if (original.get("task_id") != receipt_task_id or original.get("source_kind") == "business_event"
+                or "original_turn_id" in original):
+            raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+
+        if "llm_connection" in original:
+            if "implicit_llm_connection" in original:
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+            selection = original["llm_connection"]
+            try:
+                TaskLlmConnectionSelection.model_validate(selection)
+            except ValidationError as exc:
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE) from exc
+            return selection, None
+        if "implicit_llm_connection" in original:
+            implicit = original["implicit_llm_connection"]
+            # Workspace defaults can have model names outside the explicit picker schema.
+            if (not isinstance(implicit, dict) or implicit.keys() != {"connection_id", "provider", "model", "revision"}
+                    or implicit["connection_id"] != "default"
+                    or any(not isinstance(implicit[key], str) or not implicit[key].strip()
+                           for key in ("provider", "model", "revision"))
+                    or not re.fullmatch(r"[a-f0-9]{64}", implicit["revision"])):
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+            return None, implicit
+        return None, None
+
+    def _goal_settings(self, goal, *, require_original=True):
+        repository = self._conversations_for()
+        workspace_id = goal["workspace_id"]
+        conversation = repository.get(goal["conversation_id"], workspace_id, goal["member_id"])
+        if conversation is None:
+            raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+        task_id = goal.get("task_id")
+        source_task_id = (goal.get("request_context") or {}).get("task_id")
+        if task_id is not None and source_task_id is not None and task_id != source_task_id:
+            raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+        selection, implicit = self._original_task_model(
+            repository, conversation, goal["original_turn_id"],
+            task_id=source_task_id if task_id is None else task_id,
+        )
+        if selection is not None and not self._continuation_access(goal):
             raise AssistantUnavailable("当前成员已无法使用原来的文字服务，请在作品中重新选择。")
+        if require_original and selection is None and implicit is None:
+            raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
         try:
-            return self._turn_settings(goal["workspace_id"], original.get("llm_connection"))
+            return self._turn_settings(workspace_id, selection if selection is not None else implicit)
         except LlmConnectionSelectionError as exc:
             raise AssistantUnavailable(exc.message) from exc
 
@@ -317,6 +401,45 @@ class TaskTurnHTTPAdapter:
         if selection is None:
             return self._settings_for(workspace_id)
         return self._selected_settings_for(workspace_id, selection)
+
+    def _original_input_model(self, request, workspace_id, conversation_id, target_turn_id):
+        current_workspace, _member_id, conversation = self._conversation_owner(request, conversation_id)
+        if workspace_id != current_workspace:
+            raise HTTPException(404, "暂时无法打开这段对话。")
+        try:
+            selection, implicit = self._original_task_model(self._conversations_for(), conversation, target_turn_id)
+            if selection is None and implicit is None:
+                raise AssistantUnavailable(_ORIGINAL_MODEL_UNAVAILABLE)
+        except AssistantUnavailable as exc:
+            raise HTTPException(409, {
+                "error": "llm_connection_unavailable", "submission_effect": "not_submitted",
+                "message": "无法核实原对话使用的服务。草稿已保留，请重新选择后发送。",
+            }) from exc
+        return selection, implicit
+
+    def _request_model_settings(self, request, workspace_id, selection, implicit=None, *, snapshot=False):
+        if selection is not None:
+            try:
+                self._connection_access(request, workspace_id)
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    raise HTTPException(503, task_access_unavailable_detail()) from exc
+                if exc.status_code == 403:
+                    raise HTTPException(403, {
+                        "error": "llm_connection_unavailable", "submission_effect": "not_submitted",
+                        "message": exc.detail,
+                    }) from exc
+                raise
+        try:
+            if snapshot and selection is None and implicit is None:
+                return snapshot_workspace_default(workspace_id, self._settings_for)
+            settings = self._turn_settings(workspace_id, selection if selection is not None else implicit)
+            return (settings, implicit) if snapshot else settings
+        except LlmConnectionSelectionError as exc:
+            raise HTTPException(exc.status_code, {
+                "error": "llm_connection_unavailable", "message": exc.message,
+                "submission_effect": "not_submitted",
+            }) from exc
 
     def _run(self, stage, request, on_event):
         sanitizer = self._stream_for().sanitizer(stage.workspace_id) if on_event is None else None
@@ -441,30 +564,39 @@ class TaskTurnHTTPAdapter:
             native = NativeOperationHandler(business.native_case, stage.native_actor, None, self._runtime_for,
                 delegate=host.native_call)
             settings = self._goal_settings(goal)
+            delivery = business.input_delivery(stage.binding)
+            consume = delivery.consume
+
+            def consume_bound_input(item, **options):
+                # Recheck before the business transaction seals a later input.
+                try:
+                    self._goal_settings(goal)
+                except AssistantUnavailable as exc:
+                    raise ValueError(str(exc)) from exc
+                return consume(item, **options)
+
+            delivery.consume = consume_bound_input
             return self._run_task(settings, workspace_id=goal['workspace_id'],
                 caller_user_id=goal['member_id'], task_id=goal['task_id'], conversation_id=goal['conversation_id'],
                 message=stage.message, stage=stage.stage, selected_refs=stage.selected_refs,
                 playhead_ms=stage.playhead_ms, on_event=stage.on_event, turn_id=stage.turn_id,
                 business_handler=host, native_handler=native, source_binding=stage.binding,
-                input_handler=business.input_delivery(stage.binding), profile_reference=stage.facts.get('profile_reference'),
+                input_handler=delivery, profile_reference=stage.facts.get('profile_reference'),
                 knowledge_reference=stage.facts.get('knowledge_reference'), task_version=stage.task_version,
                 material_selection=None, selected_references=stage.task_version.get('selected_references', []),
                 continuation_context=jsonable_encoder(stage.continuation_context))
         if isinstance(stage, task.ReadSettings):
-            if stage.selection is not None:
-                try:
-                    self._connection_access(request, stage.workspace_id)
-                except HTTPException as exc:
-                    if exc.status_code != 503:
-                        raise
-                    raise HTTPException(503, task_access_unavailable_detail()) from exc
-            try:
-                return self._turn_settings(stage.workspace_id, stage.selection)
-            except LlmConnectionSelectionError as exc:
-                raise HTTPException(exc.status_code, {
-                    "error": "llm_connection_unavailable", "message": exc.message,
-                    "submission_effect": "not_submitted",
-                }) from exc
+            implicit = None
+            if stage.conversation_id is not None and (follow_up := getattr(request.state, 'conversation_input', None)):
+                original, implicit = self._original_input_model(
+                    request, stage.workspace_id, stage.conversation_id, follow_up['target_turn_id'])
+                if original != stage.selection:
+                    raise HTTPException(409, {
+                        "error": "llm_connection_unavailable", "submission_effect": "not_submitted",
+                        "message": "原对话使用的服务已变化。草稿已保留，请重新核对后发送。",
+                    })
+            return self._request_model_settings(request, stage.workspace_id, stage.selection, implicit,
+                                                snapshot=stage.conversation_id is not None)
         if isinstance(stage, task.SafeText):
             return self._safe_text(stage.value, stage.workspace_id)
         if isinstance(stage, task.RequireActor):
@@ -475,8 +607,12 @@ class TaskTurnHTTPAdapter:
                 stage.request_context, on_event, expected_reference_version=stage.expected_reference_version,
                 authorize_replay=stage.authorize_replay)
         if isinstance(stage, task.ReplayTurn):
-            return self.replay(stage.turn_id, CreationTaskAssistantTurnResponse,
+            response = self.replay(stage.turn_id, CreationTaskAssistantTurnResponse,
                 provider=stage.provider, model=stage.model, draft_version=stage.draft_version)
+            if on_event is not None:
+                on_event({"type": "turn_started", "turn_id": stage.turn_id, "turn_state": response.turn_status,
+                          "draft_version": stage.draft_version})
+            return response
         if isinstance(stage, task.RunTask):
             return self._run(stage, request, on_event)
         if isinstance(stage, task.BuildTaskResponse):

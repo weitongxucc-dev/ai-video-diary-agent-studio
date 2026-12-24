@@ -78,6 +78,40 @@ function connectionLabels(groups: Group[]) {
   return labels;
 }
 
+type ConversationCost = { records: number; estimated_records: number; estimated_usd: number | null };
+
+export function ConversationUsage({conversationId}: {conversationId: string}) {
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<ConversationCost | "access" | "read" | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const {signal} = controller;
+    setResult(null);
+    void creationPlanRequest<ConversationCost>(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/usage`, {signal})
+      .then(value => { if (!signal.aborted) setResult(value); })
+      .catch(error => {
+        if (!signal.aborted) setResult(error instanceof CreationPlanApiError && [401, 403, 404].includes(error.status) ? "access" : "read");
+      });
+    return () => controller.abort();
+  }, [conversationId, retry]);
+  if (!result) return <p role="status">正在读取这段对话的用量…</p>;
+  if (result === "access") return <p role="alert">无法查看这段对话的用量。请确认当前账号有权访问。</p>;
+  if (result === "read") return <div role="alert"><p>暂时无法读取对话用量。</p>
+    <button type="button" onClick={() => setRetry(value => value + 1)}>重新读取</button></div>;
+  if (!result.records) return <p>这段对话还没有用量记录。</p>;
+  const partial = result.estimated_records < result.records;
+  const amount = result.estimated_usd;
+  return <div>
+    <p>本对话共 {number(result.records)} 条用量记录</p>
+    {amount === null ? <p>暂时没有可用于估算费用的价格信息。</p> : <>
+      <p><strong>{partial ? "部分费用估算" : "累计费用估算"}　{amount < 0.000001 ? "不足 0.000001" : amount.toLocaleString("zh-CN", {maximumFractionDigits: 6})} 美元</strong></p>
+      {partial && <p>仅 {number(result.estimated_records)} 条记录有价格信息，其余费用尚不清楚。</p>}
+      <p>按模型价格估算，实际费用以服务商账单为准。</p>
+    </>}
+    <p>压缩后仍保留之前的用量记录，累计费用与当前剩余容量分开计算。</p>
+  </div>;
+}
+
 export function ModelUsageOverview() {
   const reasonId = useId();
   const [start,setStart] = useState(()=>day(Date.now()-6*86400000));

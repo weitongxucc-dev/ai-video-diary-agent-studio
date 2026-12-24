@@ -16,8 +16,10 @@ const PRODUCT_TOOL_NAMES = new Set([
   "preview_typed_edit", "apply_typed_edit", "read_creation_skill",
 ]);
 
+export class SkillManifestError extends Error {}
+
 function invalid(message) {
-  throw new Error(`Skill manifest 无效：${message}`);
+  throw new SkillManifestError(`Skill manifest 无效：${message}`);
 }
 
 function nonEmptyString(value, field) {
@@ -55,6 +57,9 @@ export function validateSkillManifest(manifest, {skillName, skillPath} = {}) {
   }
   if (!manifest.runtime || typeof manifest.runtime !== "object") invalid("缺少 runtime");
   nonEmptyString(manifest.runtime.kind, "runtime.kind");
+  if (["manifest_schema_version", "manifest_version", "skill_version"].some(key => Object.hasOwn(manifest.runtime, key))) {
+    invalid("runtime 不得覆盖清单版本");
+  }
   if (manifest.runtime.execution_mode !== "method-only" || manifest.runtime.runnable !== false) {
     invalid("runtime 必须明确是不可直接运行的方法文档");
   }
@@ -62,8 +67,9 @@ export function validateSkillManifest(manifest, {skillName, skillPath} = {}) {
     invalid("runtime 必须明确关闭 network、shell 和 arbitrary_code");
   }
   if (!manifest.install_checks || typeof manifest.install_checks !== "object") invalid("缺少 install_checks");
-  nonEmptyString(manifest.install_checks.mode, "install_checks.mode");
-  stringList(manifest.install_checks.checks, "install_checks.checks");
+  if (manifest.install_checks.mode !== "package-time" || !stringList(manifest.install_checks.checks, "install_checks.checks").length) {
+    invalid("install_checks 必须声明打包时检查");
+  }
   if (manifest.install_checks.network !== false || manifest.install_checks.shell !== false || manifest.install_checks.arbitrary_code !== false) {
     invalid("install_checks 必须明确关闭 network、shell 和 arbitrary_code");
   }
@@ -81,9 +87,7 @@ export function validateSkillManifest(manifest, {skillName, skillPath} = {}) {
   nonEmptyString(manifest.provenance.repository, "provenance.repository");
   nonEmptyString(manifest.provenance.revision, "provenance.revision");
   nonEmptyString(manifest.provenance.license, "provenance.license");
-  if (!manifest.provenance.license_spdx || typeof manifest.provenance.license_spdx !== "string") {
-    invalid("缺少 provenance.license_spdx");
-  }
+  nonEmptyString(manifest.provenance.license_spdx, "provenance.license_spdx");
   if (!manifest.evaluation || typeof manifest.evaluation !== "object") invalid("缺少 evaluation");
   nonEmptyString(manifest.evaluation.status, "evaluation.status");
   stringList(manifest.evaluation.evidence, "evaluation.evidence");

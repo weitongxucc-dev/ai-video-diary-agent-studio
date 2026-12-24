@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import Event
@@ -64,6 +65,37 @@ def test_host_preserves_revocation_guard_and_does_not_claim_unsubmitted_after_ow
         assert result['failure']['submission_effect']=='not_submitted'
     else:
         assert result['failure'].get('submission_effect')!='not_submitted'
+
+
+@pytest.mark.parametrize('with_clip', [True, False])
+def test_consumed_task_input_projects_the_verified_clip_material(with_clip):
+    item = {'input_id': 'new-input', 'message': '查看片段', 'mode': 'steer', 'target_turn_id': 'turn', 'status': 'accepted'}
+    material = {'scope': 'segment', 'asset_id': 'asset', 'segment_id': 'new-segment',
+        'expected_updated_at': '2026-12-23T12:00:00Z', 'expected_segment_updated_at': '2026-12-23T12:01:00Z'}
+    snapshot = {'timeline_version_id': 'timeline', 'timeline_sequence': 3, 'selected_references': [],
+        'material_selection': material if with_clip else None}
+    business = application()
+    business.conversations = SimpleNamespace(list_inputs=lambda *owner: [item],
+        consume_task_goal_input=lambda *args, **kwargs: {
+            'goal': {'revision': 2, 'source_input_id': item['input_id'], 'source_input_turn_id': 'turn'},
+            'context': {'target_snapshot': snapshot, 'selected_object_refs': ['clip:current'] if with_clip else []},
+        })
+    handler = business.input_delivery({'conversation_id': 'chat', 'workspace_id': 'w', 'member_id': 'm',
+                                       'turn_id': 'turn', 'task_id': 'task'})
+    selected = handler('next', mode='steer')
+    result = handler('consume', input_id=selected['input_id'])
+    environment = result['environment']
+    assert 'AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS' not in environment
+    assert result['frozen_context']['target_snapshot'] == snapshot
+    assert json.loads(environment['AI_VIDEO_DIARY_AGENT_TASK_VERSION']) == {
+        'timeline_version_id': 'timeline', 'timeline_sequence': 3,
+    }
+    projected = environment['AI_VIDEO_DIARY_AGENT_MATERIAL_SELECTION']
+    if with_clip:
+        assert json.loads(projected) == {'scope': 'segment', 'assetId': 'asset', 'segmentId': 'new-segment',
+            'expectedUpdatedAt': material['expected_updated_at'], 'expectedSegmentUpdatedAt': material['expected_segment_updated_at']}
+    else:
+        assert projected == ''
 
 
 @pytest.mark.parametrize('kind,status',[('forbidden',403),('invalid_input',422),('not_found',404),('conflict',409),('unavailable',503)])

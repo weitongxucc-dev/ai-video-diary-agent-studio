@@ -2,12 +2,12 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 import app.main as main
+from app import workspace_settings as storage
 from app.montage import creation_task_montage_plan_to_payload
 from assistant_turn_control_fixtures import isolate_assistant_turn_control
 from test_material_edit_qualification import material_edit_state as material_edit_state  # noqa: F401
@@ -288,8 +288,9 @@ def test_task_turn_captures_and_passes_service_material_snapshot(material_edit_s
     state = material_edit_state
     isolate_assistant_turn_control(monkeypatch, request)
     monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=None))
+    model_settings = replace(main.settings, llm_provider="custom", llm_model="fixture",
+        llm_base_url="https://example.invalid/v1", llm_api_key=None)
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: model_settings)
     conversations, member = main.conversation_repo, state.member.member_id
     task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
     timeline = state.production.timeline_records.get_timeline_version(state.workspace_id, task.current_timeline_version_id)
@@ -329,6 +330,11 @@ def test_task_turn_captures_and_passes_service_material_snapshot(material_edit_s
     assert response.status_code == 200, response.text
     args = (payload["client_request_id"], conversation["id"], state.workspace_id, member)
     context = conversations.request_context(*args)
+    revision = storage.workspace_connection_revision(state.workspace_id)
+    assert revision
+    assert context["implicit_llm_connection"] == {
+        "connection_id": "default", "provider": "custom", "model": "fixture", "revision": revision,
+    }
     assert context["target_snapshot"]["material_selection"] == calls[0]["material_selection"] == selection
     assert calls[0]["selected_refs"] == selected_refs
     assert context.get("submitted_object_refs") == (selected_refs if submitted_list_saved else None)
@@ -358,7 +364,9 @@ def test_task_turn_captures_and_passes_service_material_snapshot(material_edit_s
         assert changed_message.status_code == 409 and locator not in changed_message.text
         original = state.client.get(locator)
         assert original.status_code == 200 and original.json()["turn_id"] == response.json()["turn_id"]
-        assert original.json()["request_context"] == context
+        public_context = original.json()["request_context"]
+        assert "implicit_llm_connection" not in public_context
+        assert public_context == {key: value for key, value in context.items() if key != "implicit_llm_connection"}
 
         state.production.set_asset_visibility(state.workspace_id, asset.id, "private")
         denied = state.client.post(endpoint, json=retry_payload)
@@ -372,8 +380,9 @@ def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, mo
     state = material_edit_state
     isolate_assistant_turn_control(monkeypatch, request)
     monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=None))
+    model_settings = replace(main.settings, llm_provider="custom", llm_model="fixture",
+        llm_base_url="https://example.invalid/v1", llm_api_key=None)
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: model_settings)
     repo, member = main.conversation_repo, state.member.member_id
     task = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
     timeline = state.production.timeline_records.get_timeline_version(state.workspace_id, task.current_timeline_version_id)
@@ -437,6 +446,11 @@ def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, mo
     assert repo.get(conversation["id"], state.workspace_id, member)["selected_reference"] is None
     args = (payload["client_request_id"], conversation["id"], state.workspace_id, member)
     frozen = repo.request_context(*args)
+    revision = storage.workspace_connection_revision(state.workspace_id)
+    assert revision
+    assert frozen["implicit_llm_connection"] == {
+        "connection_id": "default", "provider": "custom", "model": "fixture", "revision": revision,
+    }
     assert frozen["selected_object_refs"] == selected_refs
     assert frozen["target_snapshot"]["selected_references"] == []
 
@@ -450,7 +464,10 @@ def test_current_editor_selection_stays_on_one_task_turn(material_edit_state, mo
     wrong_scope_replay = state.client.post(endpoint, json={**payload, "conversation_id": other_id})
     assert wrong_scope_replay.status_code == 409, wrong_scope_replay.text
     original = state.client.get(f"/api/assistant/conversations/{conversation['id']}/requests/{payload['client_request_id']}")
-    assert original.status_code == 200 and original.json()["request_context"] == frozen
+    assert original.status_code == 200, original.text
+    public_context = original.json()["request_context"]
+    assert "implicit_llm_connection" not in public_context
+    assert public_context == {key: value for key, value in frozen.items() if key != "implicit_llm_connection"}
     wrong_scope_read = state.client.get(f"/api/assistant/conversations/{other_id}/requests/{payload['client_request_id']}")
     assert wrong_scope_read.status_code == 404
     assert repo.get(other_id, state.workspace_id, member) == before[1]
@@ -571,6 +588,422 @@ def test_task_uses_its_saved_connection_only_once_and_replays_without_a_live_key
         adapter._goal_settings(goal)
 
 
+@pytest.mark.parametrize(("provider", "base_url", "requires_key"), [
+    ("deepseek", "https://api.deepseek.com", True),
+    ("ollama", "https://example.invalid/v1", True),
+    ("ollama", "http://127.0.0.1:11434/v1", False),
+    ("custom", "https://example.invalid/v1", False),
+], ids=["cloud", "remote-local-provider", "anonymous-local", "custom"])
+def test_ordinary_task_model_checks_required_key_before_consuming_draft(
+    material_edit_state, monkeypatch, request, workspace_secrets_tool_double, provider, base_url, requires_key,
+):
+    from app.assistant.runtime_configuration import _configured_model
+
+    state = material_edit_state
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    repo, member, workspace = main.conversation_repo, state.member.member_id, state.workspace_id
+    storage.save_workspace_config(workspace, {
+        "llm_provider": provider, "llm_model": "fixture-model", "llm_base_url": base_url,
+    })
+    chat = repo.create(workspace, member, "task", state.task.id)
+    path = f"/api/assistant/conversations/{chat['id']}"
+    text = "核对所选镜头的原素材。"
+    draft = repo.save_draft(chat["id"], workspace, member, text, 0)
+    pinned = state.client.patch(f"{path}/reference", json={
+        "expected_reference_version": 0,
+        "selected_reference": {"kind": "shot", "object_id": state.clip.id, "label": "当前镜头",
+                               "task_id": state.task.id, "version": state.task.current_timeline_version_id},
+    })
+    assert pinned.status_code == 200, pinned.text
+    before = repo.get(chat["id"], workspace, member)
+    calls = []
+
+    def run(settings, **_kwargs):
+        calls.append(settings)
+        assert _configured_model(settings) == (base_url, "fixture-model", "")
+        return "已核对作品。", None
+
+    monkeypatch.setattr(main, "run_task_turn", run)
+    request_id = str(uuid4())
+    response = state.client.post(state.base_url + "/assistant/turn", json={
+        "conversation_id": chat["id"], "client_request_id": request_id, "message": text,
+        "expected_draft_version": draft["draft_version"], "expected_reference_version": pinned.json()["reference_version"],
+        "context_stage": "montage",
+    })
+    if requires_key:
+        assert repo.get(chat["id"], workspace, member) == before, response.text
+        assert repo.list_turns(chat["id"]) == []
+        assert repo.request_context(request_id, chat["id"], workspace, member) is None
+        assert calls == []
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["error"] == "llm_connection_unavailable"
+        assert detail["submission_effect"] == "not_submitted"
+    else:
+        assert response.status_code == 200, response.text
+        assert len(calls) == 1
+        assert calls[0].effective_llm_provider == provider
+        assert repo.request_context(request_id, chat["id"], workspace, member)["implicit_llm_connection"] == {
+            "connection_id": "default", "provider": provider, "model": "fixture-model",
+            "revision": storage.workspace_connection_revision(workspace),
+        }
+
+
+@pytest.mark.parametrize("selection_kind", ["default-override", "default-without-level", "ordinary-default"])
+def test_running_replay_uses_original_model_evidence_without_resolving_live_settings(
+    material_edit_state, monkeypatch, request, workspace_secrets_tool_double, selection_kind,
+):
+    from fastapi.testclient import TestClient
+
+    state = material_edit_state
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    repo, member, workspace = main.conversation_repo, state.member.member_id, state.workspace_id
+    storage.save_workspace_config(workspace, {
+        "llm_provider": "deepseek", "llm_model": "deepseek-flash", "llm_base_url": "https://api.deepseek.com",
+    })
+    storage.save_workspace_secret(workspace, "llm_api_key", "synthetic-workspace-key")
+    explicit = selection_kind != "ordinary-default"
+    default_binding = {"connection_id": "default", "provider": "deepseek", "model": "deepseek-flash",
+                       "revision": storage.workspace_connection_revision(workspace)}
+    selected = {**default_binding, "thinking_level": "low"} if selection_kind == "default-override" else default_binding
+    chat = repo.create(workspace, member, "task", state.task.id)
+    message = "请概括作品当前状态。"
+    draft = repo.save_draft(chat["id"], workspace, member, message, 0)
+    payload = {"conversation_id": chat["id"], "client_request_id": str(uuid4()), "message": message,
+               "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
+               "context_stage": "montage"}
+    if explicit:
+        payload["llm_connection"] = selected
+    endpoint = state.base_url + "/assistant/turn"
+    client = TestClient(main.app, headers={"X-Local-Member-Token": state.member_token}, client=("127.0.0.1", 50000))
+    if explicit:
+        assert client.post(endpoint, json=payload).status_code == 403
+        assert repo.get(chat["id"], workspace, member)["draft_version"] == draft["draft_version"]
+        state.members.set_role(member, "owner")
+    calls = []
+
+    def run(settings, **kwargs):
+        turn_id = kwargs["turn_id"]
+        calls.append(turn_id)
+        assert len(calls) == 1
+        assert settings.llm_connection_origin == "default"
+        expected_level = "low" if selection_kind == "default-override" else main.settings.llm_thinking_level
+        assert settings.llm_thinking_level == expected_level
+        assert settings.effective_llm_api_key == "synthetic-workspace-key"
+        assert selected["revision"] == storage.workspace_connection_revision(workspace)
+        goal = {"original_turn_id": turn_id, "conversation_id": chat["id"],
+                "workspace_id": workspace, "member_id": member}
+        if explicit:
+            followup_text = "补充核对这一段。"
+            followup = repo.save_draft(chat["id"], workspace, member, followup_text, draft["draft_version"] + 1)
+            original = repo.consumed_turn_request_context(turn_id, chat["id"], workspace, member, original=True)
+            followup_context = {key: original[key] for key in ("kind", "task_id", "selected_reference", "target_snapshot")}
+            item, created = repo.enqueue_input(chat["id"], workspace, member,
+                target_turn_id=turn_id, client_request_id=str(uuid4()), message=followup_text, mode="steer",
+                expected_draft_version=followup["draft_version"], expected_reference_version=0,
+                request_context=followup_context)
+            assert created
+            # Seed a synthetic running goal so the real consumer updates the receipt.
+            with repo._connect() as db:
+                repo._write_goal(db, {"id": turn_id}, {**goal, "task_id": state.task.id,
+                    "current_turn_id": turn_id, "status": "running", "revision": 0,
+                    "original_instruction": message, "request_context": original,
+                    "target_snapshot": original["target_snapshot"], "handled_event_ids": []})
+            repo.consume_task_goal_input(chat["id"], workspace, member, item["input_id"],
+                expected_binding={"turn_id": turn_id, "goal_revision": "0"},
+                validate=lambda _db, current, _goal: current["request_context"],
+                seal=lambda _db, _prior, _goal, context: context)
+            active = repo.consumed_turn_request_context(turn_id, chat["id"], workspace, member)
+            assert "llm_connection" not in active
+        assert main._task_turn_http_adapter()._goal_settings(goal).llm_thinking_level == expected_level
+        storage.save_workspace_config(workspace, {"llm_provider": "minimax", "llm_model": "different-model"})
+        with monkeypatch.context() as patch:
+            def forbid_key(*_args, **_kwargs):
+                pytest.fail("replay or stale continuation read a live credential")
+
+            patch.setattr(storage, "_run_security", forbid_key)
+            with storage._lock:
+                storage._secret_cache.clear()
+            response = client.post(endpoint, json=payload)
+            assert response.status_code == 200, response.text
+            running = response.json()
+            assert running["turn_id"] == turn_id and running["turn_status"] == "running"
+            assert (running["provider"], running["model"]) == (("deepseek", "deepseek-flash") if explicit else ("", ""))
+            with pytest.raises(main.AssistantUnavailable, match="连接已变化"):
+                main._task_turn_http_adapter()._goal_settings(goal)
+            with pytest.raises(main.AssistantUnavailable, match="连接已变化"):
+                main._task_turn_http_adapter()._goal_settings(goal, require_original=False)
+            if explicit:
+                changed = {**payload, "llm_connection": {**selected, "thinking_level": "high"}}
+                assert client.post(endpoint, json=changed).status_code == 409
+                state.members.set_role(member, "member")
+                with pytest.raises(main.AssistantUnavailable, match="当前成员"):
+                    main._task_turn_http_adapter()._goal_settings(goal)
+                state.members.set_role(member, "owner")
+            else:
+                conversation_path = f"/api/assistant/conversations/{chat['id']}"
+                receipt_path = f"{conversation_path}/requests/{payload['client_request_id']}"
+                original_receipt = client.get(receipt_path)
+                assert original_receipt.status_code == 200, original_receipt.text
+                assert original_receipt.json()["turn_id"] == turn_id
+                assert "implicit_llm_connection" not in original_receipt.json()["request_context"]
+                original_context = repo.consumed_turn_request_context(turn_id, chat["id"], workspace, member, original=True)
+                followup_text = "补充核对所选镜头的原素材。"
+                current = repo.get(chat["id"], workspace, member)
+                repo.save_draft(chat["id"], workspace, member, followup_text, current["draft_version"])
+                pinned = client.patch(f"{conversation_path}/reference", json={
+                    "expected_reference_version": current["reference_version"],
+                    "selected_reference": {"kind": "shot", "object_id": state.clip.id, "label": "补充镜头",
+                                           "task_id": state.task.id, "version": original_context["target_snapshot"]["timeline_version_id"]},
+                })
+                assert pinned.status_code == 200, pinned.text
+                before_input = repo.get(chat["id"], workspace, member)
+                assert before_input["draft_text"] == followup_text
+                assert before_input["selected_reference"]["object_id"] == state.clip.id
+                before_turns = repo.list_turns(chat["id"])
+                assert repo.list_inputs(chat["id"], workspace, member) == []
+                input_id = str(uuid4())
+                refused = client.post(f"{conversation_path}/inputs", json={
+                    "client_request_id": input_id, "target_turn_id": turn_id, "mode": "steer",
+                    "message": followup_text, "expected_draft_version": before_input["draft_version"],
+                    "expected_reference_version": before_input["reference_version"],
+                })
+                assert refused.status_code == 409, refused.text
+                detail = refused.json()["detail"]
+                assert detail["error"] == "llm_connection_unavailable" and detail["submission_effect"] == "not_submitted"
+                assert repo.get(chat["id"], workspace, member) == before_input
+                assert repo.list_inputs(chat["id"], workspace, member) == []
+                assert repo.list_turns(chat["id"]) == before_turns
+                assert repo.request_context(input_id, chat["id"], workspace, member) is None
+                saved = client.get(receipt_path)
+                assert saved.status_code == 200 and saved.json() == original_receipt.json()
+                assert repo.consumed_turn_request_context(turn_id, chat["id"], workspace, member, original=True) == original_context
+                assert calls == [turn_id]
+                repo.record_model_attempt(workspace, member, chat["id"], turn_id,
+                    {"id": f"{uuid4()}:1", "provider": "deepseek", "model": "deepseek-flash", "status": "unknown"})
+                running = client.post(endpoint, json=payload).json()
+                assert running["turn_status"] == "running"
+                assert (running["provider"], running["model"]) == ("deepseek", "deepseek-flash")
+                repo.record_model_attempt(workspace, member, chat["id"], turn_id,
+                    {"id": f"{uuid4()}:1", "provider": "minimax", "model": "other-model", "status": "unknown"})
+                ambiguous = client.post(endpoint, json=payload).json()
+                assert ambiguous["turn_status"] == "running"
+                assert (ambiguous["provider"], ambiguous["model"]) == ("", "")
+        return "已核对作品。", None
+
+    monkeypatch.setattr(main, "run_task_turn", run)
+    response = client.post(endpoint, json=payload)
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    assert (receipt["provider"], receipt["model"]) == ("deepseek", "deepseek-flash")
+    assert client.post(endpoint, json=payload).json() == receipt
+    assert calls == [receipt["turn_id"]]
+    original = repo.consumed_turn_request_context(receipt["turn_id"], chat["id"], workspace, member, original=True)
+    assert original.get("llm_connection") == (selected if explicit else None)
+    assert original.get("implicit_llm_connection") == (None if explicit else default_binding)
+    assert "synthetic-workspace-key" not in json.dumps(original)
+    saved = client.get(f"/api/assistant/conversations/{chat['id']}/requests/{payload['client_request_id']}")
+    assert saved.status_code == 200, saved.text
+    context = saved.json()["request_context"]
+    assert context.get("llm_connection") == (selected if explicit else None)
+    assert "implicit_llm_connection" not in context
+    if not explicit:
+        legacy_chat = repo.create(workspace, member, "task", state.task.id)
+        legacy_draft = repo.save_draft(legacy_chat["id"], workspace, member, message, 0)
+        legacy_payload = {**payload, "conversation_id": legacy_chat["id"], "client_request_id": str(uuid4()),
+                          "expected_draft_version": legacy_draft["draft_version"]}
+        legacy, created = repo.create_turn_idempotent(
+            legacy_chat["id"], workspace, member, message, legacy_payload["client_request_id"],
+            legacy_draft["draft_version"], context, expected_reference_version=0,
+        )
+        assert created
+        legacy_result = {"kind": "failure", "message": "原请求失败。", "status_code": 503}
+        repo.finish_turn(legacy["id"], "failed", result=legacy_result)
+        legacy_goal = {"original_turn_id": legacy["id"], "conversation_id": legacy_chat["id"],
+                       "workspace_id": workspace, "member_id": member}
+        adapter = main._task_turn_http_adapter()
+        with pytest.raises(main.AssistantUnavailable, match="无法核实原对话"):
+            adapter._goal_settings(legacy_goal)
+        assert adapter._goal_settings(legacy_goal, require_original=False).effective_llm_model == "different-model"
+        streamed = client.post(endpoint, headers={"Accept": "text/event-stream"}, json=legacy_payload)
+        events = [json.loads(line[5:]) for line in streamed.text.splitlines() if line.startswith("data:")]
+        assert events[-1]["type"] == "error" and events[-1]["status"] == 503
+        assert not any(event["type"] == "turn_started" for event in events)
+        assert repo.get_turn(legacy["id"])["result"] == legacy_result
+        assert calls == [receipt["turn_id"]]
+
+
+@pytest.fixture
+def queued_model_followup(material_edit_state, monkeypatch, request, workspace_secrets_tool_double):
+    state = material_edit_state
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    ws, member, task_id = state.workspace_id, state.member.member_id, state.task.id
+    storage.save_workspace_config(ws, {
+        "llm_provider": "deepseek", "llm_model": "deepseek-flash", "llm_base_url": "https://api.deepseek.com",
+    })
+    storage.save_workspace_secret(ws, "llm_api_key", "synthetic-turn-key")
+    repo = main.conversation_repo
+    chat = repo.current_or_create(ws, member, "task", task_id)
+    version = state.production.timeline_records.get_timeline_version(ws, state.task.current_timeline_version_id)
+    context = {"kind": "task", "task_id": task_id, "stage": "montage", "selected_reference": None,
+               "selected_object_refs": [], "target_snapshot": {"timeline_version_id": version.id,
+                                                              "timeline_sequence": version.sequence}}
+    binding = {"connection_id": "default", "provider": "deepseek", "model": "deepseek-flash",
+               "revision": storage.workspace_connection_revision(ws)}
+    return state, repo, chat, version, context, binding
+
+
+def register_model_followup(state, repo, chat, context):
+    owner = (chat["id"], state.workspace_id, state.member.member_id)
+    text = "先准备预览，再根据结果精简。"
+    draft = repo.save_draft(*owner, text, 0)
+    request_id = str(uuid4())
+    turn, created = repo.create_turn_idempotent(*owner, text, request_id, draft["draft_version"], context)
+    assert created
+    followup = "把原口播再精简一些。"
+    draft = repo.save_draft(*owner, followup, draft["draft_version"] + 1)
+    # Keep only the selected target on the queued input, as the HTTP freeze step does for a private default.
+    input_context = {key: value for key, value in context.items()
+                     if key not in {"implicit_llm_connection", "llm_connection"}}
+    item, created = repo.enqueue_input(*owner, target_turn_id=turn["id"], client_request_id=str(uuid4()),
+        message=followup, mode="follow_up", expected_draft_version=draft["draft_version"],
+        expected_reference_version=0, request_context=input_context)
+    assert created and item["status"] == "accepted"
+    repo.finish_turn(turn["id"], "completed", "已准备预览。", result={"kind": "task_turn",
+        "response": {"edit_preview": {"proposal": {"id": "synthetic-preview"}}}})
+    assert repo.register_task_goal(turn["id"])["request_context"] == context
+    return owner, turn["id"], request_id
+
+
+@pytest.mark.parametrize("binding_kind", ["implicit", "explicit", "legacy", "malformed", "wrong_task", "wrong_member", "root_self_reference"])
+def test_queued_followup_uses_root_model_at_trim_http_boundary(queued_model_followup, monkeypatch, binding_kind):
+    from app.creation.skills import routes as trim_routes
+
+    state, repo, chat, version, context, binding = queued_model_followup
+    if binding_kind == "explicit":
+        state.members.set_role(state.member.member_id, "owner")
+        context["llm_connection"] = binding
+    elif binding_kind == "implicit":
+        context["implicit_llm_connection"] = binding
+    elif binding_kind == "malformed":
+        context["implicit_llm_connection"] = None
+    owner, root_id, _ = register_model_followup(state, repo, chat, context)
+    candidate, = repo.pending_input_candidates()
+    # The real repository owns claim and receipts. Editing authorization and media execution are outside this fixture.
+    claim = repo.claim_pending_goal_input(candidate, validate=lambda _db, item, _goal: item["request_context"],
+                                         seal=lambda *_: None)
+    child_id = claim["turn_id"]
+    child_context = repo.consumed_turn_request_context(child_id, *owner, original=True)
+    assert child_context["original_turn_id"] == root_id
+    assert "implicit_llm_connection" not in child_context and "llm_connection" not in child_context
+    calls = []
+
+    def read_model(settings, _document, *_args, scope, **_kwargs):
+        assert scope == (owner[1], owner[2], owner[0], child_id)
+        calls.append((settings.effective_llm_provider, settings.effective_llm_model))
+        return {"fixture_received_model": settings.effective_llm_model}
+
+    monkeypatch.setattr(trim_routes, "run_semantic_trim", lambda *_args, select, **_kwargs: select(None))
+    monkeypatch.setattr(trim_routes, "select_deletions", read_model)
+    path = state.base_url + "/skills/semantic-trim"
+    payload = {"assistant_turn_id": child_id, "target_duration_ms": 1500,
+               "expected_timeline_version_id": version.id, "expected_timeline_sequence": version.sequence}
+
+    def send():
+        return state.client.post(path, json={**payload, "request_id": str(uuid4())})
+
+    if binding_kind in {"wrong_task", "wrong_member", "root_self_reference"}:
+        # Simulate persisted corruption after a valid claim. The live repository still reads the child.
+        with repo._connect() as db:
+            if binding_kind == "wrong_member":
+                db.execute("UPDATE assistant_conversation_request_receipts SET member_id=? WHERE turn_id=?",
+                           (str(uuid4()), root_id))
+            else:
+                root_context = ({**context, "task_id": str(uuid4())} if binding_kind == "wrong_task"
+                                else {**context, "source_kind": "business_event", "original_turn_id": root_id})
+                db.execute("UPDATE assistant_conversation_request_receipts SET request_context_json=? WHERE turn_id=?",
+                           (json.dumps(root_context), root_id))
+    if binding_kind in {"malformed", "wrong_task", "wrong_member", "root_self_reference"}:
+        rejected = send()
+        assert rejected.status_code == 409, rejected.text
+        assert calls == []
+        return
+    first = send()
+    assert first.status_code == 200, first.text
+    assert calls == [("deepseek", "deepseek-flash")]
+    if binding_kind == "explicit":
+        state.members.set_role(state.member.member_id, "member")
+    else:
+        storage.save_workspace_config(state.workspace_id, {"llm_provider": "minimax", "llm_model": "MiniMax-M3"})
+    second = send()
+    if binding_kind == "legacy":
+        assert second.status_code == 200, second.text
+        assert calls == [("deepseek", "deepseek-flash"), ("minimax", "MiniMax-M3")]
+    else:
+        assert second.status_code == 409, second.text
+        assert calls == [("deepseek", "deepseek-flash")]
+
+
+def test_public_conversation_history_preserves_goal_without_private_binding(queued_model_followup):
+    state, repo, chat, _version, context, binding = queued_model_followup
+    context["implicit_llm_connection"] = binding
+    owner, root_id, request_id = register_model_followup(state, repo, chat, context)
+    stored_turn = repo.get_turn(root_id)
+    stored_goal = stored_turn["result"]["goal_continuation"]
+    assert stored_goal["request_context"]["implicit_llm_connection"] == binding
+    public_context = {key: value for key, value in context.items() if key != "implicit_llm_connection"}
+    path = f"/api/assistant/conversations/{chat['id']}"
+    receipt = state.client.get(f"{path}/requests/{request_id}")
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["request_context"] == public_context
+    for history in (state.client.get(path), state.client.post("/api/assistant/conversations/current",
+                    json={"scope_kind": "task", "scope_id": state.task.id})):
+        assert history.status_code == 200, history.text
+        assert history.json()["id"] == chat["id"]
+        turn, = history.json()["turns"]
+        assert turn["id"] == root_id
+        assert turn["result"]["goal_continuation"] == {**stored_goal, "request_context": public_context}
+        assert binding["revision"] not in history.text
+    assert repo.get_turn(root_id) == stored_turn
+    assert repo.request_context(request_id, *owner) == context
+
+
+def test_running_local_turn_does_not_report_an_unused_default_model(storyboard, monkeypatch, request):
+    from app.assistant import task_turn_routes
+
+    state = storyboard
+    isolate_assistant_turn_control(monkeypatch, request)
+    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
+    repo, member, workspace = main.conversation_repo, state.member.member_id, state.workspace_id
+    chat = repo.create(workspace, member, "task", state.task.id)
+    message = "把第一个镜头移到第三位"
+    draft = repo.save_draft(chat["id"], workspace, member, message, 0)
+    payload = {"conversation_id": chat["id"], "client_request_id": str(uuid4()), "message": message,
+               "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
+               "context_stage": "montage", "expected_timeline_version_id": state.task.current_timeline_version_id,
+               "expected_timeline_sequence": current(state)["task"]["timeline_sequence"],
+               "llm_connection": {"connection_id": "default", "provider": "deepseek", "model": "deepseek-flash",
+                                  "revision": "0" * 64, "thinking_level": "low"}}
+    endpoint = state.base_url + "/assistant/turn"
+    run_local = task_turn_routes.apply_local_edit
+
+    def replay_before_local_edit(**kwargs):
+        response = state.client.post(endpoint, json=payload)
+        assert response.status_code == 200, response.text
+        running = response.json()
+        assert running["turn_id"] == kwargs["turn_id"] and running["turn_status"] == "running"
+        assert (running["provider"], running["model"]) == ("", "")
+        return run_local(**kwargs)
+
+    monkeypatch.setattr(task_turn_routes, "apply_local_edit", replay_before_local_edit)
+    response = state.client.post(endpoint, json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["provider"] == "local"
+
+
 def test_parallel_tasks_keep_their_own_selected_model_and_readback(
     material_edit_state, monkeypatch, request, workspace_secrets_tool_double,
 ):
@@ -638,10 +1071,15 @@ def test_parallel_tasks_keep_their_own_selected_model_and_readback(
         list(workers.map(send, jobs))
 
 
-def test_move_by_ordinal_is_local_but_preview_and_swaps_stay_distinct(storyboard, monkeypatch, request):
+@pytest.mark.parametrize("local_only", [False, True])
+def test_move_by_ordinal_is_local_but_preview_and_swaps_stay_distinct(
+    storyboard, monkeypatch, request, workspace_secrets_tool_double, local_only,
+):
     state = storyboard
     isolate_assistant_turn_control(monkeypatch, request)
     monkeypatch.setattr(main, 'settings', replace(main.settings, database_path=str(state.production.database_path)))
+    storage.save_workspace_config(state.workspace_id, {"llm_provider": "deepseek", "llm_model": "deepseek-flash"})
+    assert main._workspace_settings_for(state.workspace_id).effective_llm_api_key is None
     monkeypatch.setattr(main, 'run_task_turn', lambda *a, **kw: pytest.fail('unexpected model call'))
     repo, member = main.conversation_repo, state.member.member_id
     chat = repo.create(state.workspace_id, member, 'task', state.task.id)
@@ -661,7 +1099,7 @@ def test_move_by_ordinal_is_local_but_preview_and_swaps_stay_distinct(storyboard
         rejected = submit(command, local_only=True)
         assert rejected.status_code == 422 and rejected.json()['detail']['error'] == 'local_edit_not_resolved'
         assert _plan(current(state)) == _plan(before)
-    moved = submit('把第一个镜头移到第三位')
+    moved = submit('把第一个镜头移到第三位', local_only=local_only)
     assert moved.status_code == 200, moved.text
     assert moved.json()['provider'] == 'local' and moved.json()['timeline_action'] == 'apply'
     after = current(state)

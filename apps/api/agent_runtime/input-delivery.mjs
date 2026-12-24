@@ -5,6 +5,8 @@ export function creationInputExtension({ask, getSession, rebind}) {
   const textOf = message => typeof message?.content === "string" ? message.content
     : message?.content?.filter(item => item.type === "text").map(item => item.text).join("\n");
   async function queueNext(mode) {
+    // Promotion changes the repository's next selection. If Pi already owns
+    // this input, its next context event still performs the only consume check.
     if (queued || failure) return;
     const candidate = await ask("next", null, mode);
     if (!candidate) return;

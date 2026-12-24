@@ -1545,7 +1545,7 @@ describe("CreationTaskWorkspace", () => {
     await waitFor(() => expect(input).toHaveValue(message));
     expect(screen.getByText(message, {selector: ".assistant-message-content"})).toBeVisible();
     if (cause === "model_budget_blocked") expect(screen.getByRole("link", {name: "查看费用设置"})).toHaveAttribute("href", "/settings?section=runtime");
-    else expect(screen.getByRole("button", {name: "查看原要求"})).toBeEnabled();
+    expect(screen.queryAllByRole("button", {name: /复制原要求|查看原要求|恢复到输入框/})).toHaveLength(0);
     expect(screen.queryByText(/暂时无法确认|这轮回复未能完成|本轮未完成|QZX raw|edit_media_authorization_rejected|model_budget_blocked/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
     if (configured) expect(request.mock.calls[0][1]).not.toHaveProperty("local_only");
@@ -1626,7 +1626,7 @@ describe("CreationTaskWorkspace", () => {
       const input=await readyInput("文案要求");
       fireEvent.change(input,{target:{value:"核对当前文案"}});
       fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
-      fireEvent.click(await screen.findByRole("button",{name: "MiniMax"}));
+      fireEvent.click(await screen.findByRole("button",{name: `${binding.model} MiniMax`}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
       await waitFor(() => expect(sendTurn).toHaveBeenCalledWith(task.id,expect.objectContaining({
         context_stage:"script", message:"核对当前文案", llm_connection:binding,
@@ -1670,7 +1670,7 @@ describe("CreationTaskWorkspace", () => {
       const input = await readyInput("局部修改要求");
       const send = () => screen.getByRole("button", { name: "发送" });
       fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
-      fireEvent.click(await screen.findByRole("button", { name: "MiniMax" }));
+      fireEvent.click(await screen.findByRole("button", { name: `${binding.model} MiniMax` }));
       fireEvent.change(input, { target: { value: "字幕字号改成9999" } });
       fireEvent.click(send());
       expect(await screen.findByText("请检查字幕字号、描边宽度或透明度的取值，原要求已保留。")).toBeVisible();
@@ -1681,7 +1681,7 @@ describe("CreationTaskWorkspace", () => {
       fireEvent.change(input, { target: { value: "字幕字号改成42" } });
       fireEvent.click(send());
       expect(await screen.findByText("字幕字号已调整。")).toBeVisible();
-      expect(screen.getByRole("button", { name: "本轮模型：MiniMax" })).toBeVisible();
+      expect(screen.getByRole("button", { name: `本轮模型：${binding.model}` })).toBeVisible();
       expect(request.mock.calls.map(([, payload]) => [payload.message, payload.llm_connection]))
         .toEqual([["字幕字号改成9999", binding], ["字幕字号改成42", binding]]);
     } finally {

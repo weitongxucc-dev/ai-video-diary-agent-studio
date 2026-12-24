@@ -157,8 +157,10 @@ def public_attempts(raw, *, keep_evidence=False, legacy_ids=False):
     return [{key: value for key, value in row.items() if not key.startswith('_')} for row in rows.values()]
 
 
-def report_usage(turns, scope_visible, group_by, selected, offset, limit, failure_reason: DiagnosticReason | None = None):
+def report_usage(turns, scope_visible, group_by, selected, offset, limit, failure_reason: DiagnosticReason | None = None,
+                 *, cost_only=False):
     groups, details, seen = {}, [], set()
+    estimates = []
     count = 0
     visible = {}
 
@@ -195,6 +197,13 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
                 if identity in seen:
                     continue
                 seen.add(identity)
+            if cost_only:
+                if row.get('diagnostic_only'):
+                    continue
+                count += 1
+                if row.get('estimated_usd') is not None:
+                    estimates.append(row['estimated_usd'])
+                continue
             key = {**dimensions, 'provider': row['provider'], 'model': row['model'], 'connection': row.get('connection')}[group_by]
             group = groups.setdefault(key, {'key': key, 'attempts': 0, 'measured': 0, 'succeeded': 0,
                 'failed': 0, 'unknown': 0, 'retry_count': 0,
@@ -224,4 +233,7 @@ def report_usage(turns, scope_visible, group_by, selected, offset, limit, failur
                                     **({'production_interruption': interruption} if interruption else {}),
                                     'turn_status': turn.get('turn_status'), 'diagnostic_reasons': reasons})
                 count += 1
+    if cost_only:
+        return {'records': count, 'estimated_records': len(estimates),
+                'estimated_usd': math.fsum(estimates) if estimates else None}
     return {'groups': list(groups.values()), 'details': details, 'count': count}

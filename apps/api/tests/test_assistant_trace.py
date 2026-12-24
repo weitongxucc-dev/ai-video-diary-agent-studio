@@ -584,6 +584,64 @@ def test_restart_replays_original_request_without_claiming_an_unsettled_model_at
     assert trace['estimated_cost'] is None
 
 
+def test_conversation_usage_is_scoped_and_counts_unpriced_records_across_all_pages(tmp_path):
+    from uuid import uuid4
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+    from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
+
+    repo, _ = _usage_repositories(tmp_path)
+
+    def add(cid, result):
+        current = repo.get(cid, 'w', 'owner')
+        draft = repo.save_draft(cid, 'w', 'owner', 'private request', current['draft_version'])
+        turn, _ = repo.create_turn_idempotent(cid, 'w', 'owner', 'private request', str(uuid4()), draft['draft_version'])
+        repo.finish_turn(turn['id'], 'completed', result=result)
+        with repo._connect() as conn:
+            conn.execute("UPDATE assistant_conversation_turns SET created_at='2021-01-01T00:00:00Z' WHERE id=?", (turn['id'],))
+        return turn['id']
+
+    def usage(*costs):
+        return {'model_attempts': [{'id': f'{uuid4()}:1', 'model': 'private-model', 'provider': 'deepseek',
+                                    'status': 'succeeded', 'estimated_usd': cost} for cost in costs]}
+
+    def path(cid):
+        return f'/api/assistant/conversations/{cid}/usage'
+
+    home = repo.create('w', 'owner', 'home', 'home')['id']
+    add(home, usage(*([0.01] * 101), None))
+    concealed = add(home, usage(47))
+    add(home, {'kind': 'creation_task_adopted', 'goal_continuation': {
+        'task_id': 'revoked', 'creation_adoption': {'turn_id': concealed}}})
+    other_id = repo.create('w', 'owner', 'task', 'task')['id']
+    add(other_id, usage(None))
+    add(other_id, {'usage_status': 'unknown'})
+    target, other = path(home), path(other_id)
+    revoked = path(repo.create('w', 'owner', 'task', 'revoked')['id'])
+
+    def owned(request, cid):
+        member = request.headers.get('X-Test-Member', 'owner')
+        row = repo.get(cid, 'w', member)
+        if not row:
+            raise HTTPException(404)
+        return 'w', member, row
+
+    def validate(_request, _kind, scope):
+        if scope == 'revoked':
+            raise HTTPException(403)
+
+    adapter = ConversationHTTPAdapter(conversations_for=lambda: repo, owned_conversation=owned, validate_scope=validate,
+        **{key: None for key in ('workspace_for', 'member_for', 'clean_text', 'validate_reference', 'recover_request',
+            'require_actor', 'segment_for', 'restore_for', 'input_context', 'preflight', 'render_plan')})
+    app = FastAPI()
+    app.include_router(build_conversation_router(lambda: adapter))
+    with TestClient(app) as client:
+        assert client.get(target).json() == {'records': 102, 'estimated_records': 101, 'estimated_usd': 1.01}
+        assert client.get(other).json() == {'records': 1, 'estimated_records': 0, 'estimated_usd': None}
+        assert client.get(target, headers={'X-Test-Member': 'other'}).status_code == 404
+        assert client.get(revoked).status_code == 403
+
+
 def test_usage_route_reads_connection_attribution_after_reopen(tmp_path):
     from uuid import uuid4
 

@@ -13,6 +13,7 @@ import json
 from sqlite3 import Connection
 from types import SimpleNamespace
 
+from app.assistant.material_tool_selection import material_tool_selection
 from app.assistant.references import AssistantReferenceConflict, timeline_object_refs
 from app.assistant.turn_attachments import PDF_KIND, attachment_items, without_attachments
 from app.assistant.turn_pdf import TurnPdfError, TurnPdfStore
@@ -292,10 +293,13 @@ class TurnAdmissionUseCase:
             # Verify access to the committed request before announcing its turn.
             yield from self.verify_original_request_access(
                 client_request_id, conversation_id, workspace_id, member_id, authorize_replay)
-        yield EmitTurnEvent({"type": "turn_started", "turn_id": turn["id"], "turn_state": turn["status"],
-                            "draft_version": expected_draft_version + 1})
-        if not created and turn["status"] != "running":
-            yield EmitTurnEvent({"type": "turn_status", "turn_id": turn["id"], "turn_state": turn["status"]})
+        # Task replay announces the turn only after its stored response is read.
+        # Otherwise the stream's failure handler could write to the original turn.
+        if created or scope_kind != "task":
+            yield EmitTurnEvent({"type": "turn_started", "turn_id": turn["id"], "turn_state": turn["status"],
+                                "draft_version": expected_draft_version + 1})
+            if not created and turn["status"] != "running":
+                yield EmitTurnEvent({"type": "turn_status", "turn_id": turn["id"], "turn_state": turn["status"]})
         return turn["id"], created, {**turn, "turn_pdf_evidence": pdf_evidence} if created and pdf_evidence else turn
 
     def verify_original_request_access(self, client_request_id, conversation_id, workspace_id, member_id, authorize_replay):
@@ -360,12 +364,18 @@ class TurnAdmissionUseCase:
                 raise ValueError("接收追加输入后任务版本发生变化，请重新查看对象后发送；未改绑新版。")
         except TurnRejected as exc:
             raise ValueError(str(exc.detail)) from exc
-        material = snapshot.get("material_selection") if fresh["kind"] == "task" else fresh.get("selection")
+        references = snapshot["selected_references"]
+        if fresh["kind"] == "task":
+            selection = snapshot.get("material_selection")
+        else:
+            materials = [reference["selection"] for reference in references if reference["kind"] == "material"]
+            selection = materials[0] if len(materials) == 1 else None
+        material = material_tool_selection(selection)
         delta = {
             "INPUT_ID": item["input_id"], "INPUT_TURN_ID": turn_id,
             "USER_INSTRUCTION": item["message"], "SELECTED_REFS": json.dumps(fresh.get("selected_object_refs", [])),
-            "SELECTED_REFERENCES": json.dumps(snapshot.get("selected_references", []), ensure_ascii=False),
-            "PLAYHEAD_MS": "", "MATERIAL_SELECTION": json.dumps(material) if material else "",
+            "SELECTED_REFERENCES": json.dumps(references, ensure_ascii=False),
+            "PLAYHEAD_MS": "", "MATERIAL_SELECTION": json.dumps(material) if material is not None else "",
             "PROFILE_REFERENCE": json.dumps(snapshot["profile_reference"]) if snapshot.get("profile_reference") else "",
             "KNOWLEDGE_REFERENCE": json.dumps(snapshot["knowledge_reference"]) if snapshot.get("knowledge_reference") else "",
             "TASK_VERSION": json.dumps({key: snapshot[key] for key in ("timeline_version_id", "timeline_sequence")}) if fresh["kind"] == "task" else "",

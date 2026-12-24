@@ -114,7 +114,7 @@ def run_turn(
     env["AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES"] = json.dumps(selected_references, ensure_ascii=False)
     env["AI_VIDEO_DIARY_AGENT_INPUT_ID"] = str((continuation_context or {}).get("source_input_id") or "")
     env["AI_VIDEO_DIARY_AGENT_INPUT_TURN_ID"] = str((continuation_context or {}).get("source_input_turn_id") or "")
-    envelope = capability_envelope(tool_names=tool_names, task_id=task_id, stage=stage,
+    envelope = capability_envelope(task_id=task_id, stage=stage,
         selected_refs=selected_refs, material_selection=material_selection, task_version=task_version)
     prompt = (REFERENCED_SHOT_PROMPT if referenced_shot else
         enrich_prompt(prompt, envelope, continuation_context=continuation_context, task_id=task_id,

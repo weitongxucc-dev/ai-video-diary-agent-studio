@@ -37,13 +37,17 @@ export function ReferenceChips({ items, onRemove, usage, conversationId, removal
   return <div className="assistant-reference-chips" aria-label="本轮选中引用">
     <div className="assistant-reference-attached">{items.slice(0, 3).map(item => {
       const Icon = icons[item.kind];
+      const selectedSegment = item.kind === "material" && item.selection.scope === "segment";
+      const sourceLabel = `查看${labels[item.kind]}：${item.label}`;
+      const sourceTitle = selectedSegment ? `${sourceLabel}（本轮引用）` : sourceLabel;
       return <div className="assistant-reference-capsule" key={assistantReferenceKey(item)}>
         {item.kind === "turn_pdf" ? conversationId && <TurnPdfPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "turn_video" ? conversationId && <TurnVideoPreview attachment={item} conversationId={conversationId}/>
           : item.kind === "skill" ? <span title={`${item.label} · ${item.version}`}>{item.label} · {displaySkillVersion(item.version)}</span>
           : item.kind === "catalog_resource" ? <Button type="button" variant="ghost" className="assistant-reference-open" onClick={() => setExpanded(true)}><Icon size={16} aria-hidden/><span>{compactObjectName(item.label)} · v{item.version}</span></Button>
-          : <Button variant="ghost" className="assistant-reference-open" title={`查看${labels[item.kind]}：${item.label}`} aria-label={`查看${labels[item.kind]}：${item.label}`} onClick={() => locateAssistantReference(item)}>
-          {item.kind === "material" ? <ReferencePreview assetId={item.selection.asset_id}/> : <Icon size={16} aria-hidden/>}<span>{compactObjectName(item.label)}</span>
+          : <Button variant="ghost" className="assistant-reference-open" title={sourceTitle} aria-label={sourceTitle} onClick={() => locateAssistantReference(item)}>
+          {item.kind === "material" ? <ReferencePreview assetId={item.selection.asset_id}/> : <Icon size={16} aria-hidden/>}
+          <span><span>{compactObjectName(item.label)}</span>{selectedSegment ? " · 引用" : null}</span>
         </Button>}
         <MaterialUsage reference={item} context={usage}/>
         <Button variant="ghost" size="icon" disabled={removalDisabled} aria-label={`移除引用：${item.label}`} title="移除引用" onClick={()=>onRemove(item)}><X size={12}/></Button>

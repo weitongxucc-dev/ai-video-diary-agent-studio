@@ -10,6 +10,7 @@ import {
 import { SettingsHelpButton } from "@/components/SettingsHelpButton";
 import { AssistantUsageSettings } from "@/components/AssistantUsageSettings";
 import { SettingsAppearance } from "@/components/SettingsAppearance";
+import { DialogPreferencesSettings } from "@/components/DialogPreferencesPanel";
 import { SettingsCreators } from "@/components/SettingsCreators";
 import { AppShell } from "@/components/AppShell";
 import { FormErrorBanner } from "@/components/FormErrorBanner";
@@ -415,7 +416,7 @@ function buildFields(
 
 
 type SettingsCategory =
-  "model" | "production" | "voices" | "paths" | "asr" | "sources" | "creators" | "appearance" | "runtime" | "about";
+  "model" | "production" | "voices" | "paths" | "asr" | "sources" | "creators" | "appearance" | "dialog" | "runtime" | "about";
 
 const SETTINGS_CATEGORIES: Array<{
   id: SettingsCategory;
@@ -424,6 +425,7 @@ const SETTINGS_CATEGORIES: Array<{
 }> = [
   { id: "creators", label: "我的空间", description: "身份、工作区与成员" },
   { id: "appearance", label: "外观与操作", description: "主题和界面偏好" },
+  { id: "dialog", label: "对话偏好", description: "默认模型、输入框和发送快捷键" },
   { id: "model", label: "AI 服务", description: "对话服务与连接状态" },
   { id: "production", label: "制作设置", description: "成片时长、品牌与字幕备注" },
   { id: "voices", label: "人物与声音", description: "默认人物、声音与授权" },
@@ -464,11 +466,13 @@ export default async function SettingsPage({
   const activeRuntimeSection = SECTIONS.find(
     (section) => section.id === activeCategory,
   );
+  const readOnlyConnections = process.env.AI_VIDEO_DIARY_READ_ONLY_WORKSPACE_CONFIG_ROOT !== undefined;
   const retryConnection = activeCategory === "model" && (offline || runtime?.connection_revision === null);
   const retryRuntimeSettings = offline && activeRuntimeSection !== undefined;
   const activeGuidance: SettingGuidance = (() => {
     switch (activeCategory) {
       case "model":
+        if (readOnlyConnections) return { impact: "试用版沿用原版的文字服务。可在对话框选择模型。如需更改连接，请在原版中修改。" };
         return { impact: retryConnection ? "此连接用于聊天、选题和写稿。" : "此连接影响聊天、选题和写稿。更换后，新任务会使用新的服务，正在进行的任务不受影响。", actionHref: "/health", actionLabel: "查看运行情况" };
       case "production":
         return { status: profile ? "已设置" : "尚未设置", impact: "成片时长可在单个任务调整。要采用品牌样式或字幕模板，请在新作品中选择视频模板。", actionHref: "/templates?mode=manage", actionLabel: "查看视频模板" };
@@ -486,6 +490,8 @@ export default async function SettingsPage({
         return { status: "当前工作区", impact: "影响成员权限、共享范围和手机伴侣归属。", actionHref: "/members", actionLabel: isLocalAuthMode() ? "管理成员" : "查看成员身份" };
       case "appearance":
         return { status: "当前界面偏好", impact: "只影响本机界面和操作习惯，不影响成片内容。" };
+      case "dialog":
+        return { impact: "偏好保存在本机，只适用于你在当前工作区的对话。" };
       case "about":
         return { status: "可随时查看", impact: "说明数据处理范围、帮助入口和版本信息。", actionHref: "/privacy", actionLabel: "查看隐私说明" };
     }
@@ -550,6 +556,7 @@ export default async function SettingsPage({
             {activeGuidance.actionHref && activeGuidance.actionLabel ? <Link href={activeGuidance.actionHref}>{activeGuidance.actionLabel}</Link> : null}
           </aside>
           {activeCategory === "creators" ? <SettingsCreators selectedMemberId={params.member} /> : null}
+          {activeCategory === "dialog" ? <DialogPreferencesSettings /> : null}
           {activeCategory === "appearance" ? <section className={own.auxiliary} aria-label="外观设置"><h2>外观</h2><SettingsAppearance /></section> : null}
           {activeCategory === "runtime" ? <section className={own.auxiliary} aria-label="运行与诊断"><h2>运行与诊断</h2><AssistantUsageSettings/><DeviceResourcePreparationPanel sourceTaskId={typeof params.task_id === "string" ? params.task_id : undefined}/><ClipPreviewPreparationPanel/><nav aria-label="运行帮助"><Link href="/health">运行情况与修复</Link><Link href="/settings?section=paths">本地模型与路径</Link><Link href="/settings?section=model">对话服务连接</Link></nav></section> : null}
           {activeCategory === "about" ? <section className={own.auxiliary} aria-label="关于与隐私"><h2>曜核AI剪辑</h2><SettingsHelpButton/><nav aria-label="法律与帮助"><Link href="/privacy">隐私政策</Link><Link href="/terms">使用条款</Link><Link href="/health">运行检查与技术诊断</Link></nav><details><summary>数据与模型使用说明</summary><p>本地素材处理使用本机能力；对话和文案使用你配置的文字服务。发送范围、凭据与外部服务费用在相应设置中说明。原始音视频不会因普通文字对话自动上传。</p></details></section> : null}
@@ -559,7 +566,7 @@ export default async function SettingsPage({
             <form action="/settings" method="get" className="settings-actions">
               <p role={offline ? "alert" : "status"}>
                 {retryConnection
-                  ? "暂时无法核对当前连接，请重新读取后再修改。"
+                  ? (readOnlyConnections ? "暂时无法核对已有连接，请重新读取。" : "暂时无法核对当前连接，请重新读取后再修改。")
                   : "暂时无法读取这部分设置，请重新读取后再修改。"}
               </p>
               <input type="hidden" name="section" value={activeCategory} />
@@ -569,7 +576,16 @@ export default async function SettingsPage({
             </form>
           ) : null}
 
-          {activeCategory === "model" && !retryConnection ? (
+          {activeCategory === "model" && !retryConnection && readOnlyConnections ? (
+            <section className={own.auxiliary}>
+              <h2>默认文字模型</h2>
+              {recoveryRequired ? <p role="alert">连接已暂停，请在原版中核对连接。</p> : (
+                <p>{valueOfSetting(settingItems, "LLM_MODEL") || "暂时无法确认型号"}</p>
+              )}
+              <p>发送相关文字时，服务商可能按用量收费。原视频不会随普通对话上传。</p>
+            </section>
+          ) : null}
+          {activeCategory === "model" && !retryConnection && !readOnlyConnections ? (
             <FormErrorBanner
               action={updateRuntimeSettingsAction}
               key={runtime?.connection_revision}
@@ -625,7 +641,7 @@ export default async function SettingsPage({
             </FormErrorBanner>
           ) : null}
 
-          {activeCategory === "model" && !offline ? <LlmConnectionSettings /> : null}
+          {activeCategory === "model" && !offline && !readOnlyConnections ? <LlmConnectionSettings /> : null}
 
           {activeCategory === "voices" ? <div className="settings-product-block">
             <PeopleAndVoiceWorkspace initialView="voices" embedded />

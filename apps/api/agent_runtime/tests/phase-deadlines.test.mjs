@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdtemp, writeFile, readFile, mkdir, rm} from "node:fs/promises";
+import {cp, mkdtemp, writeFile, readFile, mkdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {spawn} from "node:child_process";
@@ -49,6 +49,9 @@ for (const [provider, taskId, virtualPrompt] of [
 ]) {
   test(`Pi uses virtual prompt paths only for selected cloud task sessions (${provider}, ${taskId || "home"})`, async t => {
     const options = await fixture();
+    const localSkill = join(options.cwd, "skills", "local-edit");
+    await mkdir(localSkill, {recursive: true});
+    await writeFile(join(localSkill, "SKILL.md"), "---\nname: local-edit\ndescription: private-fixture-method\n---\n私人方法内容");
     const env = { AI_VIDEO_DIARY_AGENT_TASK_ID:taskId, AI_VIDEO_DIARY_AGENT_TURN_ID:"turn-proof" };
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
     Object.assign(process.env, env);
@@ -95,18 +98,46 @@ for (const [provider, taskId, virtualPrompt] of [
     }
     for (const body of requests) {
       const system = body.messages.find(item => item.role === "system").content;
-      assert.ok(body.tools.some(tool => tool.function.name === "read_creation_skill"));
+      const declarations = body.tools.filter(tool => tool.function.name === "read_creation_skill");
+      assert.equal(declarations.length, 1);
+      const description = declarations[0].function.description;
+      assert.match(description, /editing-videos.*节奏/);
+      assert.match(description, /local-edit.*局部修改/);
+      assert.doesNotMatch(description, /ffmpeg-skill|private-fixture-method|SKILL\.md/);
+      assert.doesNotMatch(system, /editing-videos|local-edit|<skills>|<available_skills>/);
+      assert.doesNotMatch(JSON.stringify(body), /私人方法内容/);
       if (virtualPrompt) {
         assert.match(system, /<cwd>\n\/task\/work\n<\/cwd>/);
-        assert.doesNotMatch(system, /<skills>/);
         assert.doesNotMatch(JSON.stringify(body), /\/(?:Users|Volumes|private|var\/folders)\//u);
       } else {
         assert.ok(system.includes(options.cwd));
-        if (taskId) assert.match(system, /<skills>/);
       }
     }
   });
 }
+
+test('Pi starts with a damaged optional method and rejects a damaged core method', async t => {
+  const options = await fixture();
+  t.after(() => rm(options.cwd, {recursive: true, force: true}));
+  const packageRoot = join(options.cwd, "agent_runtime");
+  await cp(new URL("../", import.meta.url), packageRoot, {recursive: true});
+  const {openCreationSession: open} = await import(pathToFileURL(join(packageRoot, "session.mjs")));
+  await writeFile(join(packageRoot, "skills", "editing-videos", "manifest.json"), "{");
+  const attempt = () => open({...options, modelProvider: "lmstudio", tools: []});
+  const current = await attempt();
+  try {
+    const names = current.resourceLoader.getSkills().skills.map(skill => skill.name);
+    assert.equal(names.length, 6);
+    assert.ok(names.includes("local-edit"));
+    assert.ok(!names.includes("editing-videos") && !names.includes("ffmpeg-skill"));
+  } finally {
+    current.session.dispose();
+  }
+  const core = join(packageRoot, "skills", "local-edit", "SKILL.md");
+  const [header] = (await readFile(core, "utf8")).split("\n---\n");
+  await writeFile(core, `${header}\n---\n`);
+  await assert.rejects(attempt(), /无法读取核心制作方法/);
+});
 
 for (const provider of ['lmstudio', 'openai', 'deepseek', 'minimax']) {
   test(`Pi exposes production and output receipt tools without forcing an action (${provider})`, async t => {
@@ -156,7 +187,7 @@ for (const provider of ['lmstudio', 'openai', 'deepseek', 'minimax']) {
       assert.ok(!declarations.includes('preview_typed_edit'));
       assert.ok(!declarations.includes('sample_tool'), JSON.stringify(declarations));
       assert.ok(current.session.getCallableToolNames().includes('read_task_media_jobs'));
-      assert.match(system, /Tools scripts can call:[^\n]*read_task_media_jobs/);
+      assert.doesNotMatch(system, /Tools scripts can call:|\bread_task_media_jobs\b/);
       const codemodePrompt = system.match(/<codemode>\n([\s\S]*?)\n<\/codemode>/)?.[1] ?? '';
       assert.match(codemodePrompt, /sample_tool：Sample direct tool/);
       assert.match(codemodePrompt, /Read the original source before comparing\./);
@@ -300,23 +331,132 @@ test('selected model metadata preserves the OpenAI endpoint and output cap',asyn
       assert.ok(current.session.model.contextWindow-compaction.reserveTokens<=128000);
       current.session.dispose();current=undefined;
     }
+    await writeFile(join(options.cwd, 'models.json'), JSON.stringify({ providers: { 'ai-video-diary': {
+      api: 'openai-completions', baseUrl: 'https://api.minimax.cn/v1', apiKey: 'synthetic-unused',
+      models: [{ id: 'MiniMax-M3', maxTokens: 4096 }],
+    } } }));
+    await assert.rejects(openCreationSession({ ...options, modelId: 'MiniMax-M3', modelProvider: 'minimax',
+      thinkingLevel: 'high', tools: [] }), /不支持所选的思考强度/);
   } finally {current?.session.dispose();await rm(options.cwd,{recursive:true,force:true});}
 });
 
-test('native Anthropic Messages models use the SDK native protocol without network access', async () => {
+test('Pi serializes the exact selected DeepSeek model and its supported thinking level', async t => {
   const options = await fixture();
+  const baseUrl = 'https://api.deepseek.com';
   let current;
-  try {
-    await writeFile(join(options.cwd, "models.json"), JSON.stringify({providers:{anthropic:{
-      baseUrl:"https://api.anthropic.com/v1", api:"anthropic-messages", apiKey:"synthetic-unused",
-      models:[{id:"claude-sonnet-4-5", maxTokens:4096}]}}}));
-    current = await openCreationSession({...options, modelId:"claude-sonnet-4-5", modelProvider:"anthropic", tools:[]});
-    assert.equal(current.session.model.provider, "anthropic");
-    assert.equal(current.session.model.api, "anthropic-messages");
-    assert.equal(current.session.model.baseUrl, "https://api.anthropic.com/v1");
+  t.after(async () => {
+    current?.session.dispose();
+    await rm(options.cwd, { recursive: true, force: true });
+  });
+  await writeFile(join(options.cwd, 'models.json'), JSON.stringify({ providers: { 'ai-video-diary': {
+    api: 'openai-completions', baseUrl, apiKey: 'synthetic-unused',
+    models: [{ id: 'deepseek-flash', maxTokens: 4096 }, { id: 'deepseek-v4-pro', maxTokens: 4096 }],
+  } } }));
+
+  for (const [modelId, thinkingLevel, type, effort] of [
+    ['deepseek-flash', 'low', 'enabled', 'low'],
+    ['deepseek-v4-pro', 'max', 'enabled', 'max'],
+    ['deepseek-v4-pro', 'off', 'disabled', undefined],
+  ]) {
+    const requests = [];
+    current = await openCreationSession({ ...options, modelProvider: 'deepseek', modelId, thinkingLevel, tools: [],
+      instrumentRuntime(runtime) {
+        const stream = runtime.streamSimple.bind(runtime);
+        runtime.streamSimple = (model, context, opts) => stream(model, context, { ...opts, fetch: async (input, init) => {
+          const request = new Request(input, init);
+          requests.push({ url: request.url, body: await request.json() });
+          const chunk = { id: 'fixture', model: modelId, choices: [
+            { index: 0, delta: { role: 'assistant', content: '已读回' }, finish_reason: 'stop' },
+          ] };
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+            { headers: { 'content-type': 'text/event-stream' } });
+        } });
+      },
+    });
+    assert.equal(current.session.model.api, 'openai-completions');
+    await current.session.prompt('离线验证', { source: 'rpc' });
+    const [request] = requests;
+    assert.equal(requests.length, 1);
+    assert.equal(request.url, `${baseUrl}/chat/completions`);
+    assert.equal(request.body.model, modelId);
+    assert.deepEqual(request.body.thinking, { type });
+    assert.equal(request.body.reasoning_effort, effort);
     current.session.dispose();
     current = undefined;
-  } finally { current?.session.dispose(); await rm(options.cwd, {recursive:true, force:true}); }
+  }
+  await assert.rejects(openCreationSession({ ...options, modelProvider: 'deepseek', modelId: 'deepseek-v4-pro',
+    thinkingLevel: 'low', tools: [] }), /不支持所选的思考强度/);
+});
+
+test('Pi uses one version segment for official Anthropic Messages and preserves the configured budget identity', async t => {
+  const options = await fixture();
+  let current;
+  t.after(async () => {
+    current?.session.dispose();
+    await rm(options.cwd, { recursive: true, force: true });
+  });
+  const official = 'https://api.anthropic.com';
+  const gateway = 'https://messages.example.invalid/anthropic';
+  for (const [baseUrl, modelId, level, expectedUrl] of [
+    [`${official}/v1`, 'claude-opus-5-6', undefined, `${official}/v1/messages`],
+    [`${official}/v1`, 'claude-opus-5-5', 'xhigh', `${official}/v1/messages`],
+    [official, 'claude-opus-4-7', 'high', `${official}/v1/messages`],
+    [`${gateway}/v1`, 'claude-opus-5-5', undefined, `${gateway}/v1/v1/messages`],
+  ]) {
+    const configPath = join(options.cwd, 'models.json');
+    const config = JSON.stringify({ providers: { anthropic: {
+      baseUrl, api: 'anthropic-messages', apiKey: 'synthetic-unused', models: [{ id: modelId, maxTokens: 4096 }],
+    } } });
+    await writeFile(configPath, config);
+    const reservations = [];
+    const requests = [];
+    const attempts = modelAttempts('fixture', 'anthropic', () => {}, 'extra', async reservation => {
+      reservations.push(reservation);
+      return true;
+    });
+    current = await openCreationSession({ ...options, modelId, modelProvider: 'anthropic', thinkingLevel: level, tools: [],
+      instrumentRuntime(runtime, contextWindowFor) {
+        attempts.instrument(runtime, contextWindowFor);
+        const stream = runtime.streamSimple.bind(runtime);
+        runtime.streamSimple = (model, context, opts) => stream(model, context, { ...opts, fetch: async (input, init) => {
+          const request = new Request(input, init);
+          requests.push({ url: request.url, body: await request.json(), key: request.headers.get('x-api-key'), redirect: init.redirect });
+          return Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'synthetic stop' } }, { status: 400 });
+        } });
+      },
+    });
+    assert.equal(current.session.model.provider, 'anthropic');
+    assert.equal(current.session.model.api, 'anthropic-messages');
+    assert.equal(current.session.model.baseUrl, baseUrl);
+    await current.session.prompt('离线验证', { source: 'rpc' });
+    assert.equal(requests.length, 1);
+    const requestUrl = new URL(requests[0].url);
+    assert.equal(requestUrl.origin + requestUrl.pathname, expectedUrl);
+    const { body, key, redirect } = requests[0];
+    assert.equal(body.model, modelId);
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(key, 'synthetic-unused');
+    assert.equal(redirect, 'error');
+    if (level) {
+      assert.equal(body.thinking.type, 'adaptive');
+      if (modelId === 'claude-opus-5-5') {
+        assert.equal(body.messages.findLast(message => message.role === 'system')?.output_config?.effort, level);
+      } else {
+        assert.equal(body.output_config.effort, level);
+      }
+    }
+    assert.equal(reservations.length, 1);
+    const digest = createHash('sha256').update(new URL(baseUrl).href.replace(/\/+$/, '')).digest('hex').slice(0, 20);
+    assert.equal(reservations[0].attempt.connection, `extra:anthropic:${digest}`);
+    assert.equal(reservations[0].attempt.model, modelId);
+    assert.equal(await readFile(configPath, 'utf8'), config);
+    current.session.dispose();
+    current = undefined;
+    if (baseUrl.startsWith(gateway)) {
+      await assert.rejects(openCreationSession({ ...options, modelId, modelProvider: 'anthropic', thinkingLevel: 'high',
+        tools: [] }), /不支持所选的思考强度/);
+    }
+  }
 });
 
 test('Pi sends no Authorization header for anonymous loopback and keeps a configured key', async t => {

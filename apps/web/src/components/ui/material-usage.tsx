@@ -27,14 +27,15 @@ export function MaterialUsage({ reference, context }: { reference: SelectedAssis
   const [open, setOpen] = useState(false);
   if (!context || reference.kind !== "material") return null;
   const uses = matchingMaterialClips(reference, context);
+  if (!uses.length) return null;
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger render={<Button variant="ghost"/>} className="assistant-material-uses" aria-label={`查看${reference.label}在当前作品中的${uses.length}处使用`}>
-      <Crosshair size={13} aria-hidden/>{uses.length ? `${uses.length}处` : "未使用"}
+      <Crosshair size={13} aria-hidden/>{uses.length}处
     </PopoverTrigger>
     <PopoverContent className="assistant-reference-popover">
       <PopoverTitle>{context.taskName}</PopoverTitle>
       <p className="assistant-source-scope">当前时间线中的使用位置</p>
-      {uses.length ? <ul className="assistant-material-use-list">{uses.map(({ clip, index }) => <li key={clip.id}>
+      <ul className="assistant-material-use-list">{uses.map(({ clip, index }) => <li key={clip.id}>
         <Button variant="ghost" aria-pressed={context.selectedClipId === clip.id} onClick={() => { setOpen(false); locateAssistantReference({
           kind: "shot", task_id: context.taskId, version: context.versionId, object_id: clip.id, label: `镜头 ${index + 1}`,
           start_ms: Math.round(clip.timeline_start_seconds * 1000), end_ms: Math.round(clip.timeline_end_seconds * 1000),
@@ -42,7 +43,7 @@ export function MaterialUsage({ reference, context }: { reference: SelectedAssis
           <span>镜头 {String(index + 1).padStart(2, "0")} · {time(clip.timeline_start_seconds)}–{time(clip.timeline_end_seconds)}</span>
           <small>源片 {time(clip.source_start_seconds)}–{time(clip.source_end_seconds)}</small>
         </Button>
-      </li>)}</ul> : <p>当前作品还没有使用这条素材；引用到对话不会自动加入时间线。</p>}
+      </li>)}</ul>
     </PopoverContent>
   </Popover>;
 }

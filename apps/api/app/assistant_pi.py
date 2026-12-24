@@ -2,13 +2,13 @@ from __future__ import annotations
 
 # Stable public host boundary. Concrete runtime modules own their private state;
 # this module assembles dependencies and preserves existing caller entry points.
-import os
 import shutil as shutil
 import subprocess
 from pathlib import Path
 from typing import Callable
 from app.config import Settings
 from app.assistant.script_generation_policy import is_script_generation
+from app.assistant.material_tool_selection import material_tool_selection
 import app.assistant.catalogue as _owner_app_assistant_catalogue
 from app.assistant.catalogue import SCRIPT_GENERATION_TOOLS, ASSISTANT_BUSINESS_TOOLS, SYSTEM_PROMPT, PLAN_PROMPT, SCRIPT_PROMPT, TOPIC_PROMPT, _PI_TOOL_LABELS as _PI_TOOL_LABELS
 import app.assistant.failures as _owner_app_assistant_failures
@@ -20,6 +20,7 @@ from app.assistant.turn_control import AssistantStopped as AssistantStopped, Tur
 from app.assistant.sessions import SessionLocks
 from app.assistant.runtime_configuration import _agent_root, _configured_model
 from app.assistant.runtime_checks import _pi_executable, runtime_checks
+from app.assistant.runtime_paths import extension_path
 from app.assistant.preflight import read_task_before_pi, read_memory_before_pi
 from app.assistant.process_runner import run_pi_streaming
 from app.assistant.turn import run_turn
@@ -52,11 +53,8 @@ def forget_turn_control(turn_id: str) -> None:
 def stop_all_assistant_turns(*, deadline_monotonic: float | None = None) -> list[str]:
     return _turn_control.stop_all(deadline_monotonic=deadline_monotonic)
 
-def _extension_path() -> Path:
-    return Path(os.getenv("AI_VIDEO_DIARY_PI_EXTENSION") or Path(__file__).parents[1] / "agent_tools" / "diary_tools.ts")
-
 def pi_runtime_checks() -> list[dict]:
-    return runtime_checks(_extension_path(), _pi_executable)
+    return runtime_checks(extension_path().absolute(), _pi_executable)
 
 def _run_pi_streaming(cmd: list[str], *, message: str, env: dict[str, str], cwd: Path,
     timeout_seconds: int, on_event, turn_id: str | None = None, keep_turn_control: bool = False, input_handler=None, business_handler=None, native_handler=None, source_binding=None, attempt_sink=None, reserve_model=None,
@@ -72,18 +70,6 @@ def _read_task_before_pi(extension: Path, env: dict[str, str], cwd: Path, *, bus
 def _read_memory_before_pi(extension: Path, env: dict[str, str], cwd: Path, *, business_handler=None, source_binding=None) -> dict:
     return read_memory_before_pi(extension, env, cwd, run_process=_run_pi_streaming,
         business_handler=business_handler,source_binding=source_binding)
-
-def _material_tool_selection(selection: dict[str, str] | None) -> dict[str, str] | None:
-    if selection is None:
-        return None
-    return {
-        "scope": selection["scope"],
-        "assetId": selection["asset_id"],
-        **({"segmentId": selection["segment_id"]} if selection["scope"] == "segment" else {}),
-        **({"expectedUpdatedAt": selection["expected_updated_at"]} if "expected_updated_at" in selection else {}),
-        **({"expectedSegmentUpdatedAt": selection["expected_segment_updated_at"]} if "expected_segment_updated_at" in selection else {}),
-    }
-
 
 def run_task_turn(
     settings: Settings,
@@ -146,7 +132,7 @@ def run_task_turn(
         session_key=(f"conversation:{conversation_id}"
                      if conversation_id else f"task:{task_id}:{'topic' if topic_turn else 'script' if script_turn else 'edit'}"),
         turn_id=turn_id, profile_reference=profile_reference, knowledge_reference=knowledge_reference, task_version=task_version,
-        material_selection=_material_tool_selection(material_selection),
+        material_selection=material_tool_selection(material_selection),
         continuation_context=continuation_context, selected_references=selected_references, inline_knowledge=inline_knowledge, input_handler=input_handler, business_handler=business_handler,native_handler=native_handler,source_binding=source_binding,
     )
 
@@ -187,7 +173,7 @@ def run_plan_turn(
         on_event=on_event,
         prompt=PLAN_PROMPT, tool_names=",".join(tools) + (",read_selected_profile" if profile_reference else "") + (",read_selected_knowledge" if knowledge_reference else ""),
         preview_kind="plan_preview", session_key=f"conversation:{conversation_id}", turn_id=turn_id, profile_reference=profile_reference, knowledge_reference=knowledge_reference,
-        creation_request=creation_request, material_selection=_material_tool_selection(selection),
+        creation_request=creation_request, material_selection=material_tool_selection(selection),
         keep_turn_control=keep_turn_control, selected_references=selected_references, input_handler=input_handler,
         continuation_policy=({"kind": "home_evidence_source_task", "maxTurns": 1}
                              if home_evidence_continuation and not materials and selection is None else None),
@@ -265,7 +251,7 @@ def _run_turn(
         # Unbound diagnostics cannot consume an unidentified paid goal.
         raise _fail(_owner_app_assistant_failures.FAILURE_BUDGET_BLOCKED)
     return run_turn(settings, check_runtime=pi_runtime_checks, find_pi=_pi_executable,
-        extension=_extension_path(), configure_model=_configured_model, agent_root=_agent_root,
+        extension=extension_path().absolute(), configure_model=_configured_model, agent_root=_agent_root,
         read_task=_read_task_before_pi, read_memory=_read_memory_before_pi, run_process=process,
         record_service=_record_service, parse_result=read_sdk_result, classify_output=_classify_output,
         sessions=_session_control, control=_turn_control,

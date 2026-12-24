@@ -14,6 +14,7 @@ from app.assistant.knowledge_reference import KnowledgeReferenceUnavailable
 from app.assistant.script_generation_policy import SCRIPT_GENERATION_OPERATIONS, is_script_generation
 from app.creation.intent_use_case import CreationIntentUseCase
 from app.assistant.material_reads import MATERIAL_READ_OPERATIONS, read_goal_materials
+from app.assistant.material_tool_selection import material_tool_selection
 from app.assistant.visual_templates import VISUAL_TEMPLATE_OPERATIONS, visual_template_operation
 from app.assistant.goal_versions import effective_goal_version, owned_version_transition
 from app.creation.output_observation_use_case import read_original_observation_request
@@ -349,12 +350,14 @@ class TaskBusiness:
             trusted={'goal_revision':str(goal['revision']),'input_id':goal['source_input_id'],
                 'input_turn_id':goal['source_input_turn_id'],'task_version':version}
             binding.update(trusted)
+            material = material_tool_selection(snapshot.get('material_selection'))
             delta={'INPUT_ID':item['input_id'],'INPUT_TURN_ID':binding['turn_id'],
                 'USER_INSTRUCTION':item['message'],'SELECTED_REFS':json.dumps(context['selected_object_refs']),
                 'SELECTED_REFERENCES':json.dumps(snapshot['selected_references'],ensure_ascii=False),
                 'TASK_VERSION':json.dumps(version),'PLAYHEAD_MS':'',
+                'MATERIAL_SELECTION':json.dumps(material,ensure_ascii=False) if material is not None else '',
                 **{key.upper():json.dumps(snapshot[key],ensure_ascii=False) if snapshot.get(key) else ''
-                   for key in ('material_selection','profile_reference','knowledge_reference')},
+                   for key in ('profile_reference','knowledge_reference')},
                 **{key:'' for key in ('TASK_READ_READY','SCRIPT_DRAFT_UPDATED_AT','EDIT_CAPABILITIES',
                     'MEDIA_SCRIPT_CAPABILITIES','SCRIPT_TOOL_CAPABILITIES')}}
             return {'environment':{'AI_VIDEO_DIARY_AGENT_'+key:value for key,value in delta.items()},
