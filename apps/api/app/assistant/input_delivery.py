@@ -19,12 +19,15 @@ class AssistantInputDelivery:
         if phase == "next":
             if self.reserved_input is not None:
                 return None
-            item = next((row for row in rows if row["target_turn_id"] == self.turn_id
-                         and row["status"] == "accepted" and (mode == "any" or row["mode"] == mode)), None)
-            if item is None:
+            candidates = ((row, row.get("delivery_mode", row["mode"])) for row in rows
+                          if row["target_turn_id"] == self.turn_id and row["status"] == "accepted")
+            selected = min(((row, timing) for row, timing in candidates if mode in ("any", timing)),
+                           key=lambda candidate: candidate[1] != "steer", default=None)
+            if selected is None:
                 return None
+            item, timing = selected
             self.reserved_input = item["input_id"]
-            return {key: item[key] for key in ("input_id", "message", "mode")}
+            return {"input_id": item["input_id"], "message": item["message"], "mode": timing}
         item = next((row for row in rows if row["input_id"] == input_id
                      and row["target_turn_id"] == self.turn_id), None)
         if phase == "consume":

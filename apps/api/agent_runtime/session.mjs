@@ -3,10 +3,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {createNativeTaskTools} from './native-tools.mjs';
 import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence, withUniqueTaskReads, subtitleEditView} from './context-policy.mjs';
-import {loadSkillManifests} from './skills/manifest.mjs';
-import {readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
+import {CORE_CREATION_METHODS, discoverPackagedCreationSkills, readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
-export const PI_VERSION = "1.10.0";
+import { exactThinkingModel, PI_VERSION, piTransportModel } from "./pi-model-catalog.mjs";
+export { PI_VERSION };
 const resources = dirname(fileURLToPath(import.meta.url));
 
 /** One SDK session owns the model loop, history, compaction and input queues.
@@ -14,23 +14,49 @@ const resources = dirname(fileURLToPath(import.meta.url));
  * No project/user extensions or personal context are discovered. Native SDK
  * definitions are installed only with task-bound host operations, never local defaults.
  */
-export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
-  subtitleOnly = false, message: originalInput, modelBudgetEnabled = false,
-  modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
+export async function loadCreationSdk(modulePath) {
   const packageRoot = dirname(dirname(modulePath));
   const installed = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
   if (installed.version !== PI_VERSION) {
     throw new Error(`视频创作运行候选需要 Pi ${PI_VERSION}，当前为 ${installed.version}；请先验证升级兼容性。`);
   }
-  const sdk = await import(pathToFileURL(modulePath).href);
+  return import(pathToFileURL(modulePath).href);
+}
+
+export function creationRuntimeProvider(provider) {
+  return provider === "anthropic" ? "anthropic" : "ai-video-diary";
+}
+
+export function creationSessionSettings(sdk, discoverEditTools = false) {
+  return sdk.SettingsManager.inMemory({
+    ...(discoverEditTools ? {codemode: {mode: "only", inlineBudget: 0}} : {}),
+    steeringMode: "one-at-a-time", followUpMode: "one-at-a-time",
+    // Retry a transient provider request once. Replaying an entire Agent turn
+    // could repeat a business action that the host has already committed.
+    retry: { enabled: false, provider: { maxRetries: 1 } },
+  });
+}
+
+export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
+  subtitleOnly = false, message: originalInput, modelBudgetEnabled = false, contextBeforeEntryId,
+  modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
+  const sdk = await loadCreationSdk(modulePath);
   const productModule = extensionPath ? await import(pathToFileURL(extensionPath).href) : null;
   // Codemode uses the OpenAI grammar variant.
   const discoverEditTools = Boolean(modelProvider) && modelProvider !== "anthropic" && tools.includes("codemode")
     && tools.includes("preview_typed_edit") && tools.includes("apply_typed_edit");
   const discoverTaskTools = discoverEditTools && Boolean(process.env.AI_VIDEO_DIARY_AGENT_TASK_ID) && Boolean(productModule);
+  const searchTools = Boolean(productModule) && !discoverTaskTools && (
+    tools.includes("codemode") || tools.includes("search_material_library"));
+  const discovery = discoverTaskTools ? {mode: "codemode"} : searchTools
+    ? {mode: "tool_search", createToolSearchExtension: sdk.createToolSearchExtension} : undefined;
   const productExtension = productModule?.createDiaryExtension(
-    process.env, businessCall, discoverTaskTools ? new Set(tools) : undefined,
+    process.env, businessCall, discovery ? new Set(tools) : undefined, discovery,
   );
+  const scopeTools = agent => agent.on("context_with_system", ({messages}, ctx) => {
+    try { return {messages: productExtension.projectToolDeclarations(messages)}; }
+    catch (error) { ctx.abort(); throw error; }
+  });
   const nativeRuntime = nativeEnabled ? createNativeTaskTools({
     sdk, callNative: nativeCall, turnId: process.env.AI_VIDEO_DIARY_AGENT_TURN_ID,
     inputId: process.env.AI_VIDEO_DIARY_AGENT_INPUT_ID || process.env.AI_VIDEO_DIARY_AGENT_TURN_ID,
@@ -39,13 +65,7 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   }) : null;
   const nativeTools=nativeRuntime?.tools ?? [];
   process.env.AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS=nativeTools.map(tool=>tool.name).join(',');
-  const settingsManager = sdk.SettingsManager.inMemory({
-    ...(discoverEditTools ? {codemode: {mode: "only", inlineBudget: 0}} : {}),
-    steeringMode: "one-at-a-time", followUpMode: "one-at-a-time",
-    // Retry a transient provider request once. Replaying an entire Agent turn
-    // could repeat a business action that the host has already committed.
-    retry: { enabled: false, provider: { maxRetries: 1 } },
-  });
+  const settingsManager = creationSessionSettings(sdk, discoverEditTools);
   let currentTaskContext = taskContext;
   const taskId = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
   const homePlanning = taskId === "" && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
@@ -80,32 +100,48 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     // Only the model-facing prompt uses virtual paths. The runtime and the
     // name-based skill reader still use the packaged resources.
     systemPromptOptions.cwd = "/task/work";
-    systemPromptOptions.skills = [];
   })] : [];
+  const {paths: skillPaths, manifests: skillManifests} = await discoverPackagedCreationSkills(join(resources, "skills"));
   const resourceLoader = new sdk.DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager,
     noExtensions: true, noSkills: true, noContextFiles: true,
     noPromptTemplates: true, noThemes: true,
-    additionalSkillPaths: [join(resources, "skills")],
+    additionalSkillPaths: [...skillPaths.values()].sort(),
+    skillsOverride: ({skills, diagnostics}) => ({
+      // The tool is the only model-facing declaration. Keep paths out of the prompt.
+      skills: skills.filter(skill => skillPaths.get(skill.name) === skill.filePath)
+        .map(skill => ({...skill, disableModelInvocation: true})),
+      diagnostics,
+    }),
     additionalPromptTemplatePaths: [join(resources, "prompts")],
     extensionFactories: [...(productExtension ? [productExtension.extension] : []),
       ...compactCodemode, ...extensionFactories, ...cloudPrompt, modelContextExtension,
-      ...(subtitleOnly ? [subtitleExtension] : [])],
+      ...(subtitleOnly ? [subtitleExtension] : []), ...(discovery ? [scopeTools] : [])],
     systemPrompt: `${systemPrompt}
-创作方法按需用 read_creation_skill 读取：原声口播 source-speech、旁白配素材 narration-materials、局部修改 local-edit、动画模板与程序化制作 visual-template、受控粗剪适配 cut-as-code-video-cut、参考视频复刻适配 openfilm-replicate。
 ${await readFile(join(resources,"prompts/action-selection.md"),"utf8")}
 ${await readFile(join(resources,"prompts/review-result.md"),"utf8")}
 ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执行。先读 open_task_working_context；文件API的 /task 是虚拟路径，Shell从work执行并使用相对路径（../inputs、../outputs），不把虚拟绝对路径当真实磁盘位置。可按真实错误改程序；产物先登记，再沿现有编辑入口预览和采用，不能把执行成功说成作品已采用。文字模型不直接接收原始图片/音视频；必要观察沿已授权局部分析取得。':''}`,
   });
-  const skillManifests = await loadSkillManifests(join(resources, "skills"));
   await resourceLoader.reload();
+  const skills = resourceLoader.getSkills().skills;
+  if (CORE_CREATION_METHODS.some(name => !skills.some(skill => skill.name === name))) {
+    throw new Error("此安装缺少或无法读取核心制作方法，请更新安装后重试。");
+  }
   const errors = resourceLoader.getExtensions().errors;
   if (errors.length) throw new Error(errors.map(error => error.error).join("\n"));
   const modelRuntime = await sdk.ModelRuntime.create({
     authPath: join(cwd, "auth.json"), modelsPath: join(cwd, "models.json"),
     allowModelNetwork: false,
   });
-  const runtimeProvider = modelProvider === "anthropic" ? "anthropic" : "ai-video-diary";
+  const runtimeProvider = creationRuntimeProvider(modelProvider);
+  if (runtimeProvider === "anthropic") {
+    // Pi appends /v1/messages. Adapt only the SDK's transport model, inside
+    // the host's instrumentation, so budget identity uses the saved URL.
+    for (const method of ["streamSimple", "stream"]) {
+      const stream = modelRuntime[method].bind(modelRuntime);
+      modelRuntime[method] = (requestModel, context, options) => stream(piTransportModel(requestModel), context, options);
+    }
+  }
   let model = modelRuntime.getModel(runtimeProvider, modelId);
   if (!model) throw new Error("当前视频创作模型没有加载；未选择其他服务。");
   const known = modelProvider ? modelRuntime.getModel(modelProvider, modelId) : undefined;
@@ -127,13 +163,7 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
     budgetContextWindow = matchingCatalog.contextWindow;
   }
   if (thinkingLevel !== undefined) {
-    // The saved connection has already checked the model's supported levels.
-    // Pi otherwise clamps max to high for a custom OpenAI-compatible model.
-    if (modelProvider !== "deepseek" || endpoint !== "https://api.deepseek.com"
-        || model.api !== "openai-completions") {
-      throw new Error("当前连接不支持所选的思考强度，请重新选择。");
-    }
-    model = {...model, reasoning: true, thinkingLevelMap: {...model.thinkingLevelMap, max: "max"}};
+    model = await exactThinkingModel(modulePath, modelProvider, model, thinkingLevel);
   }
   instrumentRuntime?.(modelRuntime, requestModel =>
     requestModel.id === model.id && requestModel.provider === model.provider && requestModel.api === model.api
@@ -149,18 +179,25 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
   }
   configureContextCompaction(settingsManager, model);
   const previous = sdk.SessionManager.findById(cwd, sessionId, sessionDir);
+  if (contextBeforeEntryId !== undefined && !previous) throw new Error("原对话历史已无法读取。");
   const sessionManager = previous
     ? sdk.SessionManager.open(previous, sessionDir, cwd)
     : sdk.SessionManager.create(cwd, sessionDir, { id: sessionId });
+  if (contextBeforeEntryId !== undefined && (sessionManager.getLeafId() !== contextBeforeEntryId
+      || !sessionManager.getBranch().some(entry => entry.type === "thinking_level_change"))) {
+    throw new Error("对话内容已变化，请重新查看容量。");
+  }
   let skillReferences = JSON.parse(process.env.AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES || "[]");
   let skillInputId = process.env.AI_VIDEO_DIARY_AGENT_INPUT_ID;
+  const skillDescriptions = skills.map(({name, description}) =>
+    `${name}：${description.replace(/\s+/gu, " ").slice(0, 160)}`);
   const skillReader = {
     name: "read_creation_skill", label: "读取创作方法",
-    description: "按名称读取本产品随版本发布的创作 Skill；不接受文件路径或用户提供的执行代码。",
+    description: ["需要创作方法时，按下列名称读取对应资料。以下说明仅用于选择方法。", ...skillDescriptions].join("\n"),
     ...(discoverEditTools ? {exposure: "model-only"} : {}),
     parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"], additionalProperties: false },
     execute: (_id, { name }) => readPackagedCreationSkill({
-      skills: resourceLoader.getSkills().skills, manifests: skillManifests, references: skillReferences, inputId: skillInputId,
+      skills, manifests: skillManifests, references: skillReferences, inputId: skillInputId,
     }, name),
   };
   const result = await sdk.createAgentSession({
@@ -168,21 +205,23 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
     // Start from Pi 1.10's fresh-session default even on resume. Pi clamps it
     // to the selected model. Never restore a previous turn's explicit level.
     thinkingLevel: thinkingLevel ?? "medium",
-    resourceLoader, noTools: "builtin", tools: [...tools, skillReader.name,...nativeTools.map(tool=>tool.name)],
+    resourceLoader, noTools: "builtin", tools: [...tools, ...(searchTools ? ["tool_search"] : []), skillReader.name,...nativeTools.map(tool=>tool.name)],
     customTools: [...customTools, skillReader,...nativeTools],
   });
-  if (discoverTaskTools) {
-    // Keep the SDK allowlist intact. Codemode tools stay callable and
-    // discoverable without appearing as active function declarations.
+  function resetDiscovery() {
+    if (!discovery) return;
     const active = result.session.getActiveToolNames();
-    result.session.setActiveToolsByName(active.filter(name => !productExtension.onDemandTools.has(name)));
+    result.session.setActiveToolsByName(productExtension.initialActiveToolNames(active));
   }
+  resetDiscovery();
   if (nativeRuntime) result.session.subscribe(event=>{if (event.type==='turn_start') nativeRuntime.beginRound();});
-  return { ...result, resourceLoader, version: installed.version, rebindTools:async environment=>{
+  return { ...result, sessionManager, resourceLoader, version: PI_VERSION, rebindTools:async environment=>{
     // A newly consumed input has its own frozen scope and must read fresh facts.
     currentTaskContext = null;
     skillReferences = JSON.parse(environment.AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES || "[]");
     skillInputId = environment.AI_VIDEO_DIARY_AGENT_INPUT_ID;
-    await productExtension?.rebind(environment);nativeRuntime?.rebind(environment);
+    await productExtension?.rebind(environment);
+    resetDiscovery();
+    nativeRuntime?.rebind(environment);
   }};
 }

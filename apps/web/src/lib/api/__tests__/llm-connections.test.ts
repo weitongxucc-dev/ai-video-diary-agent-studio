@@ -25,6 +25,26 @@ it("uses the same scoped endpoint for reading and for one revision-bound removal
   });
 });
 
+it("saves additional models together and exposes the returned capabilities for each model", async () => {
+  const models = [
+    { id: "deepseek-flash", name: "DeepSeek V4.1 Flash", thinking_levels: ["off", "low", "high", "max"] },
+    { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", thinking_levels: ["off", "high", "max"] },
+  ];
+  const input = {
+    action: "save" as const, provider: "deepseek", expected_revision: "opened",
+    model: "deepseek-flash", additional_models: ["deepseek-v4-pro"],
+  };
+  request.mockResolvedValueOnce(Response.json({ items: [{
+    connection_id: "deepseek", provider: "deepseek", base_url: "https://api.deepseek.com",
+    revision: "saved", model: input.model, configured: true, models, directory_available: true,
+  }] }));
+
+  const { items: [connection] } = await updateLlmConnection(input);
+  expect(request.mock.calls[0][1].body).toBe(JSON.stringify(input));
+  expect(connection.models).toEqual(models);
+  expect(connection.directory_available).toBe(true);
+});
+
 it("preserves rejection status without passing server text to settings or task consumers", async () => {
   request.mockResolvedValueOnce(new Response("internal credential-service diagnostic", { status: 403 }));
   await expect(listLlmConnections()).rejects.toMatchObject({ status: 403, message: "暂时无法核对额外连接。" });

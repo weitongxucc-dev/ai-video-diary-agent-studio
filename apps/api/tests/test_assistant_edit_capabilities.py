@@ -480,25 +480,28 @@ def test_one_conversation_refreshes_material_task_capabilities_and_trusted_objec
     sessions = [json.loads(call["message"])["sessionId"] for call in calls]
     assert len(set(sessions)) == 1
     contexts = []
+    authorized_tools = []
     for call in calls:
-        call["cmd"]
+        runtime_input = json.loads(call["message"])
         current = envelope(call["message"])
         assert current["task_id"] == (call["env"]["AI_VIDEO_DIARY_AGENT_TASK_ID"] or None)
-        assert current["tool_names"] == json.loads(call["message"])["tools"]
-        assert "历史真实提案、修改和作业保留其当时的事实" in json.loads(call["message"])["systemPrompt"]
-        assert "历史工具清单、失败及助手解释不能定义本轮工具可用性" in json.loads(call["message"])["systemPrompt"]
+        assert "tool_names" not in current
+        assert runtime_input["tools"] == call["env"]["AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS"].split(",")
+        assert "历史真实提案、修改和作业保留其当时的事实" in runtime_input["systemPrompt"]
+        assert "历史工具清单、失败及助手解释不能定义本轮工具可用性" in runtime_input["systemPrompt"]
         contexts.append(current)
+        authorized_tools.append(set(runtime_input["tools"]))
     assert contexts[0]["scope_kind"] == "home" and contexts[0]["task_id"] is None
-    assert "preview_edit" not in contexts[0]["tool_names"]
-    assert {"read_material_evidence", "create_evidence_source_task"} <= set(contexts[0]["tool_names"])
+    assert "preview_edit" not in authorized_tools[0]
+    assert {"read_material_evidence", "create_evidence_source_task"} <= authorized_tools[0]
     assert contexts[1]["scope_kind"] == "task" and contexts[1]["task_id"] == "task-current"
-    assert "preview_edit" not in contexts[1]["tool_names"]
+    assert "preview_edit" not in authorized_tools[1]
     assert {"preview_typed_edit", "read_clip_candidates", "read_material_evidence", "read_selected_material",
-            "suggest_selected_material_tags", "update_selected_material_tags"} <= set(contexts[1]["tool_names"])
+            "suggest_selected_material_tags", "update_selected_material_tags"} <= authorized_tools[1]
     step = pi._PiStreamProjector().project(json.dumps({
         "type": "tool_execution_start", "toolName": "read_material_evidence", "toolCallId": "call-material-evidence",
     }))
-    assert step["label"] == "读取素材时间证据"
+    assert step["label"] == "查看素材片段和时间"
     assert "不自行重新生成或用同名图替换" in json.loads(calls[1]["message"])["systemPrompt"]
     prompt = json.loads(calls[1]["message"])["systemPrompt"]
     assert "不对这些对象JSON.parse；CLI stdout才是JSON文本" in prompt
@@ -513,9 +516,9 @@ def test_one_conversation_refreshes_material_task_capabilities_and_trusted_objec
     ]
     assert json.loads(calls[1]["env"]["AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES"]) == references
     assert contexts[2]["material_selection"] is None
-    assert "read_selected_material" not in contexts[2]["tool_names"]
-    assert "read_clip_candidates" not in contexts[2]["tool_names"]
-    assert "read_material_evidence" in contexts[2]["tool_names"]
+    assert "read_selected_material" not in authorized_tools[2]
+    assert "read_clip_candidates" not in authorized_tools[2]
+    assert "read_material_evidence" in authorized_tools[2]
     assert json.loads(calls[1]["env"]["AI_VIDEO_DIARY_AGENT_MATERIAL_SELECTION"]) == TOOL_SELECTION
     assert calls[1]["env"]["AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION"] == original
     binding, raw = json.loads(calls[1]["message"])["message"].split("用户本轮原话：\n", 1)
@@ -532,7 +535,7 @@ def test_task_without_material_snapshot_keeps_tools_guarded_and_does_not_guess(c
     assert calls[0]["env"]["AI_VIDEO_DIARY_AGENT_MATERIAL_SELECTION"] == ""
     context = envelope(calls[0]["message"])
     assert context["material_selection"] is None and context["selected_object_refs"] == []
-    assert "read_selected_material" in context["tool_names"]
+    assert "read_selected_material" in json.loads(calls[0]["message"])["tools"]
 
 
 @pytest.mark.parametrize("stage,expected,shared", [
@@ -544,7 +547,7 @@ def test_topic_and_script_keep_stage_context_and_shared_capabilities(captured_ru
     pi.run_task_turn(settings, workspace_id="workspace-current", task_id="task-current",
                      message="检查当前阶段", stage=stage, selected_refs=[], playhead_ms=None, turn_id=f"turn-{stage}")
     context = envelope(calls[0]["message"])
-    tools = context["tool_names"]
+    tools = json.loads(calls[0]["message"])["tools"]
     assert context["context_stage"] == stage and context["task_id"] == "task-current"
     assert expected in tools and shared in tools
     assert "preview_edit" not in tools

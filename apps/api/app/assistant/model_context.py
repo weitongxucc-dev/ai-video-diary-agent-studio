@@ -11,7 +11,7 @@ REFERENCED_SHOT_PROMPT = """你是视频创作助手。完成当前用户原话�
 正常提问只作答，不修改。其他编辑用现有工具，按实际能力和用户授权执行。预览不等于采用；未经用户确认，不保存仅要求预览的编辑、不制作成片。未知写入仅回查原请求。
 如需解释操作，用简短日常语言。区分已读到的事实、模型建议、已生成候选和实际保存。"""
 
-def capability_envelope(*, tool_names, task_id, stage, selected_refs, material_selection, task_version):
+def capability_envelope(*, task_id, stage, selected_refs, material_selection, task_version):
     scope_kind = "task" if task_id else "material" if stage == "material" else "home"
     selection_meaning = (
         "selected_object_refs是当前任务的编辑范围；material_selection只绑定所选镜头对应素材的读取和用户标签范围，不替代当前任务。"
@@ -19,7 +19,6 @@ def capability_envelope(*, tool_names, task_id, stage, selected_refs, material_s
         if stage == "material" else "当前范围是工作区的新视频目标；资料引用提供上下文，不改变操作范围。"
     )
     capability_context = {
-        "tool_names": tool_names.split(","),
         "scope_kind": scope_kind,
         "task_id": task_id or None,
         "context_stage": stage or None,
@@ -29,7 +28,7 @@ def capability_envelope(*, tool_names, task_id, stage, selected_refs, material_s
         "selection_meaning": selection_meaning,
     }
     capability_envelope = (
-        "以下是宿主绑定的本轮工具和对象事实。只使用本轮声明的工具；具体对象、版本和能力条件由实际工具回执判断。"
+        "以下是宿主绑定的本轮对象事实。按本轮工具声明和已提供的发现入口选择工具；具体对象、版本和能力条件由实际工具回执判断。"
         "context_stage只提供当前工作上下文，不授予写权，也不否定本轮已声明的合法跨阶段能力。"
         "制作前通过read_execution_capabilities核实际单元、限制范围和续作缺口；configured不等于实测通过，unknown不等于永久不支持，admission未评估不等于资源已获准。"
         "低置信先查本轮对象、原请求和实际输出，能在原授权内观察或可撤销验证的自主查证；多对象仍无法定位、不可逆或扩大授权才澄清。"

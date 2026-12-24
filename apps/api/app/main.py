@@ -9,6 +9,7 @@ from app.assistant.stream_response import AssistantStreamTransport
 from app.llm_connections import resolve_llm_connection
 from app.assistant.task_turn_routes import TaskTurnHTTPAdapter, build_task_turn_router, task_access_unavailable_detail
 from app.assistant.workspace_save_notifications import WorkspaceSaveNotifications
+from app.assistant.context_capacity_routes import build_context_capacity_router
 from app.assistant.conversation_routes import ConversationHTTPAdapter, build_conversation_router
 from app.materials.library_routes import MaterialLibraryHTTPAdapter, build_material_library_router
 from app.materials.profile_feedback import ProfileCandidateFeedbackReader
@@ -2924,7 +2925,9 @@ def _conversation_http_adapter():
         recover_request=_assistant_creation_request_for_turn,
         require_actor=_require_permit_actor,
         segment_for=_segment_production_use_case, restore_for=_timeline_restore_use_case,
-        input_context=lambda request, context, reference: _task_turn_http_adapter().input_context(request, context, reference),
+        input_context=lambda request, context, reference, *, conversation_id, target_turn_id: _task_turn_http_adapter().input_context(
+            request, context, reference, conversation_id=conversation_id, target_turn_id=target_turn_id,
+        ),
         preflight=_creation_plan_preflight_http_adapter().preflight, render_plan=_creation_task_response_adapter().creation_plan_preview_response,
         turn_video_probe=TurnVideoProbe(conversation_repo, _verify_creation_identity),
         video_runtime_for=_creation_runtime,
@@ -2936,6 +2939,18 @@ def _conversation_http_adapter():
 
 
 app.include_router(build_conversation_router(_conversation_http_adapter))
+app.include_router(build_context_capacity_router(
+    local_settings_for=lambda: settings,
+    conversations_for=lambda: conversation_repo,
+    owned_conversation=_assistant_conversation_for_request,
+    validate_scope=_validate_assistant_scope,
+    task_access=_exact_edit_access,
+    require_actor=lambda request, workspace: _require_permit_actor(request, workspace),
+    observed_settings_for=_workspace_observed_settings_for,
+    settings_for=_workspace_settings_for,
+    connection_access=lambda request, workspace: _require_llm_connection_access(request, workspace),
+    selected_settings_for=lambda workspace, selection: resolve_llm_connection(workspace, selection, settings),
+))
 
 
 def _validate_saved_assistant_reference(request: Request, reference: dict | None) -> dict | None:
@@ -3010,6 +3025,8 @@ app.include_router(build_assistant_capability_router(
     member_for=lambda: _content_identity_http_adapter().assistant_member,
     checks_for=lambda: pi_runtime_checks,
     tools_for=lambda: ASSISTANT_BUSINESS_TOOLS,
+    observed_settings_for=_workspace_observed_settings_for,
+    llm_connection_access=lambda request, workspace_id: _require_llm_connection_access(request, workspace_id),
 ))
 
 
@@ -3919,7 +3936,7 @@ app.include_router(build_semantic_trim_router(
     settings_for=lambda workspace_id: _workspace_settings_for(workspace_id),
     exact_case_for=_exact_preview_use_case,
     conversations_for=lambda: conversation_repo,
-    turn_settings_for=lambda goal: _task_turn_http_adapter()._goal_settings(goal),
+    turn_settings_for=lambda goal: _task_turn_http_adapter()._goal_settings(goal, require_original=False),
 ))
 
 
@@ -6979,7 +6996,7 @@ def _task_business(*, generation_case=None):
         execution_status=_creation_execution_summary, media_binding=_media_result_binding(),
         read_script_sections=lambda task, script_id, **values:
             production_repo.script_records.read_creation_task_script_sections(task.workspace_id, task.id, script_id, **values),
-        semantic_trim_settings=lambda goal: _task_turn_http_adapter()._goal_settings(goal))
+        semantic_trim_settings=lambda goal: _task_turn_http_adapter()._goal_settings(goal, require_original=False))
 
 
 def _submit_goal_observation(task,actor,values,origin,guard):

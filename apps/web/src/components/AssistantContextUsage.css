@@ -1,0 +1,121 @@
+.assistant-context-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: var(--font-size-meta)/var(--line-meta) var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.assistant-context-trigger:hover,
+.assistant-context-trigger[data-popup-open] {
+  background: var(--surface-2);
+}
+.assistant-context-ring {
+  display: block;
+  flex: none;
+  width: var(--assistant-context-ring-size, 16px);
+  height: var(--assistant-context-ring-size, 16px);
+  border-radius: 50%;
+  background: conic-gradient(var(--assistant-context-ink, var(--accent)) var(--assistant-context-used),
+    var(--border-1) var(--assistant-context-used));
+  mask: radial-gradient(farthest-side, transparent calc(100% - var(--assistant-context-ring-stroke, 2px)), #000 0);
+}
+.assistant-context-ring[data-known="false"] {
+  background: none;
+  border: 1px dashed currentColor;
+  box-sizing: border-box;
+  mask: none;
+}
+.assistant-context-trigger[data-low="true"],
+.assistant-context-popover[data-low="true"] {
+  --assistant-context-ink: var(--warning);
+}
+.assistant-context-popover {
+  box-sizing: border-box;
+  display: grid;
+  gap: 10px;
+  width: min(258px, calc(100vw - 24px), var(--available-width));
+  max-height: var(--available-height);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border-1);
+  border-radius: 12px;
+  background: var(--surface-1);
+  color: var(--text-1);
+  box-shadow: var(--shadow-float);
+  font: var(--font-size-meta)/var(--line-meta) var(--font-ui);
+}
+.assistant-context-heading,
+.assistant-context-reading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.assistant-context-heading { justify-content: space-between; }
+.assistant-context-heading h2 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+.assistant-context-reading .assistant-context-ring {
+  --assistant-context-ring-size: 36px;
+  --assistant-context-ring-stroke: 3px;
+  color: var(--text-2);
+}
+.assistant-context-reading strong { font-size: 1.2em; }
+.assistant-context-reading small,
+.assistant-context-popover p {
+  display: block;
+  margin: 0;
+  color: var(--text-2);
+  font: inherit;
+}
+.assistant-context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.assistant-context-actions button,
+.assistant-context-close {
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-1);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+}
+.assistant-context-actions button:disabled { opacity: 0.55; }
+.assistant-context-actions .assistant-context-usage,
+.assistant-context-close {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+.assistant-context-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+}
+.assistant-context-trigger:focus-visible,
+.assistant-context-popover button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (forced-colors: active) {
+  .assistant-context-ring {
+    border: 2px solid ButtonText;
+    box-sizing: border-box;
+    mask: none;
+  }
+}

@@ -22,6 +22,8 @@ from app.workspace_settings import (
     pending_workspace_credential_recovery,
     record_workspace_credential_recovery,
     read_workspace_secret_fresh,
+    read_only_workspace_config_enabled,
+    require_workspace_connections_writable,
     prepare_workspace_config,
     commit_prepared_workspace_config,
     restore_prepared_workspace_config,
@@ -166,6 +168,11 @@ def split_runtime_settings_updates(
     return config_updates, secret_updates
 
 
+def runtime_model_changes_requested(payload: Mapping[str, object]) -> bool:
+    config, secrets = split_runtime_settings_updates(payload)
+    return bool(config or secrets or payload.get("llm_key_action") == LLM_KEY_DELETE_ACTION)
+
+
 class LlmConnectionKeyRequired(ValueError):
     """A changed connection would reuse a credential without explicit authorization."""
 
@@ -196,6 +203,10 @@ def checked_runtime_settings_payload(
     workspace_id: str, base: Settings, payload: Mapping[str, object],
 ) -> Mapping[str, object]:
     """Check a connection edit under the host's save lock, before preparing any writes."""
+    if read_only_workspace_config_enabled():
+        if runtime_model_changes_requested(payload):
+            require_workspace_connections_writable()
+        return payload
     config, secrets = split_runtime_settings_updates(payload)
     deleting = payload.get("llm_key_action") == LLM_KEY_DELETE_ACTION
     edits_connection = {"llm_provider", "llm_base_url"}.intersection(config)
@@ -306,6 +317,8 @@ def apply_runtime_settings_save(workspace_id: str, env_path: str | Path, payload
 
 
 def _save_runtime_settings(workspace_id: str | None, env_path: Path | None, payload: Mapping[str, object]) -> bool:
+    if read_only_workspace_config_enabled() and runtime_model_changes_requested(payload):
+        require_workspace_connections_writable()
     secret_plan = workspace_plan = device_plan = None
     pin_provider_before_deletion = False
     recovery_started = False

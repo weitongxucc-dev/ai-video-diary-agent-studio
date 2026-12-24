@@ -10,7 +10,8 @@ from typing import Literal, TypedDict
 
 
 REVIEWER_KINDS = ('evidence_scout', 'script_reviewer', 'visual_reviewer', 'audio_reviewer')
-RUNTIME_RECEIPT_FIELDS = ('session_id', 'provider', 'model', 'provider_usage', 'usage_status', 'usage_details', 'trace_events', 'agent_run_id')
+RUNTIME_RECEIPT_FIELDS = ('session_id', 'provider', 'model', 'provider_usage', 'usage_status', 'usage_details',
+                          'trace_events', 'agent_run_id', 'context_source_entry_id', 'context_source_connection')
 MODEL_ATTEMPT_EVIDENCE_MISSING = '_model_attempt_evidence_missing'
 _RUNTIME_EVENT_TYPES = {
     'agent_start', 'agent_end', 'agent_settled', 'turn_start', 'turn_end',

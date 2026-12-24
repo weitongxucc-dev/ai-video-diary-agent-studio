@@ -15,6 +15,15 @@ export async function enqueueAssistantInput(conversationId: string, input: {
     });
     return result.input;
 }
+export async function readAssistantInput(conversationId: string, inputId: string): Promise<AssistantInputReceipt | undefined> {
+    const { items } = await creationPlanRequest<{ items: AssistantInputReceipt[] }>(
+        `/api/assistant/conversations/${encodeURIComponent(conversationId)}/inputs`, { cache: "no-store" },
+    );
+    return items.find(item => item.input_id === inputId);
+}
+export function promoteAssistantInput(conversationId: string, inputId: string): Promise<AssistantInputReceipt> {
+    return creationPlanRequest(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/inputs/${encodeURIComponent(inputId)}/promote`, { method: "POST" });
+}
 export function withdrawAssistantInput(conversationId: string, inputId: string): Promise<AssistantInputReceipt> {
     return creationPlanRequest(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/inputs/${encodeURIComponent(inputId)}/withdraw`, { method: "POST" });
 }

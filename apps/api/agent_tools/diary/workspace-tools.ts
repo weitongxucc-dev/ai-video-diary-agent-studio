@@ -2,7 +2,7 @@ import type {BusinessRequest, ToolRegistrar} from './contracts.ts';
 import {registerMaterialTools, type MaterialToolsContext} from '../material_tools.ts';
 import {registerMaterialEvidence} from '../materials/evidence.ts';
 import {fileURLToPath} from 'node:url';
-import {loadSkillManifests} from '../../agent_runtime/skills/manifest.mjs';
+import {CORE_CREATION_METHODS, discoverPackagedCreationSkills} from '../../agent_runtime/skills/read-packaged-skill.mjs';
 import {registerAudioResourceTools} from './audio-resource-tools.ts';
 import {registerCreationCandidates} from './creation-candidates.ts';
 
@@ -216,23 +216,19 @@ export function registerWorkspaceTools(pi: ToolRegistrar, {request, taskId, stag
       const hasVisualTemplate = templates.items.some((template: {settings?: {visual?: unknown}}) => template.settings?.visual);
       const motionRuntime = {id: "motion_runtime", label: "动效运行时", status: hasVisualTemplate ? "connected" : "catalog_only",
         entrypoints: ["read_visual_template"], provenance_required: true};
+      const {paths, manifests, descriptions} = await discoverPackagedCreationSkills(packagedSkillsRoot);
       const skills = [
-        {name: "source-speech", status: "installed", purpose: "原声口播"},
-        {name: "narration-materials", status: "installed", purpose: "旁白配素材"},
-        {name: "local-edit", status: "installed", purpose: "局部修改"},
-        {name: "visual-template", status: "installed", purpose: "可编辑视觉模板与程序化制作"},
+        ...CORE_CREATION_METHODS.map(name => ({name, status: paths.has(name) ? "installed" : "failed",
+          purpose: descriptions.get(name)})),
+        ...Array.from(manifests, ([name, manifest]) => {
+          const {skillPath: _skillPath, ...publicManifest} = manifest;
+          const status = manifest.catalog_status ?? "connected";
+          return {name, status: status === "connected" ? (paths.has(name) ? "installed" : "failed") : status,
+            purpose: descriptions.get(name) ?? "制作方法登记",
+            version: manifest.version, provenance: manifest.provenance, evaluation: manifest.evaluation,
+            manifest: publicManifest};
+        }),
       ];
-      const manifests = await loadSkillManifests(packagedSkillsRoot);
-      const purposes: Record<string, string> = {
-        "cut-as-code-video-cut": "证据驱动粗剪适配",
-        "openfilm-replicate": "参考视频镜头与节奏复刻适配",
-      };
-      for (const manifest of manifests.values()) {
-        const {skillPath: _skillPath, ...publicManifest} = manifest;
-        skills.push({name: manifest.name, status: "installed", purpose: purposes[manifest.name] ?? "受控创作方法适配",
-          version: manifest.version, provenance: manifest.provenance, evaluation: manifest.evaluation,
-          manifest: publicManifest});
-      }
       const details = {resources: [...navigation, motionRuntime], skills, provenance_fields: catalog.provenance_fields, write_boundary: catalog.write_boundary,
         offset: catalog.offset, next_offset: catalog.next_offset, truncated: catalog.truncated, total_count: catalog.total_count,
         instruction: "当前页按目录分组。采用时核对具体资源的 ID、版本、状态、来源和实际入口；只有已接通且通过本次预检的版本可进入作品。"};

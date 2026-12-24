@@ -57,25 +57,32 @@ def _cost(count, rate):
     return (count * rate + 999_999) // 1_000_000
 
 
-def _goal(conn, scope):
+def _goal(conn, scope, *, require_running=True):
     """Link only persisted, owned receipts. A child may itself be an adopted goal."""
     workspace, member, conversation, turn = scope
     seen = set()
     while turn and turn not in seen:
         row = conn.execute("""
-            SELECT t.status,t.result_json,r.scope_kind,r.scope_id,r.request_context_json
+            SELECT t.status,t.result_json,r.scope_kind,r.scope_id,r.request_context_json,
+                   c.scope_kind AS conversation_scope_kind,c.scope_id AS conversation_scope_id
             FROM assistant_conversation_turns t
             JOIN assistant_conversations c ON c.id=t.conversation_id
             JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id AND r.conversation_id=c.id
             WHERE c.workspace_id=? AND c.member_id=? AND c.id=? AND t.id=?
               AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id AND r.outcome='consumed'
         """, (workspace, member, conversation, turn)).fetchone()
-        if row is None or (not seen and row["status"] != "running") or row["status"] == "stopped":
+        if row is None or (require_running and not seen and row["status"] != "running") or row["status"] == "stopped":
             return None
         if not seen:
             task = row["scope_id"] if row["scope_kind"] == "task" else None
         seen.add(turn)
         context = json.loads(row["request_context_json"])
+        if context.get("kind") == "context_compaction":
+            if (len(seen) != 1 or not require_running
+                    or (row["scope_kind"], row["scope_id"]) != (row["conversation_scope_kind"], row["conversation_scope_id"])):
+                return None
+            turn = context.get("source_turn_id")
+            continue
         if context.get("source_kind") == "business_event":
             turn = context.get("original_turn_id")
             continue
@@ -103,6 +110,8 @@ def _prior_unpriced_usage(conn, conversation, root):
             AND r.conversation_id=t.conversation_id AND r.outcome='consumed'
           WHERE (json_extract(r.request_context_json,'$.source_kind')='business_event'
                    AND json_extract(r.request_context_json,'$.original_turn_id')=l.id)
+             OR (json_extract(r.request_context_json,'$.kind')='context_compaction'
+                   AND json_extract(r.request_context_json,'$.source_turn_id')=l.id)
              OR (json_extract(t.result_json,'$.kind')='creation_task_adopted'
                    AND json_extract(t.result_json,'$.goal_continuation.creation_adoption.turn_id')=l.id)
         )
@@ -138,6 +147,11 @@ class ModelReservationDecision:
         raise TypeError("Use the explicit model reservation decision's allowed field")
 
 
+def model_connection_identity(provider, endpoint, origin):
+    connection = hashlib.sha256(endpoint.encode()).hexdigest()[:20]
+    return f"{origin}:{provider}:{connection}" if origin else connection
+
+
 @dataclass(frozen=True)
 class ModelAdmission:
     provider: str
@@ -151,9 +165,7 @@ class ModelAdmission:
         provider = settings.effective_llm_provider
         model = settings.effective_llm_model.strip()
         endpoint = settings.effective_llm_base_url
-        connection = hashlib.sha256(endpoint.encode()).hexdigest()[:20]
-        if settings.llm_connection_origin:
-            connection = f"{settings.llm_connection_origin}:{provider}:{connection}"
+        connection = model_connection_identity(provider, endpoint, settings.llm_connection_origin)
         policy = rate = None
         if settings.llm_goal_budget is not None:
             try:
@@ -184,9 +196,13 @@ class ModelAdmission:
             SELECT currency, SUM(CASE WHEN inconsistent=0 THEN COALESCE(accounted_micros, reserved_micros) END) AS used,
                    SUM(COALESCE(accounted_tokens, reserved_tokens)) AS tokens_used,
                    COUNT(*) - COUNT(reserved_tokens) AS unknown_tokens,
+                   MIN(limit_micros) AS money_cap, MIN(limit_tokens) AS token_cap,
+                   COUNT(*) != COUNT(CASE WHEN typeof(limit_micros)='integer' AND limit_micros BETWEEN 0 AND ?
+                                            AND typeof(limit_tokens)='integer' AND limit_tokens BETWEEN 1 AND ?
+                                          THEN 1 END) AS unknown_limits,
                    MAX(inconsistent) AS blocked FROM assistant_model_reservations
             WHERE goal_id=? GROUP BY currency
-        """, (root,)).fetchall()
+        """, (_MAX, _MAX, root)).fetchall()
         if not self.policy:
             # Removing local configuration must not erase a previously sealed cap.
             return ModelReservationDecision(not prior)
@@ -197,10 +213,15 @@ class ModelAdmission:
         money_cap = self.policy.limit_micros
         token_cap = self.policy.limit_tokens
         if prior:
-            if prior[0]["currency"] != self.policy.currency or prior[0]["blocked"] or prior[0]["unknown_tokens"]:
+            ledger = prior[0]
+            if (ledger["currency"] != self.policy.currency or ledger["blocked"]
+                    or ledger["unknown_tokens"] or ledger["unknown_limits"]):
                 return denied
-            used = prior[0]["used"]
-            tokens_used = prior[0]["tokens_used"]
+            used = ledger["used"]
+            tokens_used = ledger["tokens_used"]
+            # Older reservations can contain several policy levels for this goal.
+            money_cap = min(money_cap, ledger["money_cap"])
+            token_cap = min(token_cap, ledger["token_cap"])
         attempts = public_attempts([event.get("attempt")])
         if not attempts:
             return denied

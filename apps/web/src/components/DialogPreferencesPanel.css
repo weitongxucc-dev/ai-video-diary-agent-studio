@@ -1,0 +1,36 @@
+.dialog-preferences-panel {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 12px;
+  color: var(--text-1);
+  font-size: var(--font-size-meta);
+}
+.dialog-preferences-panel h2 { margin: 0 0 12px; font-size: var(--font-size-body); }
+.dialog-preferences-panel form { display: grid; gap: 14px; }
+.dialog-preferences-panel fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border-1);
+}
+.dialog-preferences-panel legend { padding: 0 8px 0 0; font-weight: 600; }
+.dialog-preferences-panel p { margin: 0; color: var(--text-2); }
+.dialog-preferences-panel > p { margin-block: 8px; }
+.dialog-preferences-check { display: flex; align-items: flex-start; gap: 6px; overflow-wrap: anywhere; }
+.dialog-preferences-row { display: grid; grid-template-columns: minmax(74px, auto) minmax(0, 1fr); align-items: center; gap: 8px; }
+.dialog-preferences-row select {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: 1px solid var(--border-1);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font: inherit;
+}
+.dialog-preferences-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.dialog-preferences-actions > :first-child { margin-inline-end: auto; }

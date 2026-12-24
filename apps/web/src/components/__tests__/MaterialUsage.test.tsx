@@ -22,6 +22,12 @@ it("locates an actual usage in the current timeline without changing the frozen 
   } finally { window.removeEventListener(ASSISTANT_LOCATE_REFERENCE_EVENT, locate); }
 });
 
+it("offers no usage location for a segment absent from the current timeline", () => {
+  render(<MaterialUsage reference={{ kind: "material", label: "片段三", selection: { scope: "segment", asset_id: "asset-one", segment_id: "segment-three" } }} context={context}/>);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(screen.queryByText("未使用")).not.toBeInTheDocument();
+});
+
 it("distinguishes segment usage from another segment of the same asset", async () => {
   render(<MaterialUsage reference={{ kind: "material", label: "片段一", selection: { scope: "segment", asset_id: "asset-one", segment_id: "segment-one" } }} context={context}/>);
   await userEvent.setup().click(screen.getByRole("button", { name: "查看片段一在当前作品中的1处使用" }));

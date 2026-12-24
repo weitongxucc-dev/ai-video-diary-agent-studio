@@ -511,9 +511,17 @@ def public_history_turn(turn: dict, safe_text) -> dict:
     result_turn["events"] = events
     result = turn.get("result")
     if isinstance(result, dict):
-        result = dict(result)
+        result = {key: value for key, value in result.items()
+                  if key not in {"context_source_entry_id", "context_source_connection"}}
         if "model_attempts" in result:
             result["model_attempts"] = public_attempts(result["model_attempts"])
+        goal = result.get("goal_continuation")
+        context = goal.get("request_context") if isinstance(goal, dict) else None
+        if isinstance(context, dict) and "implicit_llm_connection" in context:
+            result["goal_continuation"] = {
+                **goal, "request_context": {key: value for key, value in context.items()
+                                            if key != "implicit_llm_connection"},
+            }
         response = result.get("response")
         if isinstance(response, dict):
             response = dict(response)

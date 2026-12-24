@@ -215,6 +215,10 @@ def enqueue_input(conn, *, conversation_id, workspace_id, member_id, target_turn
     turn = conn.execute("SELECT * FROM assistant_conversation_turns WHERE id=? AND conversation_id=?", (target_turn_id, conversation_id)).fetchone()
     if turn is None:
         raise AssistantInputConflict("目标轮次不可用；草稿仍保留。")
+    if turn["status"] == "stopped":
+        raise AssistantInputConflict("这一轮已停止。草稿已保留，可以重新发送。")
+    if is_compaction_turn(turn):
+        raise AssistantInputConflict("正在整理对话。草稿已保留，可以稍后发送。")
     if turn["status"] != "running":
         raise AssistantInputTurnEnded("上一轮已结束。可在同一作品发送新的要求。草稿已保留。")
     if chat["draft_version"] != expected_draft_version or chat["draft_text"] != message:
@@ -233,10 +237,28 @@ def enqueue_input(conn, *, conversation_id, workspace_id, member_id, target_turn
     return item, True
 
 
+def is_compaction_turn(turn):
+    return json.loads(turn["result_json"] or "{}").get("kind") == "context_compaction"
+
+
+def mark_input_consumed(events, item, *, delivery_turn_id=None):
+    order = max((event.get("consumption_order", 0) for event in events
+                 if event.get("type") == "assistant_input"), default=0)
+    item.update(status="consumed", reason=None, updated_at=_now(), consumption_order=order + 1)
+    if delivery_turn_id is not None:
+        item["delivery_turn_id"] = delivery_turn_id
+
+
+def consumed_inputs(events: list[dict]) -> list[dict]:
+    """Use consumption order, preserving event order for older receipts."""
+    return sorted((item for item in events if item.get("type") == "assistant_input"
+                   and item["status"] in {"consumed", "completed", "interrupted"}),
+                  key=lambda item: item.get("consumption_order", 0))
+
+
 def latest_consumed_input(events: list[dict]) -> dict | None:
-    """Result provenance follows consumption order, including interrupted input."""
-    return next((item for item in reversed(events) if item.get("type") == "assistant_input"
-        and item["status"] in {"consumed", "completed", "interrupted"}),None)
+    items = consumed_inputs(events)
+    return items[-1] if items else None
 
 
 def active_input(events: list[dict]) -> dict | None:
@@ -266,22 +288,50 @@ def settle_delivered_input(conn, turn_id, status):
             (json.dumps(events,ensure_ascii=False),_now(),row['id']))
 
 
+def _stored_input(conn, conversation_id, workspace_id, member_id, input_id):
+    rows = conn.execute(
+        "SELECT t.* FROM assistant_conversation_turns t JOIN assistant_conversations c ON c.id=t.conversation_id "
+        "WHERE c.id=? AND c.workspace_id=? AND c.member_id=? ORDER BY t.sequence",
+        (conversation_id, workspace_id, member_id),
+    )
+    for row in rows:
+        events = json.loads(row["events_json"])
+        for item in events:
+            if item.get("type") == "assistant_input" and item["input_id"] == input_id:
+                return row, events, item
+    raise KeyError("追加输入不可用")
+
+
+def _save_input(conn, row, events, item):
+    conn.execute("UPDATE assistant_conversation_turns SET events_json=?,updated_at=? WHERE id=?",
+                 (json.dumps(events, ensure_ascii=False), item["updated_at"], row["id"]))
+
+
+def promote_input(conn, *, conversation_id, workspace_id, member_id, input_id):
+    row, events, item = _stored_input(conn, conversation_id, workspace_id, member_id, input_id)
+    if row["status"] != "running" or is_compaction_turn(row) or item["status"] != "accepted" or item["mode"] != "follow_up":
+        raise AssistantInputConflict("这条消息目前不能提前发送。请查看它的最新状态。")
+    if item.get("delivery_mode") != "steer":
+        item.update(delivery_mode="steer", updated_at=_now())
+        _save_input(conn, row, events, item)
+    return item
+
+
 def transition_input(conn, *, conversation_id, workspace_id, member_id, input_id, status, reason=None):
     allowed = {"withdrawn": {"accepted"}, "consumed": {"accepted"}, "rejected": {"accepted"},
                "completed": {"consumed"}, "interrupted": {"consumed"}}
     if status not in allowed:
         raise AssistantInputConflict("无效的追加输入状态")
-    rows = conn.execute("SELECT t.* FROM assistant_conversation_turns t JOIN assistant_conversations c ON c.id=t.conversation_id WHERE c.id=? AND c.workspace_id=? AND c.member_id=? ORDER BY t.sequence", (conversation_id, workspace_id, member_id)).fetchall()
-    for row in rows:
-        events = json.loads(row["events_json"])
-        for item in events:
-            if item.get("type") != "assistant_input" or item["input_id"] != input_id:
-                continue
-            if item["status"] == status:
-                return item
-            if item["status"] not in allowed[status] or (status == "consumed" and row["status"] != "running"):
-                raise AssistantInputConflict("追加输入已处理，不能撤回或重复消费。")
-            item.update(status=status, reason=reason, updated_at=_now())
-            conn.execute("UPDATE assistant_conversation_turns SET events_json=?,updated_at=? WHERE id=?", (json.dumps(events, ensure_ascii=False), item["updated_at"], row["id"]))
-            return item
-    raise KeyError("追加输入不可用")
+    row, events, item = _stored_input(conn, conversation_id, workspace_id, member_id, input_id)
+    if status == "consumed":
+        if item["status"] != "accepted" or row["status"] != "running" or is_compaction_turn(row):
+            raise AssistantInputConflict("追加输入已处理，不能撤回或重复消费。")
+        mark_input_consumed(events, item)
+    elif item["status"] == status:
+        return item
+    elif item["status"] in allowed[status]:
+        item.update(status=status, reason=reason, updated_at=_now())
+    else:
+        raise AssistantInputConflict("追加输入已处理，不能撤回或重复消费。")
+    _save_input(conn, row, events, item)
+    return item

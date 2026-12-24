@@ -233,6 +233,8 @@ export type AssistantInputReceipt = {
     target_turn_id: string;
     message: string;
     mode: "steer" | "follow_up";
+    /** Promoting a queued input never changes its original request mode. */
+    delivery_mode?: "steer";
     status: "accepted" | "consumed" | "completed" | "withdrawn" | "rejected" | "interrupted";
     understanding?: {
         kind: "query" | "clarification" | "candidate" | "effective_modification" | "adoption" | "independent_goal";
@@ -247,11 +249,12 @@ export type AssistantInputReceipt = {
 };
 export type TaskLlmThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type TaskLlmConnectionBinding = {
-    connection_id: string;
     revision: string;
     model: string;
-    thinking_level?: TaskLlmThinkingLevel;
-};
+} & (
+    | { connection_id: "default"; provider: string; thinking_level?: TaskLlmThinkingLevel }
+    | { connection_id: string; provider?: never; thinking_level?: TaskLlmThinkingLevel }
+);
 export type AssistantConversationTurn = {
     id: string;
     sequence: number;
@@ -423,9 +426,21 @@ export type AssistantConversation = {
     turns: AssistantConversationTurn[];
 };
 export type AssistantConversationScope = Pick<AssistantConversation, "scope_kind" | "scope_id">;
+export type AssistantDefaultLlm = {
+    provider: string;
+    connection_id?: "default";
+    revision?: string;
+    model?: string;
+    name?: string | null;
+    thinking_level?: TaskLlmThinkingLevel | null;
+    thinking_levels?: TaskLlmThinkingLevel[];
+    configured?: boolean;
+};
+
 export type AssistantCapabilities = {
     application_commands: string[];
     runtime: { owner: "pi-coding-agent-sdk"; version: string | null; status: string; reason: string };
+    default_llm?: AssistantDefaultLlm | null;
     pi_tui_commands: {
         available: boolean;
         reason: string;

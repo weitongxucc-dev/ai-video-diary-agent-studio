@@ -237,6 +237,40 @@ def test_consumed_derived_input_with_effect_registers_and_resumes_a_new_revision
     assert next_goal["original_instruction"].count(message) == next_goal["original_instruction"].count(next_message) == 1
 
 
+@pytest.mark.parametrize("first_mode", ["steer", "follow_up"])
+def test_promotion_orders_effective_inputs_without_inheriting_original_authority(repo, first_mode):
+    state = adopted_goals(repo)
+    claim = claim_task(state, "cn")
+    turn = claim["turn_id"]
+    owner = state.chat["id"], "w", "m"
+    context = {"kind": "task", "task_id": "cn", "stage": "narration", "target_snapshot": VERSION}
+    first_id, first_text = additional_input(repo, state.chat, turn, context=context, status="accepted",
+        mode=first_mode, message="第一条要求稍后处理。")
+    second_id, second_text = additional_input(repo, state.chat, turn, context=context, status="accepted",
+        mode="follow_up", message="第二条要求优先处理。")
+    repo.promote_input(*owner, second_id)
+    for input_id in (second_id, first_id):
+        repo.transition_input(*owner, input_id, "consumed")
+        repo.record_input_understanding(*owner, turn, input_id, kind="effective_modification",
+                                        summary="按这条要求调整作品", target_refs=[])
+        goal = record_child_execution(state, claim, input_id, f"job-{input_id}")
+        assert goal["source_input_id"] == input_id
+        assert not goal["includes_root_instruction"]
+        assert state.instruction not in goal["original_instruction"]
+        if input_id == second_id:
+            assert goal["revision"] == 1 and goal["original_instruction"] == second_text
+            repo.transition_input(*owner, second_id, "completed")
+    assert goal["revision"] == 2
+    authorization_ids = [item["input_id"] for item in goal["authorization_inputs"]]
+    if first_mode == "steer":
+        assert authorization_ids == [second_id, first_id]
+        assert goal["original_instruction"].splitlines()[0] == second_text
+        assert goal["original_instruction"].endswith(first_text)
+    else:
+        assert authorization_ids == [first_id]
+        assert goal["original_instruction"] == first_text
+
+
 @pytest.mark.parametrize("status", ["accepted", "withdrawn", "interrupted"])
 def test_unconsumed_withdrawn_or_interrupted_input_cannot_register_from_a_late_receipt(repo, status):
     state = adopted_goals(repo)

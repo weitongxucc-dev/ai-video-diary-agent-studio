@@ -1,4 +1,11 @@
+import type { TaskLlmThinkingLevel } from "../types/assistant";
 import { API_BASE, ApiRequestError, authorizedFetch } from "./transport";
+
+export type LlmConnectionModel = {
+  id: string;
+  name: string | null;
+  thinking_levels: TaskLlmThinkingLevel[];
+};
 
 export type LlmConnection = {
   connection_id: string;
@@ -8,6 +15,8 @@ export type LlmConnection = {
   revision: string;
   configured: boolean | null;
   thinking_levels?: string[];
+  models?: LlmConnectionModel[];
+  directory_available?: boolean;
 };
 
 export type LlmConnectionProvider = "deepseek" | "minimax";
@@ -15,13 +24,14 @@ export type LlmConnectionProvider = "deepseek" | "minimax";
 export type LlmConnectionUpdate =
   | {
     action: "save";
-    provider: LlmConnectionProvider;
+    provider: LlmConnection["provider"];
     expected_revision: string | null;
     model?: string;
+    additional_models?: string[];
     base_url?: string;
     api_key?: string;
   }
-  | { action: "delete"; provider: LlmConnectionProvider; expected_revision: string };
+  | { action: "delete"; provider: LlmConnection["provider"]; expected_revision: string };
 
 export class LlmRecoveryRequired extends ApiRequestError {
   constructor() {

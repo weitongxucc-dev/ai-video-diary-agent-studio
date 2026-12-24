@@ -1,17 +1,20 @@
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from inspect import signature
+from pathlib import Path
 from threading import Event
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import llm_connections as connections
 from app import workspace_settings as storage
 from app.config import Settings
 from app.runtime_settings_routes import build_runtime_settings_router
+from app.schemas import TaskLlmConnectionSelection
 
 
 @pytest.fixture
@@ -42,6 +45,73 @@ def _save(client, provider, api_key, *, revision=None, **overrides):
     })
 
 
+def test_default_selection_requires_provider_and_accepts_optional_level_without_changing_extra_shape():
+    extra = {"connection_id": "deepseek", "model": "deepseek-flash", "revision": "a" * 64}
+    assert TaskLlmConnectionSelection.model_validate(extra).model_dump(exclude_none=True) == extra
+    default = {**extra, "connection_id": "default", "provider": "deepseek"}
+    assert TaskLlmConnectionSelection.model_validate(default).model_dump(exclude_none=True) == default
+    for level in ("low", "off"):
+        explicit = {**default, "thinking_level": level}
+        assert TaskLlmConnectionSelection.model_validate(explicit).model_dump(exclude_none=True) == explicit
+    with pytest.raises(ValidationError):
+        TaskLlmConnectionSelection.model_validate({key: value for key, value in default.items() if key != "provider"})
+    for provider in ("deepseek", None):
+        with pytest.raises(ValidationError):
+            TaskLlmConnectionSelection.model_validate({**extra, "provider": provider})
+
+
+def test_default_thinking_selection_checks_exact_binding_before_reading_a_cold_key(
+    workspace_secrets_tool_double, monkeypatch,
+):
+    workspace = "test-default"
+    storage.save_workspace_config(workspace, {"llm_provider": "deepseek", "llm_model": "deepseek-flash"})
+    storage.save_workspace_secret(workspace, "llm_api_key", "synthetic-default")
+    revision = storage.workspace_connection_revision(workspace)
+    selected = {"connection_id": "default", "revision": revision, "provider": "deepseek",
+                "model": "deepseek-flash", "thinking_level": "low"}
+    reads = []
+    run = workspace_secrets_tool_double.run
+
+    def track(arguments, **options):
+        reads.append(arguments)
+        return run(arguments, **options)
+
+    monkeypatch.setattr(storage, "_run_security", track)
+    with storage._lock:
+        storage._secret_cache.clear()
+        storage._secret_observations.clear()
+    base = Settings(llm_thinking_level="medium")
+    assert storage.observed_workspace_settings(workspace, base).effective_llm_api_key_status == "unknown"
+    for changes, code in (
+        ({"revision": "0" * 64}, "llm_connection_changed"),
+        ({"provider": "minimax"}, "llm_connection_changed"),
+        ({"model": "deepseek-v4-pro"}, "llm_connection_changed"),
+        ({"thinking_level": "minimal"}, "llm_connection_thinking_unsupported"),
+    ):
+        with pytest.raises(connections.LlmConnectionSelectionError) as error:
+            connections.resolve_llm_connection(workspace, {**selected, **changes}, base)
+        assert error.value.code == code
+    assert not reads
+    resolved = connections.resolve_llm_connection(workspace, selected, base)
+    assert (resolved.effective_llm_provider, resolved.effective_llm_model) == ("deepseek", "deepseek-flash")
+    assert resolved.llm_connection_origin == "default"
+    assert resolved.llm_thinking_level == "low"
+    assert resolved.effective_llm_api_key == "synthetic-default"
+    assert reads
+    assert storage.workspace_connection_revision(workspace) == revision
+    assert storage.workspace_settings(workspace, base).settings.llm_thinking_level == base.llm_thinking_level
+    inherited = connections.resolve_llm_connection(
+        workspace, {key: value for key, value in selected.items() if key != "thinking_level"}, base,
+    )
+    assert inherited.llm_thinking_level == "medium"
+    assert inherited.llm_connection_origin == "default"
+    storage.save_workspace_config(workspace, {"llm_base_url": "https://synthetic.invalid/v1"})
+    selected["revision"] = storage.workspace_connection_revision(workspace)
+    with pytest.raises(connections.LlmConnectionSelectionError) as error:
+        connections.resolve_llm_connection(workspace, selected, base)
+    assert error.value.code == "llm_connection_thinking_unsupported"
+
+
 def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_keys(
     settings_client, workspace_secrets_tool_double, monkeypatch,
 ):
@@ -58,6 +128,9 @@ def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_k
     minimax, = [row for row in second.json()["items"] if row["connection_id"] == "minimax"]
     assert "synthetic" not in second.text
 
+    slot_path = storage.workspace_config_path(workspace_id).with_name("llm-extra-deepseek.json")
+    legacy_config = slot_path.read_bytes()
+    assert b"additional_models" not in legacy_config
     reads = []
     run = workspace_secrets_tool_double.run
 
@@ -72,6 +145,8 @@ def test_saved_connections_do_not_replace_the_workspace_default_or_each_others_k
     cold = settings_client.get(PATH)
     assert cold.status_code == 200
     assert all(row["configured"] is None for row in cold.json()["items"])
+    assert cold.json()["items"][0]["revision"] == deepseek["revision"]
+    assert slot_path.read_bytes() == legacy_config
     assert not reads
     assert settings_client.get(PATH, headers={"x-test-workspace": "test-other"}).json() == {"items": []}
     member = {"x-test-role": "member"}
@@ -315,6 +390,71 @@ def test_model_directory_drops_late_results_if_the_original_selection_is_no_long
     assert "models" not in response.json()
 
 
+def test_official_anthropic_preset_uses_exact_native_model_capabilities(settings_client):
+    response = _save(settings_client, 'anthropic', 'synthetic-anthropic', model='claude-opus-5-5',
+                     additional_models=['claude-opus-5-6'])
+    assert response.status_code == 200
+    saved, = response.json()['items']
+    assert saved['base_url'] == 'https://api.anthropic.com/v1'
+    known, unknown = saved['models']
+    assert known['id'] == 'claude-opus-5-5'
+    assert known['thinking_levels'] == ['low', 'medium', 'high', 'xhigh', 'max']
+    assert unknown == {'id': 'claude-opus-5-6', 'name': None, 'thinking_levels': []}
+    selection = {**_catalog_selection(saved), 'thinking_level': 'xhigh'}
+    resolved = connections.resolve_llm_connection('test-owner', selection, Settings())
+    assert resolved.effective_llm_base_url == saved['base_url']
+    assert resolved.effective_llm_model == known['id']
+    assert resolved.llm_thinking_level == 'xhigh'
+    with pytest.raises(connections.LlmConnectionSelectionError) as refusal:
+        connections.resolve_llm_connection('test-owner', {**selection, 'model': unknown['id']}, Settings())
+    assert refusal.value.code == 'llm_connection_thinking_unsupported'
+
+
+def test_catalog_failure_attempts_once_per_list_and_recovers_on_the_next_read(
+    settings_client, workspace_secrets_tool_double, monkeypatch, tmp_path,
+):
+    from app.assistant import pi_model_catalog as catalog
+
+    project_api = Path(__file__).resolve().parents[1]
+    packaged_script = project_api / 'agent_runtime' / 'pi-model-catalog.mjs'
+    script_dir = tmp_path / 'runtime'
+    script_dir.mkdir()
+    monkeypatch.setattr(catalog, 'runtime_bundle', lambda _extension: script_dir)
+    invocations = []
+    run = catalog.subprocess.run
+
+    def count_catalog_load(args, **kwargs):
+        if '--input-type=module' in args:
+            invocations.append(args)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(catalog.subprocess, 'run', count_catalog_load)
+    response = _save(settings_client, 'deepseek', 'synthetic-key', model='deepseek-flash',
+                     additional_models=['deepseek-v4-pro'])
+    assert response.status_code == 200
+    saved, = response.json()['items']
+    assert [model['thinking_levels'] for model in saved['models']] == [[], []]
+    assert len(invocations) == 1
+    with monkeypatch.context() as denied:
+        denied.setattr(connections, 'read_workspace_secret', lambda *_a, **_kw: pytest.fail('unexpected credential read'))
+        with pytest.raises(connections.LlmConnectionSelectionError) as refusal:
+            connections.resolve_llm_connection('test-owner', {
+                **_catalog_selection(saved), 'thinking_level': 'max',
+            }, Settings())
+        assert refusal.value.code == 'llm_connection_thinking_unsupported'
+    assert len(invocations) == 2
+
+    (script_dir / packaged_script.name).write_bytes(packaged_script.read_bytes())
+    restored, = settings_client.get(PATH).json()['items']
+    assert restored['revision'] == saved['revision']
+    assert [model['thinking_levels'] for model in restored['models']] == [
+        ['off', 'low', 'high', 'max'], ['off', 'high', 'max'],
+    ]
+    assert len(invocations) == 3
+    assert settings_client.get(PATH).json()['items'] == [restored]
+    assert len(invocations) == 3
+
+
 def test_only_the_canonical_deepseek_flash_connection_accepts_explicit_thinking_levels(
     settings_client, monkeypatch,
 ):
@@ -338,3 +478,86 @@ def test_only_the_canonical_deepseek_flash_connection_accepts_explicit_thinking_
         with pytest.raises(connections.LlmConnectionSelectionError) as error:
             connections.resolve_llm_connection(workspace, {**_catalog_selection(connection), "thinking_level": level}, Settings())
         assert error.value.code == "llm_connection_thinking_unsupported"
+
+
+
+def test_one_connection_lists_and_resolves_two_exact_models_with_native_levels(settings_client, workspace_secrets_tool_double):
+    response = _save(settings_client, "deepseek", "synthetic-shared-key", model="deepseek-flash",
+                     additional_models=["deepseek-v4-pro"])
+    assert response.status_code == 200
+    saved, = response.json()["items"]
+    flash, pro = saved["models"]
+    assert flash == {"id": "deepseek-flash", "name": "DeepSeek V4.1 Flash", "thinking_levels": ["off", "low", "high", "max"]}
+    assert pro == {"id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro", "thinking_levels": ["off", "high", "max"]}
+    choose = {**_catalog_selection(saved), "model": pro["id"], "thinking_level": "max"}
+    result = connections.resolve_llm_connection("test-owner", choose, Settings())
+    assert (result.effective_llm_model, result.llm_thinking_level, result.effective_llm_api_key) == (
+        "deepseek-v4-pro", "max", "synthetic-shared-key")
+    for refused, code in (({**choose, "thinking_level": "low"}, "llm_connection_thinking_unsupported"),
+                          ({**choose, "model": "not-saved"}, "llm_connection_changed")):
+        with pytest.raises(connections.LlmConnectionSelectionError) as error:
+            connections.resolve_llm_connection("test-owner", refused, Settings())
+        assert error.value.code == code
+    assert "synthetic-shared-key" not in response.text
+
+
+def test_only_host_owned_presets_can_store_additional_credentials(settings_client, workspace_secrets_tool_double, monkeypatch):
+    bad = _save(settings_client, "moonshot", "synthetic-never-save", base_url="https://unverified.invalid/v1")
+    assert bad.status_code == 422
+    assert "synthetic-never-save" not in bad.text
+    assert _save(settings_client, "custom", "synthetic-never-save", base_url="https://unverified.invalid/v1").status_code == 422
+    assert settings_client.get(PATH).json() == {"items": []}
+    assert storage.cached_workspace_secrets("test-owner") == ()
+    assert _save(settings_client, "moonshot", "synthetic-implicit-model").status_code == 422
+    assert settings_client.get(PATH).json() == {"items": []}
+    saved, = _save(settings_client, "moonshot", "synthetic-moonshot", model="configured-kimi").json()["items"]
+    assert saved["connection_id"] == saved["provider"] == "moonshot"
+    assert saved["base_url"] == "https://api.moonshot.cn/v1"
+    workspace = "test-owner"
+    assert saved["configured"] is True
+    assert storage.cached_workspace_secrets(workspace) == ()
+    assert _save(settings_client, "moonshot", "synthetic-stale", model="other-model").status_code == 409
+    assert storage.cached_workspace_secrets(workspace) == ()
+    selection = _catalog_selection(saved)
+    selected = connections.resolve_llm_connection(workspace, selection, Settings())
+    assert selected.effective_llm_api_key == "synthetic-moonshot"
+    assert storage.cached_workspace_secrets(workspace) == ("synthetic-moonshot",)
+    assert storage.cached_workspace_secrets("test-other") == ()
+    assert settings_client.get(PATH, headers={"x-test-workspace": "test-other"}).json() == {"items": []}
+    with pytest.raises(connections.LlmConnectionSelectionError) as other:
+        connections.resolve_llm_connection("test-other", selection, Settings())
+    assert other.value.code == "llm_connection_changed"
+    assert "synthetic-moonshot" not in settings_client.get(PATH).text
+
+    with monkeypatch.context() as broken:
+        def cannot_publish(*_args):
+            raise OSError("fixture config publication interrupted")
+
+        broken.setattr(connections, "commit_prepared_workspace_config", cannot_publish)
+        failed = _save(settings_client, "moonshot", "synthetic-rolled-back", revision=saved["revision"],
+                       model="other-model", additional_models=["second-model"])
+        assert failed.status_code == 503
+        assert "synthetic-rolled-back" not in failed.text
+    assert settings_client.get(PATH).json() == {"items": [saved]}
+    assert storage.cached_workspace_secrets(workspace) == ("synthetic-moonshot",)
+    assert connections.resolve_llm_connection(workspace, selection, Settings()).effective_llm_api_key == "synthetic-moonshot"
+
+    removed = settings_client.post(PATH, json={"provider": "moonshot", "expected_revision": saved["revision"], "action": "delete"})
+    assert removed.status_code == 200
+    assert removed.json() == {"items": []}
+    assert storage.cached_workspace_secrets(workspace) == ()
+    assert storage.read_workspace_secret_fresh(workspace, storage.EXTRA_LLM_SECRET_FIELDS["moonshot"]) is None
+    with pytest.raises(connections.LlmConnectionSelectionError) as revoked:
+        connections.resolve_llm_connection(workspace, selection, Settings())
+    assert revoked.value.code == "llm_connection_changed"
+
+
+def test_anonymous_local_preserves_the_host_preset_and_does_not_read_a_key(settings_client, workspace_secrets_tool_double, monkeypatch):
+    saved, = _save(settings_client, "ollama", None, model="local-actually-installed").json()["items"]
+    assert saved["configured"] is True
+    assert saved["base_url"] == "http://127.0.0.1:11434/v1"
+    monkeypatch.setattr(connections, "read_workspace_secret", lambda *_args, **_kwargs: pytest.fail("unexpected key read"))
+    selection = connections.resolve_llm_connection("test-owner", _catalog_selection(saved), Settings(llm_api_key="do-not-reuse"))
+    assert selection.llm_allows_anonymous_local
+    assert selection.effective_llm_model == "local-actually-installed"
+    assert selection.effective_llm_api_key is None

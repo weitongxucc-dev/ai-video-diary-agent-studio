@@ -202,6 +202,9 @@ class ConversationHTTPAdapter:
         turns = self._conversations_for().usage_turns(workspace, self._member_for(request, workspace),
             start.isoformat(), (end + timedelta(days=1)).isoformat(), include_without_usage=failure_reason is not None)
 
+        return report_usage(turns, self._usage_visibility(request), group_by, selected, offset, limit, failure_reason)
+
+    def _usage_visibility(self, request):
         def visible(kind, identity):
             try:
                 self._validate_scope(request, kind, identity)
@@ -210,7 +213,13 @@ class ConversationHTTPAdapter:
                     return False
                 raise
             return True
-        return report_usage(turns, visible, group_by, selected, offset, limit, failure_reason)
+        return visible
+
+    def conversation_usage(self, conversation_id: str, request: Request):
+        workspace, member, row = self._owned_conversation(request, conversation_id)
+        self._validate_scope(request, row['scope_kind'], row['scope_id'])
+        turns = self._conversations_for().usage_turns(workspace, member, conversation_id=conversation_id)
+        return report_usage(turns, self._usage_visibility(request), 'conversation', None, 0, 0, cost_only=True)
 
     def get_conversation(self, conversation_id: str, request: Request):
         _workspace_id, _member_id, row = self._owned_conversation(request, conversation_id)
@@ -445,6 +454,8 @@ class ConversationHTTPAdapter:
         context = conversations.consumed_turn_request_context(target_id, conversation_id, workspace_id, member_id)
         if not context:
             raise HTTPException(status_code=404, detail='目标轮次不存在或当前不可访问。')
+        if context.get('kind') == 'context_compaction':
+            raise HTTPException(status_code=409, detail='正在整理对话。草稿已保留，可以稍后发送。')
         binding = dict(input_id=input_id, target_turn_id=target_id, message=payload.message, mode=payload.mode,
                        expected_draft_version=payload.expected_draft_version,
                        expected_reference_version=payload.expected_reference_version)
@@ -476,7 +487,8 @@ class ConversationHTTPAdapter:
         if context.get('kind') == 'task_progress' and task_id:
             context = {**context, 'kind': 'task'}
         reference = self._validate_reference(request, conversation['selected_reference'])
-        context = self._input_context(request, context, reference)
+        context = self._input_context(request, context, reference, conversation_id=conversation_id,
+                                      target_turn_id=target_id)
         context['expected_reference_version'] = payload.expected_reference_version
         try:
             item, _created = conversations.enqueue_input(conversation_id, workspace_id, member_id,
@@ -516,6 +528,16 @@ class ConversationHTTPAdapter:
             raise RuntimeError('Persisted assistant input receipt unavailable')
         return {'input': item, 'draft_version': expected_draft_version + 1}
 
+    def promote_input(self, conversation_id: str, input_id: str, request: Request):
+        workspace_id, member_id, conversation = self._owned_conversation(request, conversation_id)
+        self._validate_scope(request, conversation['scope_kind'], conversation['scope_id'])
+        try:
+            return self._conversations_for().promote_input(conversation_id, workspace_id, member_id, input_id)
+        except AssistantInputConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, '这条消息已无法打开。') from exc
+
     def withdraw_input(self, conversation_id: str, input_id: str, request: Request):
         workspace_id, member_id, _row = self._owned_conversation(request, conversation_id)
         try:
@@ -546,6 +568,10 @@ def build_conversation_router(adapter_for):
             selected: str | None = None, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
             failure_reason: DiagnosticReason | None = None):
         return adapter_for().usage(request, start, end, group_by, selected, offset, limit, failure_reason)
+
+    @router.get('/api/assistant/conversations/{conversation_id}/usage')
+    def get_conversation_usage(conversation_id: str, request: Request):
+        return adapter_for().conversation_usage(conversation_id, request)
 
     @router.get('/api/assistant/conversations/{conversation_id}', response_model=AssistantConversationResponse)
     def get_assistant_conversation(conversation_id: str, request: Request):
@@ -639,6 +665,10 @@ def build_conversation_router(adapter_for):
     @router.post('/api/assistant/conversations/{conversation_id}/inputs')
     def enqueue_assistant_input(conversation_id: str, request: Request, payload: AssistantConversationInputRequest):
         return adapter_for().enqueue_input(conversation_id, request, payload)
+
+    @router.post('/api/assistant/conversations/{conversation_id}/inputs/{input_id}/promote')
+    def promote_assistant_input(conversation_id: str, input_id: str, request: Request):
+        return adapter_for().promote_input(conversation_id, input_id, request)
 
     @router.post('/api/assistant/conversations/{conversation_id}/inputs/{input_id}/withdraw')
     def withdraw_assistant_input(conversation_id: str, input_id: str, request: Request):

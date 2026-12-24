@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "../ui/button";
@@ -57,39 +56,19 @@ export function failureCardData({ message, cause, knownReason, budgetReason, unk
   return {kind: "failure", title: "这次回复已中断", reason: knownReason ?? reason ?? "没有收到完整回复，暂时无法确认具体原因。", retained};
 }
 
-export function AssistantFailureCard({ data, original, restore, action }: {
-  data: FailureCardData; original?: string; restore?: () => void; action?: FailureAction;
+export function AssistantFailureCard({ data, recovery, action }: {
+  data: FailureCardData; recovery: React.ReactNode; action?: FailureAction;
 }) {
-  const [showOriginal, setShowOriginal] = useState(false);
-  const [copyNotice, setCopyNotice] = useState("");
-  const canRestore = Boolean(original && restore && data.kind !== "unknown");
-  const hasPrimary = Boolean(data.settings || action);
-  const recover = canRestore ? restore : () => { setShowOriginal(value => !value); setCopyNotice(""); };
-  async function copyOriginal() {
-    if (!original) return;
-    try { await navigator.clipboard.writeText(original); setCopyNotice("原要求已复制"); }
-    catch { setCopyNotice("未能复制，可以手动选中文字。"); }
-  }
-
   return <section className="assistant-card assistant-failure-card" data-assistant-card="failure" aria-label={data.title}>
     <div className="assistant-card-heading" role={data.kind === "unknown" || data.kind === "stopped" ? "status" : "alert"}>
       <p>{data.reason}</p>
     </div>
     {data.retained ? <p className="assistant-card-meta">{data.retained}</p> : null}
-    {data.settings || action || original ? <div className="assistant-card-actions">
+    {data.settings || action || recovery ? <div className="assistant-card-actions">
       {data.settings ? <Link className={buttonClassName({variant: "default", className: "assistant-card-primary"})}
         href={data.settings}>{data.kind === "budget" ? "查看费用设置" : "前往服务设置"}<ArrowUpRight aria-hidden="true"/></Link> : action ?
         <Button type="button" className="assistant-card-primary" aria-busy={action.working} disabled={action.working}
-          aria-haspopup={action.opensDialog ? "dialog" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</Button> : null}
-      {original && !hasPrimary ? <Button type="button" variant={hasPrimary ? "ghost" : "default"} onClick={recover}
-        className={hasPrimary ? "assistant-card-secondary" : "assistant-card-primary"}
-        aria-expanded={canRestore ? undefined : showOriginal}>
-        {canRestore ? "恢复到输入框" : showOriginal ? "收起原要求" : "查看原要求"}
-      </Button> : null}
-    </div> : null}
-    {showOriginal && original ? <div className="assistant-card-original">
-      <p>{original}</p><Button type="button" variant="ghost" onClick={() => void copyOriginal()}>复制原要求</Button>
-      {copyNotice ? <span role="status">{copyNotice}</span> : null}
+          aria-haspopup={action.opensDialog ? "dialog" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</Button> : recovery}
     </div> : null}
   </section>;
 }

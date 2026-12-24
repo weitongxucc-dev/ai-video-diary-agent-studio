@@ -218,6 +218,7 @@ class ReadMember:
 class ReadSettings:
     workspace_id: object
     selection: dict | None = None
+    conversation_id: str | None = None
 
 @dataclass(frozen=True)
 class SafeText:
@@ -588,6 +589,13 @@ class TaskAssistantTurnUseCase:
         }
         if payload.llm_connection is not None:
             request_context['llm_connection'] = payload.llm_connection
+        if previous_context is not None:
+            # These fields come from the receipt writer. Admission still compares
+            # the submitted selection and the rest of the original request.
+            for key in ('resolved_llm', 'implicit_llm_connection', 'goal_revision', 'source_input_id',
+                        'source_input_turn_id', 'goal_instruction'):
+                if key in previous_context:
+                    request_context[key] = previous_context[key]
         if payload.local_only:
             request_context['local_only'] = True
         if payload.protect_manual_timeline_draft:
@@ -627,6 +635,7 @@ class TaskAssistantTurnUseCase:
             request_context.update(stage=trusted_stage, selected_object_refs=sorted(trusted_refs), target_snapshot=target_snapshot)
         # Resolve once before consuming a new draft. A replay needs no live credential.
         selected = payload.llm_connection
+        play_local_clip = message.rstrip('。！!') == '回放刚才修改的片段'
         settings = None
         local_edit = None
         if previous_context is None and current_version is not None:
@@ -643,12 +652,21 @@ class TaskAssistantTurnUseCase:
                         task, {'member_id': member_id, 'local_diagnostic': local_diagnostic}, clip))
         if previous_context is None and payload.local_only and not local_edit:
             raise invalid_edit('local_edit_not_resolved')
-        if previous_context is None and selected is not None and not local_edit:
-            owner_workspace, owner_member, chat = yield ReadConversationOwner(str(payload.conversation_id))
-            if (owner_workspace, owner_member, chat['scope_kind'], chat['scope_id']) != (
-                    workspace_id, member_id, 'task', task_id):
+        if previous_context is None and not local_edit and (selected is not None or not play_local_clip):
+            conversation_id = str(payload.conversation_id)
+            owner_workspace, owner_member, chat = yield ReadConversationOwner(conversation_id)
+            if (owner_workspace, owner_member) != (workspace_id, member_id) or (
+                    (selected is not None or chat['scope_kind'] == 'task')
+                    and (chat['scope_kind'], chat['scope_id']) != ('task', task_id)):
                 raise TurnRejected(409, '这条对话不属于当前作品，请切回该作品的对话后发送。')
-            settings = yield ReadSettings(workspace_id, selected)
+            settings, snapshot = yield ReadSettings(workspace_id, selected, conversation_id)
+            if not play_local_clip:
+                if selected is None:
+                    request_context['implicit_llm_connection'] = snapshot
+                else:
+                    request_context['resolved_llm'] = {
+                        'provider': settings.effective_llm_provider, 'model': settings.effective_llm_model,
+                    }
         turn_id, created, _turn = (yield BeginTurn(
             str(payload.conversation_id), 'task', task_id, message, payload.client_request_id,
             payload.expected_draft_version, request_context, expected_reference_version=payload.expected_reference_version,
@@ -661,13 +679,12 @@ class TaskAssistantTurnUseCase:
             if payload.local_only:
                 return (yield ReplayTurn(turn_id, provider='local', model='本地编辑',
                                          draft_version=payload.expected_draft_version + 1))
-            if selected is not None:
-                return (yield ReplayTurn(turn_id, provider=selected['connection_id'], model=selected['model'],
-                                         draft_version=payload.expected_draft_version + 1))
-            replay_settings = (yield ReadSettings(workspace_id))
-            return (yield ReplayTurn(turn_id, provider=replay_settings.effective_llm_provider, model=replay_settings.effective_llm_model, draft_version=payload.expected_draft_version + 1))
+            provider, model = self._running_model_identity(
+                turn_id, str(payload.conversation_id), workspace_id, member_id, explicit=selected is not None)
+            return (yield ReplayTurn(turn_id, provider=provider, model=model,
+                                     draft_version=payload.expected_draft_version + 1))
         frozen_context = self._conversations_for().consumed_turn_request_context(turn_id, str(payload.conversation_id), workspace_id, member_id)
-        if message.rstrip('。！!') == '回放刚才修改的片段':
+        if play_local_clip:
             reply = '已收到片段回放请求。可在右侧播放器核对当前版本的回放状态。'
             response = (yield BuildTaskResponse({'reply': reply, 'provider': 'local', 'model': '本地回放',
                 'turn_id': turn_id, 'draft_version': payload.expected_draft_version + 1}))
@@ -677,8 +694,6 @@ class TaskAssistantTurnUseCase:
             return response
         trusted_refs = frozen_context.get('selected_object_refs', trusted_refs)
         material_selection = (frozen_context.get('target_snapshot') or {}).get('material_selection')
-        if settings is None and local_edit is None:
-            settings = yield ReadSettings(workspace_id, selected)
         if not local_edit and (blocker := clip_tail_blocker(message)):
             return (yield from self.finish(task_id, payload, turn_id, blocker, None, trusted_stage, settings=settings))
         try:
@@ -709,6 +724,20 @@ class TaskAssistantTurnUseCase:
                            and settings.effective_llm_provider == 'lmstudio')
         return (yield from self.finish(task_id, payload, turn_id, reply, None if runtime_receipt else preview, trusted_stage,
             runtime_receipt=runtime_receipt, referenced_shot=referenced_shot, settings=settings, local=local_edit))
+
+    def _running_model_identity(self, turn_id, conversation_id, workspace_id, member_id, *, explicit):
+        repository = self._conversations_for()
+        if explicit:
+            context = repository.consumed_turn_request_context(
+                turn_id, conversation_id, workspace_id, member_id, original=True)
+            if binding := context.get('resolved_llm'):
+                return binding['provider'], binding['model']
+        # Old receipts and requests without a selection may only have run evidence.
+        turn = repository.get_turn(turn_id)
+        attempts = ((turn or {}).get('result') or {}).get('model_attempts') or []
+        identities = {(attempt.get('provider'), attempt.get('model')) for attempt in attempts
+                      if attempt.get('provider') not in (None, '', 'default') and attempt.get('model')}
+        return identities.pop() if len(identities) == 1 else ('', '')
 
     def has_accepted_execution(self, workspace_id, task_id, member_id, conversation_id, turn_id, input_id):
         try:

@@ -408,7 +408,7 @@ describe("draft persistence through page exit", () => {
       scope_id === saved.scope_id ? saved : second);
     api.updateAssistantConversation.mockImplementation(async (_id, update) => {
       if (update.expected_draft_version !== saved.draft_version) {
-        throw new CreationPlanApiError(409, null, "另一窗口已保存");
+        throw new CreationPlanApiError(409, "assistant_draft_conflict", "另一窗口已保存");
       }
       saved = { ...saved, draft_text: update.draft_text, draft_version: saved.draft_version + 1 };
       return saved;
@@ -424,7 +424,10 @@ describe("draft persistence through page exit", () => {
       result.current.setDraftText("未同步的旧编辑");
       window.dispatchEvent(new Event("pagehide"));
     });
-    await waitFor(() => expect(result.current.error).toBe("另一窗口已保存"));
+    await waitFor(() => expect(result.current.draftError).toMatch(/草稿未保存.*核对/));
+    expect(result.current.error).not.toContain("另一窗口已保存");
+    expect(result.current.draftText).toBe("未同步的旧编辑");
+    expect(saved.draft_text).toBe("另一窗口的草稿");
     rerender({ scopeId: second.scope_id });
     await waitFor(() => expect(result.current.conversation?.id).toBe(second.id));
     rerender({ scopeId: saved.scope_id });

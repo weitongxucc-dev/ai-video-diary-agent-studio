@@ -24,6 +24,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from weakref import WeakValueDictionary
 
+from app.assistant.provider_catalog import PROVIDER_CATALOG
 from app.config import Settings, runtime_env_file_path
 
 # The default connection and its recovery record select only these legacy slots.
@@ -32,6 +33,13 @@ EXTRA_LLM_SECRET_FIELDS = {
     "deepseek": "extra_llm_deepseek_api_key",
     "minimax": "extra_llm_minimax_api_key",
 }
+# Stable extra slots are derived only from host-owned presets. Keep the two
+# legacy credential field names and never accept a caller-supplied field name.
+EXTRA_LLM_SECRET_FIELDS.update({
+    provider: f"llm_extra_{provider}_api_key"
+    for provider, spec in PROVIDER_CATALOG.items()
+    if spec.auth == "api_key" and spec.base_url.startswith("https://") and provider not in EXTRA_LLM_SECRET_FIELDS
+})
 _STORED_SECRET_FIELDS = (*WORKSPACE_SECRET_FIELDS, *EXTRA_LLM_SECRET_FIELDS.values())
 
 # 快照里允许出现的非密钥字段。写入前按这张名单过滤，密钥字段永远写不进去。
@@ -40,6 +48,7 @@ WORKSPACE_CONFIG_FIELDS = (
 )
 
 _CONFIG_ROOT_ENV = "AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT"
+_READ_ONLY_CONFIG_ROOT_ENV = "AI_VIDEO_DIARY_READ_ONLY_WORKSPACE_CONFIG_ROOT"
 _KEYCHAIN_ENV = "AI_VIDEO_DIARY_KEYCHAIN_PATH"
 _SERVICE_PREFIX = "ai-video-diary.workspace-secret"
 _SECURITY_INPUT_BUFFER = 4096
@@ -55,6 +64,7 @@ _connection_locks: WeakValueDictionary[str, threading.RLock] = WeakValueDictiona
 _secret_cache: dict[tuple[str, str], str] = {}
 # Last results from authorized access in this process. Page reads never refresh them.
 _secret_observations: dict[tuple[str, str], str] = {}
+_read_only_observation_revisions: dict[tuple[str, str], str] = {}
 
 
 def workspace_connection_lock(workspace_id: str) -> threading.RLock:
@@ -82,8 +92,43 @@ class WorkspaceCredentialRecoveryRequired(WorkspaceSecretStoreError):
         super().__init__(f"{self.message}{self.repair_action}")
 
 
+class WorkspaceDefaultConnectionIncomplete(WorkspaceSecretStoreError):
+    def __init__(self) -> None:
+        super().__init__("原版的默认文字服务连接不完整。请在原版中核对连接。")
+
+
+class WorkspaceConnectionsReadOnly(WorkspaceSecretStoreError):
+    code = "llm_connections_read_only"
+    message = "试用版使用已有的文字服务连接。请在原版中更改连接。"
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
+def read_only_workspace_config_enabled() -> bool:
+    return _READ_ONLY_CONFIG_ROOT_ENV in os.environ
+
+
+def require_workspace_connections_writable() -> None:
+    if read_only_workspace_config_enabled():
+        raise WorkspaceConnectionsReadOnly()
+
+
+def require_read_only_local_workspace(workspace_id: str, base: Settings | None = None) -> None:
+    if read_only_workspace_config_enabled() and (
+        workspace_id != "local" or os.getenv("SUPABASE_URL") or os.getenv("SUPABASE_PUBLISHABLE_KEY")
+        or (base is not None and (base.supabase_url or base.supabase_publishable_key))
+    ):
+        raise WorkspaceSecretStoreError("试用连接仅能在本机工作区使用。")
+
+
 def workspace_config_root() -> Path:
     """工作区配置根目录。没显式配置时贴在 dotenv 旁边，不进仓库。"""
+    if read_only_workspace_config_enabled():
+        root = Path(os.environ[_READ_ONLY_CONFIG_ROOT_ENV]).expanduser()
+        if not root.is_absolute() or not root.is_dir():
+            raise WorkspaceSecretStoreError("暂时无法读取原版的连接配置。请在原版中核对连接。")
+        return root
     override = os.getenv(_CONFIG_ROOT_ENV)
     if override:
         return Path(override).expanduser()
@@ -91,7 +136,15 @@ def workspace_config_root() -> Path:
 
 
 def workspace_config_path(workspace_id: str) -> Path:
-    return workspace_config_root() / _safe_segment(workspace_id) / "config.json"
+    require_read_only_local_workspace(workspace_id)
+    directory = workspace_config_root() / _safe_segment(workspace_id)
+    if read_only_workspace_config_enabled() and (directory.is_symlink() or not directory.is_dir()):
+        raise WorkspaceSecretStoreError("暂时无法读取原版的连接配置。请在原版中核对连接。")
+    return directory / "config.json"
+
+
+def extra_workspace_connection_path(workspace_id: str, provider: str) -> Path:
+    return workspace_config_path(workspace_id).with_name(f"llm-extra-{provider}.json")
 
 
 def _safe_segment(workspace_id: str) -> str:
@@ -110,6 +163,10 @@ def _keychain_args() -> list[str]:
     `security` 的钥匙串是位置参数，不是 `-k`。
     """
     keychain = os.getenv(_KEYCHAIN_ENV)
+    if read_only_workspace_config_enabled() and (
+        not keychain or not Path(keychain).is_absolute() or not Path(keychain).is_file()
+    ):
+        raise WorkspaceSecretStoreError("暂时无法读取原版保存的密钥。请在原版中核对连接。")
     return [keychain] if keychain else []
 
 
@@ -176,6 +233,7 @@ def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
     """把一把密钥写进系统钥匙串。失败即抛错，调用方不得退回明文。"""
     if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
+    require_workspace_connections_writable()
     command = _secret_write_line(workspace_id, field, value)
     result = _run_security(["-i"], command_input=command)
     _require_write(result, "保存")
@@ -187,23 +245,51 @@ def save_workspace_secret(workspace_id: str, field: str, value: str) -> None:
 def read_workspace_secret(workspace_id: str, field: str, *, fresh: bool = False) -> str | None:
     if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
-    if not fresh:
+    read_only = read_only_workspace_config_enabled()
+    if not fresh and not read_only:
         with _lock:
             cached = _secret_cache.get((workspace_id, field))
         if cached is not None:
             return cached
     value = read_workspace_secret_fresh(workspace_id, field)
-    if not value:
-        return None
     with _lock:
-        _secret_cache[(workspace_id, field)] = value
+        if value:
+            _secret_cache[(workspace_id, field)] = value
+        elif read_only:
+            _secret_cache.pop((workspace_id, field), None)
     return value
+
+
+def _read_only_credential_revision(workspace_id: str, field: str) -> str:
+    if field in WORKSPACE_SECRET_FIELDS:
+        config = workspace_config_path(workspace_id)
+        recovery = _credential_recovery_path(workspace_id)
+        fields = frozenset(WORKSPACE_SECRET_FIELDS)
+    else:
+        provider = next(provider for provider, name in EXTRA_LLM_SECRET_FIELDS.items() if name == field)
+        config = extra_workspace_connection_path(workspace_id, provider)
+        recovery = config.with_suffix(".recovery.json")
+        fields = frozenset({field})
+    revision = workspace_config_revision(workspace_id, config, recovery)
+    if revision is None:
+        raise WorkspaceSecretStoreError("暂时无法核对原版的连接配置。请稍后再试。")
+    if pending_credential_recovery(recovery, fields):
+        raise WorkspaceCredentialRecoveryRequired()
+    if field in WORKSPACE_SECRET_FIELDS:
+        load_workspace_config(workspace_id)
+    elif not config.is_file():
+        raise WorkspaceSecretStoreError("暂时无法核对原版的连接配置。请稍后再试。")
+    if workspace_config_revision(workspace_id, config, recovery) != revision:
+        raise WorkspaceSecretStoreError("原版的连接已变化。请重新核对后再试。")
+    return revision
 
 
 def read_workspace_secret_fresh(workspace_id: str, field: str, *, recoverable: bool = False) -> str | None:
     """Read the owned backend without using or populating the cache."""
     if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
+    revision = _read_only_credential_revision(workspace_id, field) if read_only_workspace_config_enabled() else None
+    identity = (workspace_id, field)
     try:
         result = _run_security([
             "find-generic-password",
@@ -216,19 +302,36 @@ def read_workspace_secret_fresh(workspace_id: str, field: str, *, recoverable: b
         value = None if _is_item_not_found(result) else result.stdout.strip("\n")
         if recoverable and value is not None and (not value.strip() or result.stdout not in (value, value + "\n")):
             raise WorkspaceSecretStoreError("无法确认可恢复的原密钥，配置未保存。")
+        if revision is not None and revision != _read_only_credential_revision(workspace_id, field):
+            raise WorkspaceSecretStoreError("原版的连接已变化。请重新核对后再试。")
     except WorkspaceSecretStoreError:
         with _lock:
-            _secret_observations[(workspace_id, field)] = "unavailable"
+            _read_only_observation_revisions.pop(identity, None)
+            _secret_observations[identity] = "unavailable"
         raise
     with _lock:
-        _secret_observations[(workspace_id, field)] = "present" if value else "missing"
+        if revision is not None:
+            _read_only_observation_revisions[identity] = revision
+        else:
+            _read_only_observation_revisions.pop(identity, None)
+        _secret_observations[identity] = "present" if value else "missing"
     return value
 
 
-def workspace_secret_observation(workspace_id: str, field: str) -> bool | None:
+def _secret_observation(workspace_id: str, field: str, revision: str | None) -> str:
+    """Call under the cache lock. Shared settings reuse only matching observations."""
+    identity = (workspace_id, field)
+    if read_only_workspace_config_enabled() and (
+        revision is None or _read_only_observation_revisions.get(identity) != revision
+    ):
+        return "unknown"
+    return _secret_observations.get(identity, "unknown")
+
+
+def workspace_secret_observation(workspace_id: str, field: str, revision: str | None = None) -> bool | None:
     """Return process-local knowledge without resolving a credential."""
     with _lock:
-        status = _secret_observations.get((workspace_id, field))
+        status = _secret_observation(workspace_id, field, revision)
     return {"present": True, "missing": False}.get(status)
 
 
@@ -239,6 +342,7 @@ def delete_workspace_secret(workspace_id: str, field: str) -> bool:
     """
     if field not in _STORED_SECRET_FIELDS:
         raise ValueError(f"不是本单范围内的文字服务密钥：{field}")
+    require_workspace_connections_writable()
     result = _run_security([
         "delete-generic-password",
         "-a", workspace_id,
@@ -268,9 +372,19 @@ def _workspace_config_fields(
 def load_workspace_config(workspace_id: str) -> dict[str, str]:
     """读工作区配置快照。文件不存在就是空配置，不是错误。"""
     path = workspace_config_path(workspace_id)
-    if not path.exists():
-        return {}
-    return _workspace_config_fields(json.loads(path.read_text(encoding="utf-8")))
+    if not read_only_workspace_config_enabled():
+        if not path.exists():
+            return {}
+        return _workspace_config_fields(json.loads(path.read_text(encoding="utf-8")))
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise WorkspaceDefaultConnectionIncomplete()
+        config = _workspace_config_fields(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        raise WorkspaceDefaultConnectionIncomplete() from exc
+    if not all(config.get(field, "").strip() for field in ("llm_provider", "llm_base_url", "llm_model")):
+        raise WorkspaceDefaultConnectionIncomplete()
+    return config
 
 
 @dataclass
@@ -340,6 +454,7 @@ def record_workspace_credential_recovery(workspace_id: str, fields: frozenset[st
 
 
 def record_credential_recovery(path: Path, config_path: Path, fields: frozenset[str], *, verified: bool = False) -> None:
+    require_workspace_connections_writable()
     if verified:
         try:
             with config_path.open("rb") as config:
@@ -364,6 +479,19 @@ def record_credential_recovery(path: Path, config_path: Path, fields: frozenset[
         _sync_workspace_directory(path.parent.parent)
 
 
+def observe_workspace_connection(workspace_id: str, observe) -> tuple[Settings, str | None]:
+    """Pair the observation with its generation without waiting for credential access."""
+    lock = workspace_connection_lock(workspace_id)
+    if not lock.acquire(blocking=False):
+        return observe(workspace_id), None
+    try:
+        revision = workspace_connection_revision(workspace_id)
+        observed = observe(workspace_id)
+        return observed, revision if revision == workspace_connection_revision(workspace_id) else None
+    finally:
+        lock.release()
+
+
 def workspace_connection_revision(workspace_id: str) -> str | None:
     """Identify the workspace config generation using filesystem metadata only."""
     return workspace_config_revision(
@@ -373,6 +501,13 @@ def workspace_connection_revision(workspace_id: str) -> str | None:
 
 def workspace_config_revision(workspace_id: str, *paths: Path) -> str | None:
     identities = []
+    if read_only_workspace_config_enabled():
+        # The original app can create and remove a recovery marker without
+        # leaving a changed file behind. Include the workspace directory epoch.
+        directory = workspace_config_path(workspace_id).parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode):
+            return None
+        identities.append((directory.st_dev, directory.st_ino, directory.st_mtime_ns, directory.st_ctime_ns))
     for path in paths:
         try:
             info = path.lstat()
@@ -418,6 +553,7 @@ def prepare_workspace_config(workspace_id: str, fields: dict[str, str]) -> Prepa
 
 
 def prepare_owned_workspace_config(path: Path, allowed_fields: tuple[str, ...], fields: dict[str, str]) -> PreparedWorkspaceConfig:
+    require_workspace_connections_writable()
     rejected = sorted(key for key in fields if key in _STORED_SECRET_FIELDS)
     if rejected:
         raise WorkspaceSecretStoreError(
@@ -438,6 +574,7 @@ def prepare_owned_workspace_config(path: Path, allowed_fields: tuple[str, ...], 
 
 
 def commit_prepared_workspace_config(prepared: PreparedWorkspaceConfig) -> None:
+    require_workspace_connections_writable()
     if _workspace_config_file_state(prepared.path) != prepared.original:
         raise RuntimeError("workspace config changed before save")
     prepared.attempted = True
@@ -447,6 +584,7 @@ def commit_prepared_workspace_config(prepared: PreparedWorkspaceConfig) -> None:
 
 
 def restore_prepared_workspace_config(prepared: PreparedWorkspaceConfig) -> None:
+    require_workspace_connections_writable()
     if not prepared.attempted:
         return
     current = _workspace_config_file_state(prepared.path)
@@ -476,6 +614,7 @@ def restore_prepared_workspace_config(prepared: PreparedWorkspaceConfig) -> None
 
 
 def discard_prepared_workspace_config(prepared: PreparedWorkspaceConfig) -> None:
+    require_workspace_connections_writable()
     current = _workspace_config_file_state(prepared.temporary)
     if current is not None:
         if current != prepared.staged:
@@ -509,6 +648,7 @@ class PreparedWorkspaceSecrets:
 
 
 def prepare_workspace_secret_changes(workspace_id: str, updates: dict[str, str | None]) -> PreparedWorkspaceSecrets:
+    require_workspace_connections_writable()
     for name, value in updates.items():
         if name not in _STORED_SECRET_FIELDS:
             raise ValueError(f"不是本单范围内的文字服务密钥：{name}")
@@ -527,6 +667,7 @@ def prepare_workspace_secret_changes(workspace_id: str, updates: dict[str, str |
 
 
 def commit_prepared_workspace_secrets(prepared: PreparedWorkspaceSecrets) -> None:
+    require_workspace_connections_writable()
     for name, value in prepared.updates.items():
         if read_workspace_secret_fresh(prepared.workspace_id, name) != prepared.originals[name]:
             raise WorkspaceSecretStoreError("密钥在保存前已变化，配置未保存。")
@@ -542,6 +683,7 @@ def commit_prepared_workspace_secrets(prepared: PreparedWorkspaceSecrets) -> Non
 
 
 def restore_prepared_workspace_secrets(prepared: PreparedWorkspaceSecrets) -> None:
+    require_workspace_connections_writable()
     failures = []
     for name in reversed(prepared.attempted):
         previous = prepared.originals[name]
@@ -593,7 +735,12 @@ def workspace_settings(
     配置和明文密钥不叠进来——它们没有工作区归属，叠进来就等于把一把没有归属的
     旧密钥分给了这个工作区。
     """
+    require_read_only_local_workspace(workspace_id, base)
+    read_only = read_only_workspace_config_enabled()
     with workspace_connection_lock(workspace_id):
+        revision = workspace_connection_revision(workspace_id) if read_only else None
+        if read_only and revision is None:
+            raise WorkspaceSecretStoreError("暂时无法核对原版的连接配置。请稍后再试。")
         if pending_workspace_credential_recovery(workspace_id):
             raise WorkspaceCredentialRecoveryRequired()
         settings = _workspace_connection_settings(workspace_id, base)
@@ -601,11 +748,15 @@ def workspace_settings(
             field: value for field in WORKSPACE_SECRET_FIELDS
             if (value := read_workspace_secret(workspace_id, field))
         }
+        if read_only and workspace_connection_revision(workspace_id) != revision:
+            raise WorkspaceSecretStoreError("原版的连接已变化。请重新核对后再试。")
     return WorkspaceSettings(workspace_id=workspace_id,
                              settings=replace(settings, llm_connection_origin="default", **secrets))
 
 
-def _workspace_connection_settings(workspace_id: str, base: Settings | None) -> Settings:
+def _workspace_connection_settings(
+    workspace_id: str, base: Settings | None, *, observe: bool = False,
+) -> Settings:
     defaults = replace(
         base or Settings.from_env(),
         llm_provider=None,
@@ -619,19 +770,30 @@ def _workspace_connection_settings(workspace_id: str, base: Settings | None) -> 
         deepseek_api_key_observation=None,
         deepseek_model=Settings.deepseek_model,
     )
-    return replace(defaults, **load_workspace_config(workspace_id))
+    try:
+        config = load_workspace_config(workspace_id)
+    except WorkspaceDefaultConnectionIncomplete:
+        if not observe:
+            raise
+        return replace(defaults, llm_api_key_observation="unavailable", deepseek_api_key_observation="unavailable")
+    return replace(defaults, **config)
 
 
 def observed_workspace_settings(workspace_id: str, base: Settings | None = None) -> Settings:
     """Project the current config and existing credential observations without a Keychain read."""
+    require_read_only_local_workspace(workspace_id, base)
+    read_only = read_only_workspace_config_enabled()
+    revision = workspace_connection_revision(workspace_id) if read_only else None
+    if read_only and revision is None:
+        raise WorkspaceSecretStoreError("暂时无法核对原版的连接配置。请稍后再试。")
     connection_lock = workspace_connection_lock(workspace_id)
     if not connection_lock.acquire(blocking=False):
         # An observation must not wait for the credential backend, or reuse the
         # cached verification while the configuration and keys may be changing.
-        return replace(_workspace_connection_settings(workspace_id, base),
+        return replace(_workspace_connection_settings(workspace_id, base, observe=True),
                        llm_api_key_observation="unknown", deepseek_api_key_observation="unknown")
     try:
-        settings = _workspace_connection_settings(workspace_id, base)
+        settings = _workspace_connection_settings(workspace_id, base, observe=True)
         if pending_workspace_credential_recovery(workspace_id):
             recovery = WorkspaceCredentialRecoveryRequired
             return replace(settings, llm_api_key_observation="unavailable", deepseek_api_key_observation="unavailable",
@@ -640,8 +802,12 @@ def observed_workspace_settings(workspace_id: str, base: Settings | None = None)
                     "cause": recovery.code, "detail": recovery.message, "repair_action": recovery.repair_action,
                     "observed_at": "",
                 }))
+        if read_only and workspace_connection_revision(workspace_id) != revision:
+            raise WorkspaceSecretStoreError("原版的连接已变化。请重新核对后再试。")
+        if read_only and settings.llm_provider is None:
+            return settings
         with _lock:
-            observations = {field: _secret_observations.get((workspace_id, field), "unknown")
+            observations = {field: _secret_observation(workspace_id, field, revision)
                             for field in WORKSPACE_SECRET_FIELDS}
             # A prior model result is only reusable with the same known credential.
             cached = {field: _secret_cache.get((workspace_id, field)) for field, state in observations.items()

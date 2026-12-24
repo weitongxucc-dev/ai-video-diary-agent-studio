@@ -19,6 +19,10 @@ GOAL_TERMINAL_STATUSES = {"invalidated", "no_progress", "limit_reached",
 _EXPLICIT_RENDER_WAIT = "await_explicit_render_after_device_refusal"
 
 
+# Compaction occupies a running turn for admission and billing, but is not a chat message.
+_CHAT_TURN = "json_extract(t.result_json, '$.kind') IS NOT 'context_compaction'"
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -195,7 +199,8 @@ class ConversationRepository:
                     or current["selected_reference"] is not None):
                 return None
             last = conn.execute(
-                "SELECT id FROM assistant_conversation_turns WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1",
+                f"SELECT id FROM assistant_conversation_turns t WHERE conversation_id=? AND {_CHAT_TURN} "
+                "ORDER BY sequence DESC LIMIT 1",
                 (conversation_id,),
             ).fetchone()
             if not last or last["id"] != last_turn_id:
@@ -265,6 +270,35 @@ class ConversationRepository:
                 return self._conversation(row)
             return self._insert_current(conn, workspace_id, member_id, scope_kind, scope_id)
 
+    def begin_context_compaction(self, *, workspace_id, member_id, conversation_id, request_id,
+                                 session_id, before_entry_id, source_entry_id, binding):
+        from app.assistant.context_compaction_repository import begin_context_compaction
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return begin_context_compaction(
+                conn, workspace_id=workspace_id, member_id=member_id, conversation_id=conversation_id,
+                request_id=request_id, session_id=session_id, before_entry_id=before_entry_id,
+                source_entry_id=source_entry_id, binding=binding,
+            )
+
+    def read_context_compaction(self, *, workspace_id, member_id, conversation_id, request_id=None,
+                                session_id=None, source_entry_id=None):
+        from app.assistant.context_compaction_repository import read_context_compaction
+        with self._connect() as conn:
+            return read_context_compaction(conn, workspace_id=workspace_id, member_id=member_id,
+                                           conversation_id=conversation_id, request_id=request_id,
+                                           session_id=session_id, source_entry_id=source_entry_id)
+
+    def finish_context_compaction(self, *, workspace_id, member_id, conversation_id, request_id,
+                                  outcome, compaction_entry_id=None, reason=None):
+        from app.assistant.context_compaction_repository import finish_context_compaction
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return finish_context_compaction(
+                conn, workspace_id=workspace_id, member_id=member_id, conversation_id=conversation_id,
+                request_id=request_id, outcome=outcome, compaction_entry_id=compaction_entry_id, reason=reason,
+            )
+
     def reserve_model_attempt(self, workspace_id, member_id, conversation_id, turn_id, admission, event, *, detailed=False):
         # The transport cannot start until this transaction durably commits.
         if admission is None:
@@ -302,8 +336,14 @@ class ConversationRepository:
             conn.execute("UPDATE assistant_conversation_turns SET result_json=? WHERE id=?",
                          (json.dumps(result, ensure_ascii=False), turn_id))
 
-    def usage_turns(self, workspace_id, member_id, start, end, include_without_usage=False):
-        """Select accounting fields and structured diagnostic markers, without message bodies."""
+    def usage_turns(self, workspace_id, member_id, start=None, end=None, include_without_usage=False, *, conversation_id=None):
+        """Read a reporting period or one conversation's lifetime in a single snapshot."""
+        if conversation_id is not None:
+            predicate, params = 'c.id=?', (conversation_id,)
+        elif start is not None and end is not None:
+            predicate, params = 't.created_at>=? AND t.created_at<?', (start, end)
+        else:
+            raise ValueError('A date range or a conversation is required')
         with self._connect() as conn:
             # Read the turn and any independently committed job locator in one snapshot.
             conn.execute("BEGIN")
@@ -479,8 +519,8 @@ class ConversationRepository:
                 WHERE c.workspace_id=? AND c.member_id=? AND t.sequence>0
                   AND (json_type(t.result_json,'$.model_attempts')='array'
                        OR json_type(t.result_json,'$.usage_status')='text' OR ?)
-                  AND t.created_at>=? AND t.created_at<? ORDER BY t.created_at DESC, t.id
-            """, (workspace_id, member_id, include_without_usage, start, end))
+                  AND """ + predicate + " ORDER BY t.created_at DESC, t.id",
+                (workspace_id, member_id, include_without_usage, *params))
             turns = [dict(row) for row in rows]
             self._prefer_execution_locators(conn, {row["turn_id"]: row for row in turns if row["reply_only"]})
             return turns
@@ -657,23 +697,35 @@ class ConversationRepository:
         with self._connect() as conn:
             return list_inputs(conn, conversation_id, workspace_id, member_id)
 
+    def promote_input(self, conversation_id, workspace_id, member_id, input_id):
+        from app.assistant.inputs import promote_input
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return promote_input(conn, conversation_id=conversation_id, workspace_id=workspace_id,
+                                 member_id=member_id, input_id=input_id)
+
     def pending_input_candidates(self, *, limit=8):
-        """Inputs on finished turns, ordered by their durable receive order."""
+        """Find eligible inputs on finished turns, preserving receive order within each priority."""
         with self._connect() as conn:
             rows=conn.execute("SELECT t.id,t.conversation_id,c.workspace_id,c.member_id,e.value "
                 "FROM assistant_conversation_turns t JOIN assistant_conversations c ON c.id=t.conversation_id "
                 "JOIN json_each(t.events_json) e WHERE t.status!='running' "
-                "AND json_extract(e.value,'$.type')='assistant_input' AND (json_extract(e.value,'$.status')='accepted' "
+                "AND COALESCE(json_extract(t.result_json,'$.kind'),'')!='context_compaction' "
+                "AND json_extract(e.value,'$.type')='assistant_input' "
+                "AND ((t.status!='stopped' AND json_extract(e.value,'$.status')='accepted') "
                 "OR (json_extract(e.value,'$.status')='consumed' AND json_extract(e.value,'$.reason')='read_original_input_request')) "
                 "AND NOT EXISTS (SELECT 1 FROM assistant_conversation_turns active "
                 "WHERE active.conversation_id=t.conversation_id AND active.status='running') "
-                "ORDER BY t.created_at,t.sequence,e.key LIMIT ?",(limit,)).fetchall()
+                "ORDER BY t.created_at,t.sequence,CASE json_extract(e.value,'$.delivery_mode') WHEN 'steer' THEN 0 ELSE 1 END,e.key LIMIT ?",
+                (limit,)).fetchall()
             candidates=[]
             for row in rows:
                 root=self._goal_root(conn,row['id'])
                 if root is not None:
                     item=json.loads(row['value'])
                     if item['status']=='consumed' and root['goal'].get('source_input_id')!=item['input_id']:
+                        continue
+                    if item['status']=='accepted' and root['goal'].get('waiting_reason')=='user_stopped':
                         continue
                     candidates.append({'root':root,'source_turn_id':row['id'],'input':item,
                         'reconcile_only':item['status']=='consumed',
@@ -683,6 +735,7 @@ class ConversationRepository:
 
     def claim_pending_goal_input(self, candidate, *, validate, seal):
         """Claim a received input once in the existing goal/turn transaction."""
+        from app.assistant.inputs import is_compaction_turn, mark_input_consumed
         with self._connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             root=self._goal_root(conn,candidate['source_turn_id'])
@@ -693,8 +746,11 @@ class ConversationRepository:
             if conn.execute("SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? AND status='running'",
                     (root['conversation_id'],)).fetchone():
                         return None
-            row=conn.execute('SELECT events_json FROM assistant_conversation_turns WHERE id=?',
+            row=conn.execute('SELECT status,result_json,events_json FROM assistant_conversation_turns WHERE id=?',
                 (candidate['source_turn_id'],)).fetchone()
+            if (row is None or row['status'] in {'running', 'stopped'} or is_compaction_turn(row)
+                    or root['goal'].get('waiting_reason') == 'user_stopped'):
+                return None
             events=json.loads(row['events_json'])
             item=next((e for e in events if e.get('type')=='assistant_input' and e['input_id']==candidate['input']['input_id']),None)
             if item is None or item['status']!='accepted':
@@ -702,7 +758,7 @@ class ConversationRepository:
             context=validate(conn,item,root['goal'])
             turn_id=str(uuid5(NAMESPACE_URL,'yaohe-input:'+root['conversation_id']+':'+item['input_id']))
             now=_now()
-            item.update(status='consumed',reason=None,delivery_turn_id=turn_id,updated_at=now)
+            mark_input_consumed(events, item, delivery_turn_id=turn_id)
             conn.execute('UPDATE assistant_conversation_turns SET events_json=?,updated_at=? WHERE id=?',
                 (json.dumps(events,ensure_ascii=False),now,candidate['source_turn_id']))
             goal={**root['goal'],'revision':root['goal'].get('revision',0)+1,'source_input_id':item['input_id'],
@@ -1271,7 +1327,8 @@ class ConversationRepository:
                 "SELECT request_context_json FROM assistant_conversation_request_receipts WHERE client_request_id=? AND conversation_id=? AND workspace_id=? AND member_id=? AND outcome='consumed'",
                 (client_request_id, conversation_id, workspace_id, member_id),
             ).fetchone()
-        return json.loads(row["request_context_json"]) if row else None
+        context = json.loads(row["request_context_json"]) if row else None
+        return None if context and context.get("kind") == "context_compaction" else context
 
     def get_request_receipt(self, client_request_id: str, conversation_id: str, workspace_id: str, member_id: str) -> dict | None:
         """Reconcile the original submitted request, independent of current draft/target."""
@@ -1286,6 +1343,8 @@ class ConversationRepository:
         if row is None:
             return None
         context = json.loads(row["request_context_json"])
+        if context.get("kind") == "context_compaction":
+            return None
         return {"client_request_id": row["client_request_id"], "conversation_id": row["conversation_id"],
             "user_message": row["user_message"], "request_context": context,
             "expected_draft_version": row["expected_draft_version"],
@@ -2644,7 +2703,7 @@ class ConversationRepository:
 
     def get_turn(self, turn_id: str) -> dict | None:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM assistant_conversation_turns WHERE id=?", (turn_id,))
+            rows = conn.execute(f"SELECT t.* FROM assistant_conversation_turns t WHERE id=? AND {_CHAT_TURN}", (turn_id,))
             return next(iter(self._read_turns(conn, rows)), None)
 
     def update_completed_plan_preview(self, turn_id: str, plan_preview: dict) -> bool:
@@ -3042,6 +3101,10 @@ class ConversationRepository:
                 "AND json_extract(r.request_context_json,'$.kind')='script_generation')").fetchall()
             for row in rows:
                 context = json.loads(row["request_context_json"] or "{}")
+                if context.get("kind") == "context_compaction":
+                    from app.assistant.context_compaction_repository import recover_interrupted_context_compaction
+                    recover_interrupted_context_compaction(conn, turn_id=row["id"])
+                    continue
                 if context.get("kind") == "script_generation":
                     if recover_user_action is None:
                         raise RuntimeError("原按钮请求恢复需要业务 owner 同事务收口")
@@ -3060,28 +3123,30 @@ class ConversationRepository:
                         adopted_input_id=self._adopted_goal_input_id(conn,row['id'],json.loads(current_events))), ensure_ascii=False), now, row["id"]))
             conn.execute(
                 "UPDATE assistant_conversations SET updated_at=? WHERE id IN "
-                "(SELECT DISTINCT conversation_id FROM assistant_conversation_turns WHERE updated_at=? AND status='failed')",
+                "(SELECT DISTINCT conversation_id FROM assistant_conversation_turns t "
+                f"WHERE updated_at=? AND status='failed' AND {_CHAT_TURN})",
                 (now, now),
             )
         return len(rows)
 
     def list_turns(self, conversation_id: str, *, include_request_ids: bool = False) -> list[dict]:
-        query = "SELECT t.* FROM assistant_conversation_turns t WHERE t.conversation_id=? ORDER BY t.sequence ASC"
+        query = "SELECT t.* FROM assistant_conversation_turns t "
         if include_request_ids:
             query = (
                 "SELECT t.*,r.client_request_id FROM assistant_conversation_turns t "
                 "JOIN assistant_conversations c ON c.id=t.conversation_id "
                 "LEFT JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id "
                 "AND r.conversation_id=c.id AND r.workspace_id=c.workspace_id AND r.member_id=c.member_id "
-                "AND r.outcome='consumed' WHERE t.conversation_id=? ORDER BY t.sequence ASC"
+                "AND r.outcome='consumed' "
             )
+        query += f"WHERE t.conversation_id=? AND {_CHAT_TURN} ORDER BY t.sequence ASC"
         with self._connect() as conn:
             return self._read_turns(conn, conn.execute(query, (conversation_id,)))
 
     def has_turns(self, conversation_id: str) -> bool:
         with self._connect() as conn:
             return conn.execute(
-                "SELECT 1 FROM assistant_conversation_turns WHERE conversation_id=? LIMIT 1",
+                f"SELECT 1 FROM assistant_conversation_turns t WHERE conversation_id=? AND {_CHAT_TURN} LIMIT 1",
                 (conversation_id,),
             ).fetchone() is not None
 
@@ -3115,6 +3180,8 @@ class ConversationRepository:
                 "WHERE r.turn_id=? AND r.conversation_id=? AND r.workspace_id=? AND r.member_id=? AND r.outcome='consumed'",
                 (turn_id, conversation_id, workspace_id, member_id)).fetchone()
         context = json.loads(receipt['request_context_json']) if receipt else {}
+        if context.get("kind") == "context_compaction":
+            return {}
         if original:
             return context
         active = active_input(json.loads(receipt["events_json"])) if receipt else None

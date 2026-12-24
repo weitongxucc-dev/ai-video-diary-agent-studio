@@ -1,14 +1,19 @@
 import json
+import shutil
+from pathlib import Path
 
 import pytest
+from fastapi import FastAPI, HTTPException
 from app.materials.library_routes import MaterialLibraryHTTPAdapter
 from fastapi.testclient import TestClient
 from types import SimpleNamespace
 from uuid import uuid4
 
+import app.assistant_capability_routes as capability_routes
 import app.main as main_module
 from app.assistant_pi import ASSISTANT_BUSINESS_TOOLS, AssistantUnavailable
 from app.conversation_repository import ConversationRepository
+from app.editing_resource_catalog import packaged_skill_resources
 from app.local_members import LocalMemberService
 
 
@@ -89,6 +94,7 @@ def assistant_capability_metadata_guard(request, monkeypatch, tmp_path):
     def assert_unchanged(prepared):
         # The original successful controlled projection already ran; this refusal must precede even a check.
         monkeypatch.setattr(main_module, 'pi_runtime_checks', forbidden)
+        monkeypatch.setattr(capability_routes, 'packaged_skill_resources', forbidden)
         invalid = TestClient(main_module.app).get('/api/assistant/capabilities',
             headers={'X-Local-Member-Token': 'invalid-token'})
         assert invalid.status_code == 401
@@ -98,7 +104,89 @@ def assistant_capability_metadata_guard(request, monkeypatch, tmp_path):
     return SimpleNamespace(prepare=prepare, assert_unchanged=assert_unchanged)
 
 
-def test_assistant_capabilities_describes_product_sdk_runtime(tmp_path, monkeypatch, assistant_capability_metadata_guard):
+@pytest.mark.parametrize('provider, endpoint', [
+    ('lmstudio', 'http://127.0.0.1:1234/v1'), ('deepseek', 'https://api.deepseek.com'),
+])
+def test_trial_capabilities_recover_without_thinking_options(tmp_path, monkeypatch, provider, endpoint):
+    from app.assistant_capability_routes import build_assistant_capability_router
+    from app.config import Settings
+    from app.workspace_settings import observed_workspace_settings, workspace_connection_revision
+
+    root = tmp_path / 'original'
+    monkeypatch.setenv('AI_VIDEO_DIARY_READ_ONLY_WORKSPACE_CONFIG_ROOT', str(root))
+    app = FastAPI()
+    app.include_router(build_assistant_capability_router(
+        workspace_for=lambda: lambda request: 'local', member_for=lambda: lambda request, workspace: None,
+        checks_for=lambda: lambda: [{'id': 'pi', 'version': '1.10.0', 'status': 'ready', 'reason': ''}],
+        tools_for=lambda: {}, observed_settings_for=lambda workspace: observed_workspace_settings(workspace, Settings()),
+        llm_connection_access=lambda request, workspace: None,
+    ))
+    client = TestClient(app, raise_server_exceptions=False)
+    path = '/api/assistant/capabilities'
+    (root / 'local').mkdir(parents=True)
+    (root / 'local/config.json').write_text(json.dumps({
+        'llm_provider': provider, 'llm_base_url': endpoint, 'llm_model': 'plain-model',
+    }), encoding='utf-8')
+    saved = tmp_path / 'moved'
+    root.rename(saved)
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.json()['default_llm'] is None
+    assert {'/help', '/new', '/name <名称>', '/resume <会话ID>'} <= set(response.json()['application_commands'])
+    saved.rename(root)
+    restored = client.get(path).json()['default_llm']
+    assert restored['thinking_levels'] == []
+    assert restored['model'] == 'plain-model' and restored['connection_id'] == 'default'
+    assert restored['revision'] == workspace_connection_revision('local')
+
+
+def test_workspace_default_model_details_require_connection_access(tmp_path, monkeypatch):
+    from app.workspace_settings import workspace_connection_lock, workspace_connection_revision
+    monkeypatch.setenv('AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT', str(tmp_path))
+    from app.assistant_capability_routes import build_assistant_capability_router
+    from app.config import Settings
+
+    app = FastAPI()
+    def require_connection_access(request, workspace_id):
+        assert workspace_id == 'workspace-one'
+        if request.headers.get('x-test-role') != 'owner':
+            raise HTTPException(403, '连接需要授权')
+
+    app.include_router(build_assistant_capability_router(
+        workspace_for=lambda: lambda _request: 'workspace-one',
+        member_for=lambda: lambda _request, _workspace: None,
+        checks_for=lambda: lambda: [{'id': 'pi', 'version': '1.10.0', 'status': 'ready', 'reason': ''}],
+        tools_for=lambda: {},
+        observed_settings_for=lambda _workspace: Settings(
+            llm_provider='deepseek', llm_model='deepseek-v4-pro', llm_thinking_level='high',
+            llm_api_key_observation='present',
+        ),
+        llm_connection_access=require_connection_access,
+    ))
+    client = TestClient(app)
+    path = '/api/assistant/capabilities'
+    member = client.get(path)
+    assert member.status_code == 200
+    assert member.json()['default_llm'] == {'provider': 'deepseek', 'thinking_level': 'high'}
+    owner = client.get(path, headers={'x-test-role': 'owner'})
+    assert owner.status_code == 200
+    assert owner.json()['default_llm'] == {
+        'connection_id': 'default', 'revision': workspace_connection_revision('workspace-one'),
+        'provider': 'deepseek', 'model': 'deepseek-v4-pro', 'name': 'DeepSeek V4 Pro',
+        'thinking_level': 'high', 'thinking_levels': ['off', 'high', 'max'], 'configured': True,
+    }
+    with workspace_connection_lock('workspace-one'):
+        busy = client.get(path, headers={'x-test-role': 'owner'}).json()['default_llm']
+    assert 'revision' not in busy and 'connection_id' not in busy
+    assert busy['model'] == 'deepseek-v4-pro'
+
+
+@pytest.mark.parametrize('config_text', ['{"llm_provider":"deepseek","llm_model":"private-model"}', '{'])
+def test_assistant_capabilities_describes_product_sdk_runtime(tmp_path, monkeypatch, assistant_capability_metadata_guard, config_text):
+    monkeypatch.setenv('AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT', str(tmp_path))
+    workspace = tmp_path / 'workspace-one'
+    workspace.mkdir()
+    (workspace / 'config.json').write_text(config_text, encoding='utf-8')
     members = LocalMemberService(tmp_path / "capability-members.sqlite3")
     _member, token = members.join(members.create_invite_code(), "成员甲")
     monkeypatch.setattr(main_module, "local_members_service", members)
@@ -111,6 +199,12 @@ def test_assistant_capabilities_describes_product_sdk_runtime(tmp_path, monkeypa
         "/api/assistant/capabilities", headers={"X-Local-Member-Token": token},
     )
     assert response.status_code == 200
+    assert '/new' in response.json()['application_commands']
+    assert 'private-model' not in response.text
+    if config_text == '{':
+        assert response.json()['default_llm'] is None
+    else:
+        assert response.json()['default_llm']['provider'] == 'deepseek'
     capability = response.json()["pi_tui_commands"]
     assert capability["available"] is False
     assert capability["commands"] == []
@@ -119,12 +213,122 @@ def test_assistant_capabilities_describes_product_sdk_runtime(tmp_path, monkeypa
         "owner": "pi-coding-agent-sdk", "version": "1.10.0", "status": "ready",
         "reason": "隔离版本检查已通过。",
     }
-    assert response.json()["skills"]["names"] == ["source-speech", "narration-materials", "local-edit", "visual-template", "cut-as-code-video-cut", "openfilm-replicate"]
+    advertised = response.json()['skills']
+    expected = {item.name for item in packaged_skill_resources()
+                if item.status == 'connected' and 'read_creation_skill' in item.entrypoints
+                and item.runtime_requirements.get('skill_version')}
+    assert advertised['available'] is True
+    assert set(advertised['names']) == expected
+    assert 'editing-videos' in advertised['names']
+    assert 'ffmpeg-skill' not in advertised['names']
     assert response.json()["prompt_templates"]["names"] == ["review-result"]
     assert response.json()["business_tools"] == {
         scope: list(tools) for scope, tools in ASSISTANT_BUSINESS_TOOLS.items()
     }
     assistant_capability_metadata_guard.assert_unchanged(prepared_metadata)
+
+
+@pytest.mark.parametrize('error', [json.JSONDecodeError('bad manifest', '{', 0), RuntimeError('unexpected error')])
+def test_capability_catalog_error_does_not_report_skills_available(monkeypatch, error):
+    from app.config import Settings
+
+    def fail_catalog():
+        raise error
+
+    monkeypatch.setattr(capability_routes, 'packaged_skill_resources', fail_catalog)
+    app = FastAPI()
+    app.include_router(capability_routes.build_assistant_capability_router(
+        workspace_for=lambda: lambda _request: 'workspace-one',
+        member_for=lambda: lambda _request, _workspace: None,
+        checks_for=lambda: lambda: [{'id': 'pi', 'version': '1.10.0', 'status': 'ready', 'reason': ''}],
+        tools_for=lambda: {},
+        observed_settings_for=lambda _workspace: Settings(),
+    ))
+    client = TestClient(app)
+    if isinstance(error, RuntimeError):
+        with pytest.raises(RuntimeError, match='unexpected error'):
+            client.get('/api/assistant/capabilities')
+        return
+    response = client.get('/api/assistant/capabilities')
+    assert response.status_code == 200
+    assert response.json()['skills']['available'] is False
+    assert response.json()['skills']['names'] == []
+    assert response.json()['runtime']['status'] == 'ready'
+    assert '/new' in response.json()['application_commands']
+    assert str(error) not in response.text
+
+
+@pytest.mark.parametrize('damage', [
+    'json', 'wrong-name', 'symlink', 'unsafe-permission', 'invalid-status', 'missing-manifest',
+    'missing-document', 'version-override',
+])
+def test_skill_capability_and_fixed_references_isolate_a_damaged_import(tmp_path, monkeypatch, damage):
+    from app.assistant.references import AssistantReferenceConflict
+    from app.assistant.skill_references import validate_skill_reference
+    from app.config import Settings
+
+    resources = tmp_path / 'resources'
+    extension = resources / 'agent-tools/diary_tools.ts'
+    extension.parent.mkdir(parents=True)
+    extension.touch()
+    root = resources / 'agent_runtime/skills'
+    shutil.copytree(Path(__file__).parents[1] / 'agent_runtime/skills', root)
+    monkeypatch.setenv('AI_VIDEO_DIARY_PI_EXTENSION', str(extension))
+    app = FastAPI()
+    app.include_router(capability_routes.build_assistant_capability_router(
+        workspace_for=lambda: lambda _request: 'fixture-workspace',
+        member_for=lambda: lambda _request, _workspace: None,
+        checks_for=lambda: lambda: [{'id': 'pi', 'version': '1.10.0', 'status': 'ready', 'reason': ''}],
+        tools_for=lambda: {},
+        observed_settings_for=lambda _workspace: Settings(),
+    ))
+    client = TestClient(app)
+    endpoint = '/api/assistant/capabilities'
+    healthy = client.get(endpoint).json()['skills']['names']
+    assert len(healthy) == 7 and 'editing-videos' in healthy
+    before = {item.name: item for item in packaged_skill_resources()}
+    other = before['local-edit']
+    selected = {'kind': 'skill', 'skill_name': other.name, 'version': other.runtime_requirements['skill_version']}
+    optional = {'kind': 'skill', 'skill_name': 'editing-videos',
+                'version': before['editing-videos'].runtime_requirements['skill_version']}
+    assert validate_skill_reference(optional)['version'] == optional['version']
+
+    manifest = root / 'editing-videos/manifest.json'
+    document = manifest.with_name('SKILL.md')
+    if damage == 'json':
+        manifest.write_text('{', encoding='utf-8')
+    elif damage == 'wrong-name':
+        document.write_text(document.read_text(encoding='utf-8').replace('name: editing-videos', 'name: local-edit'), encoding='utf-8')
+    elif damage == 'symlink':
+        outside = tmp_path / 'outside.md'
+        document.rename(outside)
+        document.symlink_to(outside)
+    elif damage == 'missing-manifest':
+        manifest.unlink()
+    elif damage == 'missing-document':
+        document.unlink()
+    else:
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        if damage == 'unsafe-permission':
+            data['permissions'] = ['shell']
+        elif damage == 'version-override':
+            data['runtime']['skill_version'] = 'unapproved-version'
+        else:
+            data['catalog_status'] = []
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+
+    response = client.get(endpoint)
+    assert response.status_code == 200
+    assert response.json()['skills']['available'] is True
+    assert response.json()['skills']['names'] == [name for name in healthy if name != 'editing-videos']
+    with pytest.raises(AssistantReferenceConflict):
+        validate_skill_reference(optional)
+    assert validate_skill_reference(selected)['version'] == selected['version']
+    after = {item.name: item for item in packaged_skill_resources()}
+    assert after['ffmpeg-skill'] == before['ffmpeg-skill']
+    assert after['ffmpeg-skill'].status == 'catalog_only'
+    if damage in {'wrong-name', 'symlink'}:
+        assert after['editing-videos'].status == 'failed'
 
 
 def test_conversation_resume_selects_persistent_current_for_trusted_member(tmp_path, monkeypatch):

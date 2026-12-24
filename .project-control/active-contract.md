@@ -21,6 +21,15 @@
 | 2A · 中间对话栏 Agent 体验彻底重构 | `wave-2a-chat-pane` | Claude Code | `apps/web/src/components/AssistantConversationPanel.tsx`、`apps/web/src/components/AssistantTurnExecutionRecord.tsx`、`apps/web/src/components/AssistantConversation.css`、`apps/web/src/components/AssistantAgentRunStatusSlot.tsx`、`apps/web/src/components/AssistantAgentRunStatusSlot.module.css`、`apps/web/src/components/ui/conversation-message.tsx`、`apps/api/app/assistant/catalogue.py`（仅面向用户工具显示名去工程化）、`apps/api/app/assistant/projection.py`（仅面向用户工具名与状态文案去工程化，不改业务逻辑与状态机）及直接对应的既有前后端测试 |
 | 总控集成与监理 | 协调主控工作树 | Chief Architect | `.project-control/active-contract.md`、Gate 1/2 审验、集成合并、Mac 桌面端打包与替换 `/Users/Zhuanz/Desktop/曜核试用版/Yaohe Studio.app` |
 
+### 2A 对话输入区 v2.2（2026-12-24 授权）
+
+本次按 [输入器规范](../DESIGN.md#45-输入器与上下文引用) 施工，以下分工仅在本包内替代上表重叠项，使用各自独立的候选源码副本，均含对应专项测试。剪辑台与制作业务不在范围内。
+
+- `wave-2a-v4-desk-redesign`：`AssistantConversationPanel.tsx`、`AssistantConversation.css`、`useAssistantConversation.ts`、`lib/api/assistant.ts`，以及会话输入的既有路由、仓储、投递和队列交互。
+- `wave-2a-chat-pane`：`TaskLlmConnectionPicker`、`useTaskLlmConnection`、连接目录与设置中的个人对话偏好，不写面板和队列文件。
+- `wave-2a-v2-a2ui-chat`：Pi 会话容量与压缩的运行入口、独立路由和容量控件，不写队列投递、连接管理或面板。
+- 主控：共享类型、应用装配、跨包接点、现行规则及验收。跨组文件仅经主控重新核定并移交后写入；本包按独立差额交付，不自行提交、推送或替换试用版。
+
 ## 冻结与变更
 
 - 定时任务/自主选题调度、外部信息源爬虫、多平台发布与数据看板、离屏 HTML 动效模板、Remotion、复杂调色与特效扩展、50 小时单片指标、CLI/MCP/飞书/钉钉扩展、口型增强，以及外围认证重构属于本轮冻结范围。已有用户数据和历史回读继续受保护，默认导航按[设计规范](../DESIGN.md#21-导航与上下文保持)处理。

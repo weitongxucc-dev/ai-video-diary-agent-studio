@@ -1,5 +1,9 @@
 "use client";
 import { useTaskLlmConnection, type TaskLlmSendAttempt } from "./useTaskLlmConnection";
+import { AssistantContextUsage } from "./AssistantContextUsage";
+import { DialogPreferencesPanel } from "./DialogPreferencesPanel";
+import { ConversationUsage } from "./ModelUsageOverview";
+import { Dialog } from "./ui/overlay";
 import { TaskLlmConnectionPicker } from "./TaskLlmConnectionPicker";
 import { AssistantFailureCard, failureCardData, publicFailureReason } from "./assistant-cards/AssistantFailureCard";
 import { AssistantProposalCard, proposalCardData } from "./assistant-cards/AssistantProposalCard";
@@ -12,6 +16,7 @@ import { WorkspaceVideo } from "./workbench/WorkspaceMedia";
 import { timelineVersionVideoPath } from "@/lib/native-media-auth";
 import { InputGroup, InputGroupTextarea } from "./ui/input-group";
 import { Button } from "./ui/button";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/popover";
 import { Tooltip } from "./ui/tooltip";
 import { segmentRevisionStatus, segmentAdoptionReason, displaySavedReadiness, editExecutionReadinessMessage } from './creation-task/stage-labels';
@@ -29,7 +34,7 @@ import { Children, Fragment, isValidElement, useEffect, useLayoutEffect, useId, 
 import { useAssistantReferenceStatus, useAssistantSelection } from "./AssistantConversationProvider";
 import { HomeCardDialog } from "./HomeCardDialog";
 import "./AssistantConversation.css";
-import { Plus, ChevronDown, History, List, X, Pencil, CircleHelp, ArrowUp, ArrowDown, Copy, Check, BookOpen, Square } from "lucide-react";
+import { Plus, ChevronDown, History, X, Pencil, CircleHelp, ArrowUp, ArrowDown, Copy, Check, BookOpen, Slash, Square } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { createPortal } from "react-dom";
 import remarkGfm from "remark-gfm";
@@ -42,7 +47,7 @@ import type { AssistantGoalContinuation, AssistantInputReceipt, AssistantStorybo
 import { completedLocalEditReplyMatchesReceipt, originalProductionJob, savedAssistantResultLocation, timelineEditTargetLabel } from "./creation-task/assistant-result-location";
 import { completedAudioReplyMatchesReceipt } from "./creation-task/assistant-result-audio";
 import type { useAssistantConversation } from "@/components/useAssistantConversation";
-import { assistantRunningTurn, assistantLatestWorkTurn, assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState } from "./useAssistantConversation";
+import { assistantRunningTurn, assistantLatestWorkTurn, assistantTaskTurnResult, assistantTurnNeedsResultRefresh, assistantTurnHasUnknownRequest, assistantTurnBudgetBlocked, assistantTurnMediaEditAuthorizationRefused, assistantConversationGoal, assistantTurnScriptWindowRequest, assistantScriptWindowReadKey, assistantTurnGoalRefreshState, assistantSavedEditDeviceState, isAssistantCompactionTurn } from "./useAssistantConversation";
 import { AssistantAgentRunStatusSlot } from "./AssistantAgentRunStatusSlot";
 
 const commandDescriptions: Record<string, { title: string; description: string; icon: typeof Plus }> = {
@@ -301,7 +306,7 @@ export function AssistantFailureMessage({ summary = "这次操作未能确认。
   return <span>{summary}</span>;
 }
 
-function AssistantText({ text }: { text: string }) {
+function CopyReply({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
   if (!text) return null;
@@ -313,7 +318,12 @@ function AssistantText({ text }: { text: string }) {
     } catch { setCopyError(true); }
   }
   const label = copied ? "已复制" : copyError ? "复制未成功" : "复制回复";
-  return <><Button variant="ghost" className="assistant-copy assistant-icon-action" aria-label={label} title={label} onClick={() => void copy()} type="button">{copied ? <Check size={14}/> : <Copy size={14}/>}</Button><span className="assistant-visually-hidden" aria-live="polite">{copied ? "已复制回复" : copyError ? "复制失败，可选中正文复制。" : ""}</span></>;
+  return <><Button variant="ghost" className="assistant-copy assistant-icon-action"
+    aria-label={label} title={label} onClick={() => void copy()} type="button">
+    {copied ? <Check size={14}/> : <Copy size={14}/>}
+  </Button><span className="assistant-visually-hidden" aria-live="polite">
+    {copied ? "已复制回复" : copyError ? "复制失败，可选中正文复制。" : ""}
+  </span></>;
 }
 
 // Keep the latest public words visible while withholding incomplete inline
@@ -441,8 +451,9 @@ function conversationHistoryTitle(conversation: AssistantConversation): string {
   return `未发送 · ${preview}`;
 }
 
-function AssistantConversationHeaderActions({ state, title, busy, onConversationChange, onInput, legacyHistory, historyOpen, onHistoryChange }: {
+function AssistantConversationHeaderActions({ state, title, busy, openPreferences, onConversationChange, onInput, legacyHistory, historyOpen, onHistoryChange }: {
   state: Conversation; title: string; busy: boolean; onConversationChange?: () => void; onInput: (value: string) => void;
+  openPreferences: () => void;
   legacyHistory?: ReactNode; historyOpen: boolean; onHistoryChange: (open: boolean) => void;
 }) {
   const [name, setName] = useState<string | null>(null);
@@ -472,6 +483,9 @@ function AssistantConversationHeaderActions({ state, title, busy, onConversation
           <input aria-label="对话名称" value={name} onChange={event => setName(event.target.value)} autoFocus/>
           <Button type="submit" disabled={!name.trim() || saving}>保存名称</Button>
         </form> : state.conversation ? <Button variant="ghost" type="button" disabled={disabled} onClick={() => setName(title)}><Pencil size={14}/>重命名</Button> : null}
+        {state.conversation ? <Button variant="ghost" type="button" onClick={() => {
+          close(); openPreferences();
+        }}>对话偏好</Button> : null}
         <div className="assistant-resume-list">{state.conversations.map(item => <Button variant="ghost" type="button" key={item.id} disabled={disabled}
           aria-current={item.id === state.conversation?.id ? "true" : undefined}
           onClick={() => { void state.resume(item.id).then(next => { onConversationChange?.(); onInput(next.draft_text); close(); }).catch(() => state.setError(conversationActionFeedback.resume)); }}>
@@ -484,35 +498,78 @@ function AssistantConversationHeaderActions({ state, title, busy, onConversation
   </div>;
 }
 
-function AssistantQueue({ items, onWithdraw }: { items: AssistantInputReceipt[]; onWithdraw: (id: string) => Promise<void> }) {
-  const [working, setWorking] = useState<string | null>(null);
-  const [error, setError] = useState(false);
-  const first = items[0];
-  if (!first) return null;
-  const withdraw = (id: string) => {
+type QueuedInputAction = "promote" | "withdraw";
+
+function AssistantQueue({ items, activeTurnId, stoppedTurnIds, changeInput, focusComposer }: {
+  items: AssistantInputReceipt[];
+  activeTurnId?: string;
+  stoppedTurnIds: Set<string>;
+  changeInput: Conversation["changeQueuedInput"];
+  focusComposer: () => void;
+}) {
+  const [expandedInput, setExpandedInput] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<{ id: string; action: QueuedInputAction } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const unresolved = unconfirmed && items.some(item => item.input_id === unconfirmed.id) ? unconfirmed : null;
+  const allStopped = items.every(item => stoppedTurnIds.has(item.target_turn_id));
+
+  async function actOnInput(id: string, action: QueuedInputAction, control: HTMLElement, readOnly = false) {
     if (working) return;
-    setWorking(id);
-    setError(false);
-    void onWithdraw(id).catch(() => setError(true)).finally(() => setWorking(null));
-  };
-  return <div className="assistant-queue-strip">
-    <Popover>
-      <PopoverTrigger render={<Button variant="ghost" type="button" className="assistant-queue-trigger"/>}>
-        <List size={15} aria-hidden="true"/><span>排队 · {items.length}</span><ChevronDown size={12} className="assistant-queue-chevron" aria-hidden="true"/>
-        <span className="assistant-queue-preview">{first.message}</span>
-      </PopoverTrigger>
-      <PopoverContent className="assistant-queue-list">
-        <PopoverTitle className="assistant-list-title">待发消息</PopoverTitle>
-        <ol>{items.map(item => <li key={item.input_id}>
-          <p>{item.message}</p>
-          <Button variant="ghost" type="button" disabled={working !== null} onClick={() => withdraw(item.input_id)}>{working === item.input_id ? "正在撤回…" : "撤回"}</Button>
-        </li>)}</ol>
-      </PopoverContent>
-    </Popover>
-    <Button variant="ghost" className="assistant-icon-action" type="button" aria-label="撤回第一条待发消息" disabled={working !== null}
-      onClick={() => withdraw(first.input_id)}><X size={15} aria-hidden="true"/></Button>
-    {error ? <p className="assistant-queue-error" role="alert">暂时无法确认是否已撤回。</p> : null}
-  </div>;
+    setWorking(true);
+    setNotice(null);
+    try {
+      const receipt = await changeInput(id, readOnly ? "read" : action);
+      if (!receipt) throw new Error("消息状态暂不可读");
+      setUnconfirmed(null);
+      const stillWaiting = receipt.status === "accepted" && (action === "withdraw" || receipt.delivery_mode !== "steer");
+      if (stillWaiting) setNotice("这条消息仍在等待。可以重新查看它的可用操作。");
+      if (document.activeElement === control) {
+        if (receipt.status !== "accepted" && items.length === 1) focusComposer();
+        else if (readOnly || !stillWaiting) trigger.current?.focus();
+      }
+    } catch {
+      setUnconfirmed({ id, action });
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return <Collapsible.Root defaultOpen className="assistant-queue-strip">
+    <Collapsible.Trigger ref={trigger} render={<Button variant="ghost" type="button" className="assistant-queue-trigger"/>}>
+      <ChevronDown size={13} className="assistant-queue-chevron" aria-hidden="true"/>
+      <span>{allStopped ? "未发送" : "已排队"}{items.length > 1 ? ` · ${items.length}` : ""}</span>
+    </Collapsible.Trigger>
+    <Collapsible.Panel className="assistant-queue-panel">
+      <ol aria-label="待发消息" className="assistant-queue-list">{items.map((item, index) => {
+        const expanded = expandedInput === item.input_id;
+        const stopped = stoppedTurnIds.has(item.target_turn_id);
+        const canPromote = item.target_turn_id === activeTurnId && item.mode === "follow_up" && !item.delivery_mode;
+        return <li key={item.input_id}>
+          <Button variant="ghost" type="button" className="assistant-queue-withdraw" aria-label={`撤回第 ${index + 1} 条消息`}
+            aria-disabled={working || unresolved?.id === item.input_id} title="撤回这条消息"
+            onClick={event => { if (unresolved?.id !== item.input_id) void actOnInput(item.input_id, "withdraw", event.currentTarget); }}>
+            <X size={14} aria-hidden="true"/>
+          </Button>
+          <button className="assistant-queue-text" type="button" data-expanded={expanded || undefined} aria-expanded={expanded}
+            title={expanded ? "收起这条消息" : "展开这条消息"} onClick={() => setExpandedInput(expanded ? null : item.input_id)}>
+            {item.message}
+          </button>
+          {canPromote ? <Button variant="ghost" type="button" className="assistant-queue-promote"
+            aria-disabled={working || unresolved?.id === item.input_id}
+            onClick={event => { if (unresolved?.id !== item.input_id) void actOnInput(item.input_id, "promote", event.currentTarget); }}>
+            立即发送
+          </Button> : !stopped && item.target_turn_id === activeTurnId ? <span className="assistant-queue-waiting" role="status">等待接收</span> : null}
+        </li>;
+      })}</ol>
+    </Collapsible.Panel>
+    {unresolved ? <div className="assistant-queue-error">
+      <span role="alert">暂时无法确认这条消息的状态。</span>
+      <Button variant="ghost" type="button" aria-disabled={working}
+        onClick={event => void actOnInput(unresolved.id, unresolved.action, event.currentTarget, true)}>查看消息状态</Button>
+    </div> : notice ? <p className="assistant-queue-error" role="status">{notice}</p> : null}
+  </Collapsible.Root>;
 }
 
 function turnProposalId(turn: AssistantConversationTurn) {
@@ -670,7 +727,27 @@ function exportRetryTarget(conversation: AssistantConversation, turn: AssistantC
   return null;
 }
 
-function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState, onContinue, continueReason, proposalReadBlocked, onReadResult, readingResult, refreshPaused, windowReadError, taskScopeId, taskConversation, outputRecovered = false, productionRecovered = false, latest, inputReceipts = [], retryExport, retryExportPending, retryExportBlocked, trajectory, comparison, renderGoalReceipt }: { renderGoalReceipt?: (authorizationBlocked: boolean) => ReactNode; conversationId?: string; inputReceipts?: AssistantInputReceipt[]; turn: AssistantConversationTurn; retryExport?: () => void; retryExportPending?: boolean; retryExportBlocked?: string; trajectory?: AgentRunTrajectory | null; reading?: ReadingState; onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void; onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void; onOpenEditProposal?: (turn: AssistantConversationTurn) => void; onOpenCreationRequest?: (turn: AssistantConversationTurn) => void; onOpenResultStage?: OpenAssistantResult; transferDraftState: "none" | "draft" | "confirmed"; onContinue: (message: string) => void; continueReason: string | null; proposalReadBlocked: boolean; onReadResult: (turn: AssistantConversationTurn, openProposal?: boolean) => void; readingResult: boolean; refreshPaused: boolean; windowReadError?: string; taskScopeId?: string;
+function hasSingleRejectedExport(turn: AssistantConversationTurn, taskId: string) {
+  const exportEvents = turn.events.filter(event =>
+    (event.type === "tool_start" || event.type === "tool_end") && isExportActivity(event.label));
+  const end = exportEvents.at(-1);
+  if (end?.type !== "tool_end" || end.ok !== false || end.failure?.submission_effect !== "rejected"
+    || ("task_id" in end.failure && end.failure.task_id !== taskId)) return false;
+  return exportEvents.slice(0, -1).every(event => event.type === "tool_start" && event.tool_id === end.tool_id);
+}
+
+function hasExportJobEvidence(turn: AssistantConversationTurn) {
+  const result = turn.result;
+  const response = result?.response;
+  const actions = result?.goal_business_actions;
+  return Boolean(result?.execution_action || result?.execution_status || result?.goal_continuation
+    || (response && typeof response === "object"
+      && (("execution_action" in response && response.execution_action) || ("execution_status" in response && response.execution_status)))
+    || (Array.isArray(actions) && actions.some(action => action?.kind === "execution_status"))
+    || turn.events.some(event => event.type === "business_result" && event.job_id));
+}
+
+function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlanFromReply, onOpenEditProposal, onOpenCreationRequest, onOpenResultStage, transferDraftState, onContinue, restoreBlocked, proposalReadBlocked, onReadResult, readingResult, refreshPaused, windowReadError, taskScopeId, taskConversation, outputRecovered = false, productionRecovered = false, latest, inputReceipts = [], retryExport, retryExportPending, retryExportBlocked, trajectory, comparison, renderGoalReceipt }: { renderGoalReceipt?: (authorizationBlocked: boolean) => ReactNode; conversationId?: string; inputReceipts?: AssistantInputReceipt[]; turn: AssistantConversationTurn; retryExport?: () => void; retryExportPending?: boolean; retryExportBlocked?: string; trajectory?: AgentRunTrajectory | null; reading?: ReadingState; onTransferReply?: (turn: AssistantConversationTurn, replace: boolean) => void; onCreatePlanFromReply?: (turn: AssistantConversationTurn) => void; onOpenEditProposal?: (turn: AssistantConversationTurn) => void; onOpenCreationRequest?: (turn: AssistantConversationTurn) => void; onOpenResultStage?: OpenAssistantResult; transferDraftState: "none" | "draft" | "confirmed"; onContinue: (message: string) => void; restoreBlocked: boolean; proposalReadBlocked: boolean; onReadResult: (turn: AssistantConversationTurn, openProposal?: boolean) => void; readingResult: boolean; refreshPaused: boolean; windowReadError?: string; taskScopeId?: string;
   taskConversation?: AssistantConversation; latest?: boolean; comparison?: ReactNode; outputRecovered?: boolean; productionRecovered?: boolean }) {
   const businessContinuation = turn.events.some(event =>
     event?.type === "goal_continuation_started" && event.source_kind === "business_event");
@@ -800,10 +877,7 @@ function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlan
     : result?.kind === "material_result"
       ? `${result.scope === "segment" ? "当前片段" : "整条素材"}标签已回读${result.changed === true ? "，内容有变化。" : result.changed === false ? "，内容没有变化。" : "。"}`
       : result?.kind === "task_turn"
-        ? [turn.status === "completed" && taskResult?.reply_only && !unknownRequest && !waitingForOriginal
-            && !continuation && !job && !taskResult.response?.execution_action
-            ? "本轮仅回复文字，未启动制作。" : null,
-          result.topic_candidates === true ? "已生成选题候选" : null,
+        ? [result.topic_candidates === true ? "已生成选题候选" : null,
           result.timeline_action === "apply" && !showDeviceReplyAsHistory ? "修改已保存，可撤销；成片尚未重新生成" : result.timeline_action === "undo" ? "已整体撤销上一步编辑" : result.timeline_action === "redo" ? "已重做上一步编辑" : result.timeline_action === "reject" ? "已取消待确认修改" : null,
           typeof result.script_draft === "string" ? "文案草稿已保存" : null,
           typeof result.execution_action === "string" ? `已提交${result.execution_action === "start" ? "开始制作" : result.execution_action === "resume" ? "继续制作" : "取消制作"}${typeof result.execution_status === "string" ? `（作业${executionStatusLabels[result.execution_status] ?? "状态待核实"}）` : ""}` : null,
@@ -851,10 +925,13 @@ function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlan
     .map(block => block.kind === "text" ? {...block, text: cleanReply(block.text)} : block)
     .filter(block => block.kind !== "text" || Boolean(block.text) && !noCandidate && !showDeviceReplyAsHistory && !unconfirmedDeviceReply);
   const tools = blocks.flatMap(block => block.kind === "tools" ? block.tools : []);
-  const unknownTool = tools.find(tool => tool.failure?.submission_effect === "unknown" || tool.state === "unreturned");
+  const unknownSubmission = tools.some(tool => tool.failure?.submission_effect === "unknown");
+  const unknownTool = unknownSubmission || tools.some(tool => tool.state === "unreturned");
   const hasUnknownNotice = blocks.some(block => block.kind === "notice" && block.state === "unknown");
   const hasErrorNotice = blocks.some(block => block.kind === "notice" && block.state === "error");
-  const resultUnknown = Boolean(unknownRequest || hasUnknownNotice && !savedConclusion && !outputRecovered && !productionRecovered);
+  // A continuation already exposes its original-result query on the parent goal.
+  const resultUnknown = Boolean(unknownRequest || (hasUnknownNotice || unknownSubmission && !businessContinuation)
+    && !savedConclusion && !outputRecovered && !productionRecovered);
   const canContinue = (turn.status === "failed" || turn.status === "stopped")
     && Boolean(turn.user_message.trim()) && !waitingForOriginal && !resultUnknown && !unknownTool
     && !savedStage && !productionRecovered && !outputRecovered;
@@ -879,20 +956,28 @@ function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlan
     && !outputRecovered && !productionRecovered && !confirmedDeviceRefusal && !savedStage
     && (resultUnknown || budgetBlocked || !waitingForOriginal && !unknownTool
       && (turn.status === "failed" || turn.status === "stopped" || hasErrorNotice));
+  const exportRefusal = displayFailure && turn.status === "failed" && taskScopeId && !resultUnknown && !unknownTool
+    && !readinessMessage && !resultSummary && !businessContinuation && !retryExport && !originalJob
+    && (!result?.failure_cause || result.failure_cause === "unknown"
+      || result.kind === "failure" && result.failure_cause === "tool_failed")
+    && (result?.submission_effect == null || result.submission_effect === "rejected")
+    && !hasExportJobEvidence(turn) && hasSingleRejectedExport(turn, taskScopeId)
+    ? "这次导出请求没有获准。请查看本轮操作。" : null;
   const failure = displayFailure ? failureCardData({
     message: publicFailureReason(result?.kind === "failure" ? result.message : null)
       ?? tools.map(tool => publicFailureReason(tool.failure?.reason)).find(Boolean),
     cause: result?.failure_cause === "model_billing_required" && !billingFailureSummary ? undefined : result?.failure_cause,
     knownReason: resultUnknown ? windowSummary ?? restoreSummary : knownFailureSummary
       ?? (scriptWindow?.status === "rejected" || scriptWindow?.status === "not_submitted" ? windowSummary : null)
-      ?? (businessContinuation && !turn.user_message.trim() ? "未能继续完成原要求。" : null),
+      ?? (businessContinuation && !turn.user_message.trim() ? "未能继续完成原要求。" : null)
+      ?? exportRefusal,
     budgetReason: budgetFailureSummary, unknown: resultUnknown,
     stopped: turn.status === "stopped", retained: turn.status === "stopped" || businessContinuation ? "已保存的内容仍保留。" : undefined,
   }) : null;
   const primaryAction = proposal && !proposalData
     ? <Button type="button" disabled={proposalReadBlocked || readingResult} onClick={reviewProposal}>{readingResult ? "正在查询…" : "查看并应用方案"}</Button>
     : queryResult && !failure && !proposal ? <Button type="button" disabled={readingResult} onClick={() => onReadResult(turn)}>{readingResult ? "正在查询…" : resultUnknown ? "查询原操作结果" : "查看处理进度"}</Button>
-    : retryExport ? <Button type="button" disabled={Boolean(retryExportBlocked) || retryExportPending} title={retryExportBlocked} onClick={retryExport}>
+    : !resultUnknown && retryExport ? <Button type="button" disabled={Boolean(retryExportBlocked) || retryExportPending} title={retryExportBlocked} onClick={retryExport}>
       {retryExportPending ? "正在检查导出条件…" : "继续导出"}</Button>
     : null;
   const visibleResultNotes = [showResultSummary ? resultSummary : null, readinessMessage].filter(Boolean).join("\n");
@@ -911,8 +996,10 @@ function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlan
     ? clarificationQuestions(result.response, result.creation_request_id, taskConversation.workspace_id) : [];
   const receipt = <>
     {questions.length && onOpenCreationRequest ? <AssistantClarificationCard questions={questions} onOpen={() => onOpenCreationRequest(turn)}/> : null}
-    {failure ? <AssistantFailureCard data={failure} original={turn.user_message.trim() ? turn.user_message : undefined}
-      restore={canContinue && !continueReason ? () => onContinue(turn.user_message) : undefined}
+    {failure ? <AssistantFailureCard data={failure}
+      recovery={canContinue && !restoreBlocked
+        ? <Button type="button" variant="outline" onClick={() => onContinue(turn.user_message)}>恢复到输入框</Button>
+        : null}
       action={queryResult ? {label: readingResult ? "正在查询…" : "查询原操作结果", working: readingResult,
         run: () => { if (!readingResult) onReadResult(turn); }} : originalJob ? {label: "查看本次制作", opensDialog: true,
         run: trigger => setLocationNotice(onOpenResultStage?.("original-job", turn, trigger) ?? null)} : undefined}/> : null}
@@ -1002,7 +1089,10 @@ function TurnView({ turn, conversationId, reading, onTransferReply, onCreatePlan
       }}>确认替换并带入回复</Button></>}><p>这会覆盖当前待确认文案。</p></HomeCardDialog> : null}
     {locationNotice && (resultStage || originalJob) ? <p className="assistant-stream-status" role="status">{locationNotice}</p> : null}
     {turn.status !== "running" && !resultUnknown && !noCandidate && !showDeviceReplyAsHistory && copyText ? <footer className="assistant-turn-footer">
-      <AssistantText text={copyText}/>
+      <CopyReply text={copyText}/>
+      {turn.status === "completed" && taskResult?.reply_only && !unknownRequest && !waitingForOriginal
+        && !continuation && !job && !taskResult.response?.execution_action
+        ? <span className="assistant-card-meta" title="未启动制作">仅文字回复</span> : null}
     </footer> : null}
   </article>;
 }
@@ -1041,11 +1131,14 @@ export function AssistantConversationPanel({
   const staleTimelineReference = materialUsage && selection?.items.some(item =>
     "task_id" in item && item.task_id === materialUsage.taskId && item.version !== materialUsage.versionId);
   const [sendingInput,setSendingInput]=useState(false);
+  const workspaceId = state.conversation?.workspace_id;
+  const [dialog, setDialog] = useState<"preferences" | "usage" | null>(null);
+  const [manualCompaction, setManualCompaction] = useState(false);
   const [capabilityRead, setCapabilityRead] = useState<{
     status: "loading" | "unavailable";
-  } | { status: "ready"; capabilities: Awaited<ReturnType<typeof getAssistantCapabilities>> }>({status: "loading"});
+  } | { status: "ready"; workspaceId?: string; member?: string | null; capabilities: Awaited<ReturnType<typeof getAssistantCapabilities>> }>({status: "loading"});
   const [capabilityAttempt, setCapabilityAttempt] = useState(0);
-  const capabilities = capabilityRead.status === "ready" ? capabilityRead.capabilities : null;
+  const capabilities = capabilityRead.status === "ready" && capabilityRead.workspaceId === workspaceId && capabilityRead.member === taskModelMember ? capabilityRead.capabilities : null;
   const [error, setError] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [menuClosedFor, setMenuClosedFor] = useState<string | null>(null);
@@ -1071,7 +1164,24 @@ export function AssistantConversationPanel({
     setHeaderSlot(pane?.querySelector<HTMLElement>("[data-assistant-header-actions]") ?? null);
   }, []);
   const conversation = state.conversation;
-  const model = useTaskLlmConnection(conversation, taskModel, state.refresh, taskModelMember);
+  const model = useTaskLlmConnection(conversation, taskModel, state.refresh, taskModelMember,
+    capabilities?.default_llm, taskModelAvailable);
+  const workspaceModel = model.workspaceModel;
+  const [usedColdDefault, setUsedColdDefault] = useState<string | null>(null);
+  const coldDefault = model.selected?.connection_id === "default" && workspaceModel?.configured !== true
+    ? JSON.stringify([model.preferenceScope, model.selected.revision]) : null;
+  const needsDefaultCheck = coldDefault !== null && (!configured || coldDefault === usedColdDefault);
+  const capacityBinding = model.original?.connection ?? model.selected ?? (
+    !model.selectionBlocked && !model.blocked && workspaceModel?.revision
+      ? { connection_id: "default" as const, provider: workspaceModel.provider, model: workspaceModel.model,
+        revision: workspaceModel.revision } : undefined);
+  const modifiedEnter = model.preferences.sendKey === "mod-enter";
+  const shortcut = modifiedEnter ? "⌘ / Ctrl + Enter" : "Enter";
+  useEffect(() => setDialog(null), [conversation?.id, model.preferenceScope]);
+  const closeDialog = () => {
+    setDialog(null);
+    focus?.focus();
+  };
   const conversationId = conversation?.id;
   const latestTurn = assistantLatestWorkTurn(conversation);
   const agentRunId = assistantTurnAgentRunId(latestTurn);
@@ -1142,7 +1252,8 @@ export function AssistantConversationPanel({
       }
     } finally { setStoppingTurn(current => current === lastTurnId ? null : current); }
   }
-  const turns = conversation?.turns ?? [];
+  const compacting = manualCompaction || conversation?.turns.some(turn => turn.status === "running" && isAssistantCompactionTurn(turn)) === true;
+  const turns = (conversation?.turns ?? []).filter(turn => !isAssistantCompactionTurn(turn));
   const topicOwner = conversation?.scope_kind === "task" ? {taskId: conversation.scope_id, workspaceId: conversation.workspace_id} : null;
   const comparisons = new Map(turns.flatMap(turn => {
     const value = assistantTaskTurnResult(turn)?.response?.topic_candidates;
@@ -1205,10 +1316,13 @@ export function AssistantConversationPanel({
   const lastWorkEvent = runningTurn && [...runningTurn.events].reverse().find(event =>
     event.type === "tool_start" || event.type === "tool_end" || event.type === "confirmation_wait"
     || event.type === "unknown" || event.type === "error" || event.type === "agent_end");
-  const acceptsQueuedInput = Boolean(runningTurn && !runningTurn.id.startsWith("pending-") && !attachmentTurnRunning
+  const canDeliverQueuedInput = Boolean(runningTurn && !runningTurn.id.startsWith("pending-") && !compacting && !stopping
     && lastWorkEvent?.type !== "confirmation_wait" && lastWorkEvent?.type !== "unknown"
     && lastWorkEvent?.type !== "error" && lastWorkEvent?.type !== "agent_end");
-  const sendBusy = (busy || currentRunning) && !acceptsQueuedInput;
+  const acceptsQueuedInput = canDeliverQueuedInput && !attachmentTurnRunning;
+  const appendReferenceVersion = selection === null && !conversation?.selected_reference
+    ? conversation?.reference_version : selection?.version;
+  const sendBusy = (busy || currentRunning || compacting) && !acceptsQueuedInput;
   const historyContent = JSON.stringify(turns.map(turn => [turn.id, turn.status, turn.updated_at, turn.assistant_text,
     turn.events.length, inputsByTurn.get(turn.id), assistantTaskTurnResult(turn)?.continuation, assistantTaskTurnResult(turn)?.response?.media_job?.status,
     assistantTaskTurnResult(turn)?.response?.media_job?.resource_wait,
@@ -1219,18 +1333,26 @@ export function AssistantConversationPanel({
   latestHistoryContent.current = historyContent;
   const isLocalCommand = input.trim().startsWith("/");
   const inputDisabled = state.loading || !conversation;
-  const commandDisabled = inputDisabled || busy || currentRunning || composing || !capabilities;
+  const commandDisabled = inputDisabled || busy || currentRunning || compacting || composing || !capabilities;
   const sendLabel = acceptsQueuedInput && !isLocalCommand ? "排队发送" : sendBusy && !isLocalCommand ? "正在处理" : "发送";
   const modelAwaitingRead = Boolean(model.original) && (!busy || !acceptsQueuedInput);
-  const restoreBlocked = busy || currentRunning || inputDisabled || Boolean(model.original || model.blocked || state.inputRecovery
-    || input || state.draftText || conversation?.draft_text || selection?.items.length);
+  const restoreBlocked = busy || currentRunning || inputDisabled || composing || sendingInput
+    || Boolean(model.original || model.blocked || state.inputRecovery || input || state.draftText || conversation?.draft_text
+      || conversation?.selected_reference || referenceCount || referenceStatus.pending || referenceStatus.reason || referenceStatus.attachmentUploading);
   const canSendWithModel = model.selected ? model.ready && taskModelAvailable : configured;
   const canSendLocally = Boolean(onSendLocalEdit) && conversation?.scope_kind === "task" && !canSendWithModel
     && !model.selected && !currentRunning && referenceCount === 0;
   // Appending uses the admitted turn's saved context, not a new model connection.
   const canSendText = acceptsQueuedInput || canSendWithModel || canSendLocally;
-  const textSendBlocked = Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled
-    || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && selection !== null && selection.version === undefined)
+  const checkingDefault = needsDefaultCheck || (taskModel && taskModelAvailable && configured && !model.selected
+    && (!capabilities || capabilities.default_llm === null));
+  const localOnly = canSendLocally && !model.requiresSelectionConfirmation;
+  const selectionBlocked = !acceptsQueuedInput && !localOnly && (model.selectionBlocked || checkingDefault);
+  const selectionReason = checkingDefault ? capabilityRead.status === "loading" ? "正在核对默认模型。" : "暂时无法核对默认模型，草稿已保留。"
+    : model.overrideIncompatible ? "请移除当前引用或改用工作区默认模型。"
+    : model.selectionChecking ? "正在核对所选模型。" : "请重新选择本轮模型，或在对话偏好中修改默认模型。";
+  const textSendBlocked = selectionBlocked || Boolean(state.inputRecovery) || model.blocked || modelAwaitingRead || inputDisabled
+    || composing || sendingInput || attachmentTurnRunning || (acceptsQueuedInput && appendReferenceVersion === undefined)
     || sendBusy || referenceStatus.pending || Boolean(referenceStatus.reason) || staleTimelineReference;
   const sendDisabled = !input.trim() || (isLocalCommand ? commandDisabled : textSendBlocked || !canSendText);
   const retryTarget = conversation && latestTurn ? exportRetryTarget(conversation, latestTurn) : null;
@@ -1269,19 +1391,21 @@ export function AssistantConversationPanel({
     : modelAwaitingRead && !isLocalCommand ? "请先核对上一条发送"
     : model.blocked && !isLocalCommand ? "无法保留原发送记录，请先重新打开对话"
     : model.connectionUnavailable && !isLocalCommand ? "请重新选择模型"
+    : selectionBlocked && !isLocalCommand ? selectionReason
     : model.selected && !canSendWithModel && !isLocalCommand ? "请核对本轮模型，或明确选择默认连接"
     : composing ? "中文组合输入中，请先完成输入"
     : !input.trim() ? "先填写对话要求"
       : !isLocalCommand && staleTimelineReference ? "引用来自较早的作品版本，请移除或重新引用"
       : attachmentTurnRunning ? "含本地附件的首轮结束后，可另发要求"
-      : acceptsQueuedInput ? "可在这里追加要求。已提交的修改需要另行调整"
-        : busy ? "本轮正在处理，请稍后再发送"
+      : compacting ? "正在整理对话。可以继续编辑草稿，整理后再发送"
+        : acceptsQueuedInput ? "回车将这条消息排队"
+        : sendBusy ? "本轮正在处理，请稍后再发送"
           : isLocalCommand ? capabilityRead.status === "unavailable" ? "请重新读取可用命令"
             : !capabilities ? "正在读取可用命令" : "Enter 执行本地会话操作；无效命令不会发送给模型"
             : referenceStatus.pending ? "正在保存或核验引用"
               : referenceStatus.reason ? "引用当前不可用，请重新查看或取消引用"
                 : !canSendText ? "请先配置对话服务"
-              : "Enter 发送，Shift+Enter 换行";
+              : `${shortcut} 发送，Shift+Enter 换行`;
   const commandHelp = useMemo(() => capabilities?.application_commands ?? [], [capabilities]);
   const commands = useMemo(() => commandHelp.map(syntax => ({ syntax, name: syntax.split(/\s/)[0], ...commandDescriptions[syntax.split(/\s/)[0]] })).filter(item => item.title), [commandHelp]);
   const commandToken = /^\s*\/[^\s]*$/.test(input);
@@ -1421,7 +1545,7 @@ export function AssistantConversationPanel({
       setCapabilityRead({status: "unavailable"});
     }, commandReadTimeoutMs);
     void getAssistantCapabilities(controller.signal).then(capabilities => {
-      if (!controller.signal.aborted) setCapabilityRead({status: "ready", capabilities});
+      if (!controller.signal.aborted) setCapabilityRead({status: "ready", workspaceId, member: taskModelMember, capabilities});
     }, () => {
       if (!controller.signal.aborted) setCapabilityRead({status: "unavailable"});
     }).finally(() => window.clearTimeout(timeout));
@@ -1429,7 +1553,16 @@ export function AssistantConversationPanel({
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [capabilityAttempt]);
+  }, [capabilityAttempt, workspaceId, taskModelMember]);
+
+  useEffect(() => {
+    const refreshDefault = () => {
+      setCapabilityRead({status: "loading"});
+      setCapabilityAttempt(attempt => attempt + 1);
+    };
+    window.addEventListener("focus", refreshDefault);
+    return () => window.removeEventListener("focus", refreshDefault);
+  }, []);
 
   function retryCommandRead() {
     setCapabilityRead({status: "loading"});
@@ -1461,13 +1594,13 @@ export function AssistantConversationPanel({
   async function submit(event?: FormEvent, commandText?: string) {
     event?.preventDefault();
     const text = (commandText ?? input).trim();
-    if (!text || composing) return;
+    if (!text || composing || compacting) return;
     const localCommand = text.startsWith("/");
     const namedSkill = localCommand ? skills.find(item => `/${item.name}` === text) : undefined;
     if (namedSkill) { chooseSkill(namedSkill); return; }
     if (localCommand && !capabilities) { setMenuClosedFor(null); return; }
     if (state.loading || !conversation || sendingInput || attachmentTurnRunning || sendBusy) { setError(sendReason); return; }
-    if (!localCommand && (state.inputRecovery || modelAwaitingRead || model.blocked)) return;
+    if (!localCommand && (state.inputRecovery || modelAwaitingRead || model.blocked || selectionBlocked)) return;
     if (!localCommand && !canSendText) { setError(sendReason); return; }
     if (localCommand && (busy || currentRunning)) { setError(localCommand ? "本轮运行中，可继续编辑草稿；停止后再执行。" : sendReason); return; }
     if (localCommand) {
@@ -1510,18 +1643,46 @@ export function AssistantConversationPanel({
     setError(null);
     try {
       if (acceptsQueuedInput) {
-        if (selection?.version === undefined) { setError("引用版本尚未恢复，请稍后发送。"); return; }
+        if (appendReferenceVersion === undefined) { setError("暂时无法核对本次引用，请稍后发送。"); return; }
         setSendingInput(true);
-        const result = await state.sendInput(text, "steer", selection.version);
+        const result = await state.sendInput(text, "follow_up", appendReferenceVersion);
         if (result?.status === "not_submitted" && conversationId && state.isCurrentConversation(conversationId)) {
           setError(appendRejectedFeedback);
         }
       } else if (model.selected) {
         const attempt = model.attempt();
         if (!attempt) { setError(sendReason); return; }
-        await onSend(text, attempt);
+        if (!coldDefault) await onSend(text, attempt);
+        else {
+          // A bound task bypasses the host’s implicit first-send reservation.
+          // Only a dispatched request can consume the provisional check.
+          let recheck = false;
+          try {
+            await onSend(text, {
+              ...attempt,
+              dispatch(id, version) {
+                recheck = attempt.dispatch(id, version);
+                return recheck;
+              },
+              settle(outcome) {
+                if (outcome !== "accepted") recheck = false;
+                attempt.settle(outcome);
+              },
+            });
+          } finally {
+            if (recheck && attempt.isCurrent()) {
+              setUsedColdDefault(coldDefault);
+              setCapabilityRead({status: "loading"});
+              setCapabilityAttempt(value => value + 1);
+            }
+          }
+        }
       } else if (canSendLocally && onSendLocalEdit) await onSendLocalEdit(text);
-      else await onSend(text);
+      else {
+        const confirm = model.captureImplicitSelection();
+        if (confirm) await state.sendWithImplicitSelection(() => onSend(text), confirm);
+        else await onSend(text);
+      }
       if (event || commandText === undefined) focus?.focus();
     } catch (cause) {
       const refusal = localEditValidationFeedback(cause)
@@ -1574,7 +1735,8 @@ export function AssistantConversationPanel({
         return;
       }
     }
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
+    if (modifiedEnter && !event.metaKey && !event.ctrlKey) return;
     event.preventDefault();
     void submit();
   }
@@ -1591,10 +1753,16 @@ export function AssistantConversationPanel({
   const sessionTitle = conversation?.title?.trim() || (state.currentConversationLoadFailed ? "当前对话" : "新对话");
   const workActions = isValidElement<{children: ReactNode}>(composerActions) && composerActions.type === Fragment
     ? Children.toArray(composerActions.props.children) : Children.toArray(composerActions);
-  const headerActions = <AssistantConversationHeaderActions state={state} title={sessionTitle} busy={busy}
+  const headerActions = <AssistantConversationHeaderActions state={state} title={sessionTitle} busy={busy || compacting}
+    openPreferences={() => setDialog("preferences")}
     onConversationChange={onConversationChange} onInput={onInput} legacyHistory={legacyHistory}
     historyOpen={historyOpen} onHistoryChange={setHistoryOpen}/>;
   return <section ref={panelRef} className={`assistant-conversation-panel${compact ? " is-compact" : ""}`} aria-label={`助手对话：${sessionTitle}`}>
+    {dialog && <Dialog title={dialog === "usage" ? "对话用量" : "对话偏好"} open onClose={closeDialog}>
+      {dialog === "usage" ? conversation && model.preferenceScope &&
+        <ConversationUsage key={JSON.stringify([model.preferenceScope, conversation.id])} conversationId={conversation.id}/>
+        : <DialogPreferencesPanel model={model} onClose={closeDialog}/>}
+    </Dialog>}
     {headerSlot ? createPortal(headerActions, headerSlot) : <div className="assistant-conversation-caption">{headerActions}</div>}
     <div className="assistant-message-scroller">
     <div ref={historyRef} className="assistant-conversation-history" role="region" tabIndex={0} aria-label="持久对话记录" data-conversation-id={conversation?.id}
@@ -1644,7 +1812,7 @@ export function AssistantConversationPanel({
             onAdopted={() => window.dispatchEvent(new Event(CREATION_TASKS_CHANGED_EVENT))}/> : undefined} latest={turn === turns.at(-1)} conversationId={conversationId} key={`${conversation?.id}:${turn.id}`} inputReceipts={inputsByTurn.get(turn.id)}
             trajectory={turn.id === latestTurn?.id && agentRunTrajectory?.id === agentRunId ? agentRunTrajectory?.trajectory : null}
             retryExport={turn.id === latestTurn?.id && retryTarget ? () => void retryCurrentExport() : undefined}
-            retryExportPending={checkingExport !== null && checkingExport === retryScope} retryExportBlocked={retryExportBlocked} reading={reading} onTransferReply={onTransferReply} onCreatePlanFromReply={onCreatePlanFromReply} onOpenEditProposal={onOpenEditProposal} onOpenCreationRequest={onOpenCreationRequest} onOpenResultStage={onOpenResultStage} transferDraftState={transferDraftState} turn={turn} onContinue={message => { if (!restoreBlocked) { onInput(message); focus?.focus(); } }} proposalReadBlocked={busy || Boolean(currentRunning)} continueReason={restoreBlocked ? "当前输入仍保留。" : null} onReadResult={readTurnResult} readingResult={readingResultTurn === turn.id} taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined} taskConversation={conversation ?? undefined} refreshPaused={state.businessRefreshPaused} windowReadError={conversation ? state.scriptWindowReadErrors?.[assistantScriptWindowReadKey(conversation.id, turn)] : undefined}
+            retryExportPending={checkingExport !== null && checkingExport === retryScope} retryExportBlocked={retryExportBlocked} reading={reading} onTransferReply={onTransferReply} onCreatePlanFromReply={onCreatePlanFromReply} onOpenEditProposal={onOpenEditProposal} onOpenCreationRequest={onOpenCreationRequest} onOpenResultStage={onOpenResultStage} transferDraftState={transferDraftState} turn={turn} onContinue={message => { if (!restoreBlocked) { onInput(message); focus?.focus(); } }} proposalReadBlocked={busy || Boolean(currentRunning)} restoreBlocked={restoreBlocked} onReadResult={readTurnResult} readingResult={readingResultTurn === turn.id} taskScopeId={conversation?.scope_kind === "task" ? conversation.scope_id : undefined} taskConversation={conversation ?? undefined} refreshPaused={state.businessRefreshPaused} windowReadError={conversation ? state.scriptWindowReadErrors?.[assistantScriptWindowReadKey(conversation.id, turn)] : undefined}
           renderGoalReceipt={authorizationBlocked => showSavedEdit && conversation && savedEdit ? <SavedEditDeviceProgress status={savedEdit} taskId={conversation.scope_id} authorizationBlocked={authorizationBlocked}
             stop={() => state.stop(turn.id)} read={() => readTurnResult(turn)}/>
             : goalProgress?.root.id === turn.id ? <GoalProgress value={goalProgress} reading={reading} refreshPaused={state.businessRefreshPaused}
@@ -1698,21 +1866,27 @@ export function AssistantConversationPanel({
       {modelAwaitingRead ? <Button variant="outline" type="button" disabled={model.readback === "reading"}
         onClick={() => void model.queryOriginal()}>{model.readback === "reading" ? "正在查询…" : "查询原发送结果"}</Button> : null}
     </div> : null}
+    {selectionBlocked && !model.original && !model.deviceUnavailable && !model.connectionUnavailable ?
+      <div className="assistant-composer-recovery" role="status">{selectionReason}
+        {checkingDefault ? capabilityRead.status !== "loading" && <Button type="button" variant="ghost"
+          onClick={retryCommandRead}>重新读取模型</Button> : !model.overrideIncompatible && !model.selectionChecking ? <Button type="button" variant="ghost"
+          onClick={() => setDialog("preferences")}>对话偏好</Button> : null}
+      </div> : null}
     {!model.original && (model.deviceUnavailable || model.connectionUnavailable || model.selected && !model.ready) ?
       <p className="assistant-composer-recovery" role="status">{model.deviceUnavailable
         ? "暂时无法核实设备权限，要求未发送。请稍后再试。"
         : model.connectionUnavailable ? <>本轮模型不可用，要求未发送。请重新选择或<a href="/settings?section=model">打开服务设置</a>。</>
           : "请重新核对本轮模型。"}</p> : null}
-    {(!configured && !model.selected && !model.original || referenceStatus.pending || conversation && state.draftText !== conversation.draft_text) ?
+    {(!configured && !model.selected && !model.original || referenceStatus.pending) ?
       <div className="assistant-composer-status">
-          {!configured && !model.selected && !model.original ? <a className="assistant-input-status" href="/settings"
-            aria-label={showLocalEditStatus ? "可在本机编辑。打开设置连接文字模型" : "连接文字模型"}
-            title={showLocalEditStatus ? "请说明要改的对象和具体改法。" : "在设置中连接对话服务"}>
-            <CircleHelp size={14}/>{showLocalEditStatus ? "可在本机编辑" : "对话未连接"}
-          </a> : referenceStatus.pending ? <span className="assistant-input-status" role="status">正在核验引用</span> : null}
-          {conversation && state.draftText !== conversation.draft_text ? <span className="assistant-input-status">草稿尚未保存</span> : null}
+        {!configured && !model.selected && !model.original ? <a className="assistant-input-status" href="/settings"
+          aria-label={showLocalEditStatus ? "可在本机编辑。打开设置连接文字模型" : "连接文字模型"}
+          title={showLocalEditStatus ? "请说明要改的对象和具体改法。" : "在设置中连接对话服务"}>
+          <CircleHelp size={14}/>{showLocalEditStatus ? "可在本机编辑" : "对话未连接"}
+        </a> : <span className="assistant-input-status" role="status">正在核验引用</span>}
       </div> : null}
-    {!state.currentConversationLoadFailed && (error || state.error) && !turns.at(-1)?.events.some(event =>
+    {state.draftError ? <p className="assistant-conversation-error" role="alert">{state.draftError}</p> : null}
+    {!state.currentConversationLoadFailed && (error || trustedActionError || state.error && !state.draftError) && !turns.at(-1)?.events.some(event =>
       (event.type === "error" || event.type === "unknown") && event.message.trim() === (error ?? state.error)?.trim())
       ? <div className="assistant-conversation-error" role="alert">
         <AssistantFailureMessage summary={error ?? trustedActionError}/>
@@ -1721,7 +1895,10 @@ export function AssistantConversationPanel({
       </div> : null}
     {workActions.length ? <div className="assistant-next-actions" aria-label="作品操作">{workActions}</div> : null}
     <div className="assistant-composer-dock">
-    {queuedInputs.length ? <AssistantQueue key={conversationId} items={queuedInputs} onWithdraw={state.withdrawInput}/> : null}
+    {queuedInputs.length ? <AssistantQueue key={conversationId} items={queuedInputs}
+      activeTurnId={canDeliverQueuedInput ? lastTurnId : undefined}
+      stoppedTurnIds={new Set(turns.filter(turn => turn.status === "stopped").map(turn => turn.id))}
+      changeInput={state.changeQueuedInput} focusComposer={() => focus?.focus()}/> : null}
     <form ref={entryRef} className="assistant-conversation-entry" onSubmit={(event) => void submit(event)}><InputGroup data-composer aria-label="对话输入">
       {selection ? <ReferenceChips conversationId={conversationId} usage={materialUsage} items={selection.items} removalDisabled={referenceStatus.attachmentUploading} onRemove={item => { selection.remove(item); if (selection.items.length === 1) focus?.focus(); }}/> : null}
       {menuOpen ? <div className="assistant-slash-menu" style={{ maxHeight: menuMaxHeight }}>
@@ -1749,20 +1926,29 @@ export function AssistantConversationPanel({
       </div> : null}
       <InputGroupTextarea ref={setFocus} autoComplete="off" aria-autocomplete="list" aria-controls={menuOpen ? `${diagnosticsId}-commands` : undefined} aria-activedescendant={menuOpen && choices[activeCommand] ? `${diagnosticsId}-choice-${activeCommand}` : undefined} aria-describedby={`${diagnosticsId}-input-help`} aria-label={inputLabel} value={input} disabled={inputDisabled} onChange={(event) => { setSkillMenuOpen(false); onInput(event.target.value); const caret = event.target.selectionStart; if (caret > 0 && event.target.value[caret - 1] === "@" && !composing) setReferencePickerOpen(true); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={keyDown} placeholder={inputDisabled ? undefined : acceptsQueuedInput ? "还有什么要补充？" : "告诉曜核怎么剪，/ 选技能，@ 引用素材"} rows={1} />
       <div className="assistant-conversation-actions">
-        {taskModel ? <TaskLlmConnectionPicker model={model} disabled={state.loading || Boolean(state.inputRecovery)}
-          allowOverride={taskModelAvailable} /> : null}
         <div className="assistant-input-tools">
           <ReferencePicker key={conversationId} conversationId={conversationId} open={referencePickerOpen} onOpenChange={setReferencePickerOpen} onAdded={()=>{const caret=focus?.selectionStart??input.length;if(caret>0&&input[caret-1]==="@")onInput(input.slice(0,caret-1)+input.slice(caret));else if(input.endsWith("@"))onInput(input.slice(0,-1));focus?.focus();}}/>
           {selection ? <Tooltip label="添加制作技能"><Button type="button" variant="ghost" size="icon" aria-label="添加制作技能"
             aria-expanded={skillMenuOpen} aria-controls={skillMenuOpen ? `${diagnosticsId}-commands` : undefined}
-            disabled={skillDisabled} onClick={() => { setSkillMenuOpen(!skillMenuOpen); setReferencePickerOpen(false); focus?.focus(); }}><BookOpen size={16} aria-hidden/></Button></Tooltip> : null}
+            disabled={skillDisabled} onClick={() => { setSkillMenuOpen(!skillMenuOpen); setMenuClosedFor(input); setReferencePickerOpen(false); focus?.focus(); }}><Slash size={15} aria-hidden/></Button></Tooltip> : null}
+          {taskModel ? <TaskLlmConnectionPicker model={model} defaultLlm={capabilities?.default_llm}
+            disabled={state.loading || compacting || currentRunning || Boolean(state.inputRecovery)} allowOverride={taskModelAvailable} /> : null}
         </div>
-        {currentRunning && lastTurnId && !lastTurnId.startsWith("pending-") ? <Button variant="ghost" className="assistant-stop" type="button" aria-label={stopping ? "正在请求停止" : "停止本轮"} disabled={stopping} title="停止本轮回复；已提交的业务动作不撤销" onClick={() => void stopCurrentTurn()}><Square aria-hidden="true" size={14}/></Button>
-          : null}
-        {!currentRunning || input.trim() ? <Tooltip label={sendReason}><Button variant="ghost" className="assistant-send" type="submit" aria-label={sendLabel} aria-description={sendReason} disabled={sendDisabled}><ArrowUp aria-hidden="true" size={16} /></Button></Tooltip> : null}
+        <div className="assistant-composer-right">
+          <AssistantContextUsage key={model.preferenceScope} conversation={model.preferenceScope ? conversation : null}
+            binding={capacityBinding}
+            bindingUnavailable={checkingDefault || model.selectionBlocked || model.blocked || Boolean(model.original && !currentRunning)}
+            busy={busy || currentRunning || sendingInput || Boolean(state.inputRecovery)}
+            capacityStyle={model.preferences.capacityStyle} lowCapacityReminder={model.preferences.lowCapacityReminder}
+            refreshKey={`${latestTurn?.id}:${latestTurn?.status}:${currentRunning ? "" : latestTurn?.updated_at}:${capabilities?.default_llm?.revision}`}
+            onBusyChange={setManualCompaction} onShowUsage={() => setDialog("usage")}/>
+          {currentRunning && lastTurnId && !lastTurnId.startsWith("pending-") ? <Button variant="ghost" className="assistant-stop" type="button" aria-label={stopping ? "正在请求停止" : "停止本轮"} disabled={stopping} title="停止本轮回复；已提交的业务动作不撤销" onClick={() => void stopCurrentTurn()}><Square aria-hidden="true" size={14}/></Button>
+            : null}
+          {!currentRunning || input.trim() ? <Tooltip label={sendReason}><Button variant="ghost" className="assistant-send" type="submit" aria-label={sendLabel} aria-description={sendReason} disabled={sendDisabled}><ArrowUp aria-hidden="true" size={16} /></Button></Tooltip> : null}
+        </div>
       </div>
       <span className="assistant-visually-hidden" id={`${diagnosticsId}-input-help`}>
-        {inputDisabled ? sendReason : <>Enter 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? model.connectionUnavailable && !isLocalCommand ? null : sendReason : "输入 / 查找命令。"}</>}
+        {inputDisabled ? sendReason : <>{shortcut} 发送，Shift+Enter 换行；中文组合输入不会发送。{sendDisabled ? model.connectionUnavailable && !isLocalCommand ? null : sendReason : "输入 / 查找命令。"}</>}
       </span>
     </InputGroup></form>
     </div>

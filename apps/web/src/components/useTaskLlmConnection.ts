@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listLlmConnections, type LlmConnection } from "@/lib/api/llm-connections";
 import { readAssistantConversationRequest } from "@/lib/api/assistant";
 import { CreationPlanApiError } from "@/lib/api/creation-transport";
-import { isLocalAuthMode } from "@/lib/auth/routing";
-import { ensureLocalMemberIdentity, subscribeLocalMemberTokenChanges } from "@/lib/local-member-auth";
-import { createClient } from "@/lib/supabase/client";
-import type { AssistantConversation, TaskLlmConnectionBinding, TaskLlmThinkingLevel } from "@/lib/types/assistant";
+import { thinkingLevels as standardThinkingLevels, useDialogPreferences } from "@/lib/dialog-preferences";
+import type { AssistantConversation, AssistantDefaultLlm, TaskLlmConnectionBinding, TaskLlmThinkingLevel } from "@/lib/types/assistant";
+import { connectionModelOptions, workspaceModelOption, type DialogModelOption } from "./dialog-model-options";
+import { useDialogMember } from "./useDialogMember";
 
 type PendingTurn = { member: string; requestId: string; draftVersion: number; connection: TaskLlmConnectionBinding };
 type Catalog = { scope: string; status: "loading" | "ready" | "unavailable"; items: LlmConnection[] };
+type ModelChoice = { scope: string; option: DialogModelOption | null; effort?: TaskLlmThinkingLevel };
 type Readback = "reading" | "missing" | "unavailable";
 
 type ConnectionRefusal = "connection-unavailable" | "device-unavailable";
@@ -33,20 +34,15 @@ export function taskLlmRejectedBeforeTurn(error: unknown, started: boolean) {
 export function taskLlmRefusal(error: unknown, started: boolean): ConnectionRefusal | null {
   if (started || !(error instanceof CreationPlanApiError) || error.submissionEffect !== "not_submitted") return null;
   if (error.status === 503 && error.code === "llm_device_access_unavailable") return "device-unavailable";
-  return (error.status === 409 || error.status === 503) && error.code === "llm_connection_unavailable"
+  return (error.status === 403 || error.status === 409 || error.status === 503) && error.code === "llm_connection_unavailable"
     ? "connection-unavailable" : null;
 }
 
-const standardThinkingLevels: readonly TaskLlmThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-function supportedThinkingLevels(item: LlmConnection | undefined) {
-  const advertised = item && "thinking_levels" in item ? item.thinking_levels : undefined;
-  return Array.isArray(advertised) ? standardThinkingLevels.filter(level => advertised.includes(level)) : [];
-}
-
 function sameTurnBinding(item: unknown, binding: TaskLlmConnectionBinding) {
-  return sameConnection(item, binding)
-    && ((item as Partial<TaskLlmConnectionBinding>).thinking_level ?? undefined) === binding.thinking_level;
+  if (!sameConnection(item, binding)) return false;
+  const candidate = item as Partial<TaskLlmConnectionBinding>;
+  return candidate.provider === binding.provider
+    && (candidate.thinking_level ?? undefined) === binding.thinking_level;
 }
 
 function sameConnection(item: unknown, binding: TaskLlmConnectionBinding) {
@@ -83,75 +79,32 @@ function readPending(scope: string): PendingTurn | null {
     || typeof pending.connection?.connection_id !== "string" || typeof pending.connection.revision !== "string"
     || typeof pending.connection.model !== "string" || (pending.connection.thinking_level !== undefined
       && !standardThinkingLevels.includes(pending.connection.thinking_level))) throw new Error("无法读取原发送记录。");
+  const { connection } = pending;
+  // Stored records are untyped. The legacy connection ID type is open-ended.
+  const invalidBinding = connection.connection_id === "default"
+    ? typeof connection.provider !== "string" || !connection.provider.trim()
+      || !connection.model.trim() || !connection.revision.trim()
+    : connection.provider !== undefined;
+  if (invalidBinding) throw new Error("无法读取原发送记录。");
   return pending;
 }
 
 export function useTaskLlmConnection(conversation: AssistantConversation | null, enabled: boolean,
-  refresh: () => Promise<AssistantConversation | null>, suppliedMember?: string | null) {
-  const [ownMember, setMember] = useState<string | null>(null);
-  const memberRef = useRef<string | null>(null);
+  refresh: () => Promise<AssistantConversation | null>, suppliedMember?: string | null,
+  defaultLlm?: AssistantDefaultLlm | null, allowOverride = true) {
+  const { member, memberVersion, ownsMember } = useDialogMember(Boolean(conversation), suppliedMember, conversation?.scope_kind === "task");
+  const personal = useDialogPreferences(conversation?.workspace_id, member, ownsMember);
   const ownerEpoch = useRef(0);
-  const externalIdentity = suppliedMember !== undefined;
-  const member = externalIdentity ? suppliedMember : ownMember;
-  if (externalIdentity && memberRef.current !== suppliedMember) {
-    ownerEpoch.current += 1;
-    memberRef.current = suppliedMember;
-  }
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [choice, setChoice] = useState<{ scope: string; binding: TaskLlmConnectionBinding } | null>(null);
+  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [openScope, setOpenScope] = useState<string | null>(null);
   const [pending, setPending] = useState<{ scope: string; turn: PendingTurn } | null>(null);
   const [readback, setReadback] = useState<{ scope: string; status: Readback } | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<{ scope: string; kind: ConnectionRefusal } | null>(null);
+  const [refusal, setRefusal] = useState<{ scope: string; kind: ConnectionRefusal; connection: TaskLlmConnectionBinding } | null>(null);
   const listing = useRef<AbortController | null>(null);
   const checking = useRef<AbortController | null>(null);
   const [matchedTurn, setMatchedTurn] = useState<{ scope: string; original: PendingTurn; id: string } | null>(null);
-
-  useEffect(() => {
-    if (!enabled || externalIdentity) return;
-    let active = true;
-    let revision = 0;
-    function setIdentity(id: string | null) {
-      if (!active || memberRef.current === id) return;
-      ownerEpoch.current += 1;
-      memberRef.current = id;
-      listing.current?.abort();
-      checking.current?.abort();
-      setMember(id);
-      setChoice(null);
-      setOpenScope(null);
-      setCatalog(null);
-      setReadback(null);
-    }
-    let unsubscribe: (() => void) | undefined;
-    if (isLocalAuthMode()) {
-      const readIdentity = () => {
-        const attempt = ++revision;
-        setIdentity(null);
-        void ensureLocalMemberIdentity().then(identity => {
-          if (revision === attempt) setIdentity(identity.member_id);
-        }).catch(() => {});
-      };
-      unsubscribe = subscribeLocalMemberTokenChanges(readIdentity);
-      readIdentity();
-    } else {
-      try {
-        const { data } = createClient().auth.onAuthStateChange((_event, session) => setIdentity(session?.user.id ?? null));
-        unsubscribe = () => data.subscription.unsubscribe();
-      } catch {
-        // The model picker stays unavailable without a known member.
-      }
-    }
-    return () => {
-      active = false;
-      ownerEpoch.current += 1;
-      memberRef.current = null;
-      listing.current?.abort();
-      checking.current?.abort();
-      unsubscribe?.();
-    };
-  }, [enabled, externalIdentity]);
 
   const task = enabled && conversation?.scope_kind === "task" ? conversation : null;
   const storageKey = task ? "ai-video-diary.task-llm-request.v1:" +
@@ -162,9 +115,8 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     ownerEpoch.current += 1;
     scopeRef.current = scope;
   }
-  function isCurrent(expected: string) {
-    return Boolean(member && memberRef.current === member && scopeRef.current === expected);
-  }
+  const isCurrent = useCallback((expected: string) =>
+    Boolean(member && ownsMember(member, memberVersion) && scopeRef.current === expected), [member, memberVersion, ownsMember]);
 
   // Finish clearing the old member's state before the new picker can be clicked.
   // A passive cleanup could abort the new member's first catalog request.
@@ -189,15 +141,16 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     }
     if (scope) window.addEventListener("storage", storageChanged);
     return () => {
+      ownerEpoch.current += 1;
       listing.current?.abort();
       checking.current?.abort();
       window.removeEventListener("storage", storageChanged);
     };
-  }, [member, scope, storageKey]);
+  }, [member, memberVersion, scope, storageKey]);
 
   const current = scope && catalog?.scope === scope ? catalog : null;
   const original = scope && pending?.scope === scope ? pending.turn : null;
-  const selected = scope && choice?.scope === scope ? choice.binding : null;
+  const activeChoice = scope && choice?.scope === scope ? choice : null;
   const lastTerminalId = task?.turns.filter(turn => terminal(turn.status) && !turn.id.startsWith("pending-")).at(-1)?.id;
   const historyAdvanced = Boolean(original && task && task.draft_version > original.draftVersion);
   const hasMatchedTurn = matchedTurn?.scope === scope && matchedTurn.original === original;
@@ -241,55 +194,110 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     catch { /* Reserve fails closed if a user selects an extra connection. */ }
   }
   const blocked = waitingForOwner || Boolean(scope && storageError === scope);
-  const connectionUnavailable = refusal?.scope === scope && refusal?.kind === "connection-unavailable";
-  const deviceUnavailable = refusal?.scope === scope && refusal?.kind === "device-unavailable";
-  const selectedConnection = selected && current?.status === "ready"
-    ? current.items.find(item => sameConnection(item, selected)) : undefined;
-  const thinkingLevels = supportedThinkingLevels(selectedConnection);
-  const ready = Boolean(selectedConnection && selectedConnection.configured !== false && !connectionUnavailable
-    && (selected?.thinking_level === undefined || thinkingLevels.includes(selected.thinking_level)));
+  const currentRefusal = allowOverride && refusal?.scope === scope ? refusal : null;
+  const connectionUnavailable = currentRefusal?.kind === "connection-unavailable";
+  const deviceUnavailable = currentRefusal?.kind === "device-unavailable";
+  const workspaceModel = workspaceModelOption(defaultLlm);
+  const options = connectionModelOptions(current?.items ?? []);
+  const preferredKey = allowOverride && scope ? personal.preferences.defaultModel : null;
+  const preferredModel = preferredKey ? options.find(option => option.key === preferredKey) : workspaceModel;
+  const intendedModel = activeChoice ? activeChoice.option : preferredModel;
+  const effort = activeChoice ? activeChoice.effort : intendedModel && scope && allowOverride
+    ? personal.preferences.modelEffort[intendedModel.key] : undefined;
+  const extraIntended = activeChoice ? Boolean(intendedModel && intendedModel.connection_id !== "default") : Boolean(preferredKey);
+  const effectiveKey = activeChoice ? activeChoice.option?.key ?? workspaceModel?.key : preferredKey ?? workspaceModel?.key;
+  const currentOption = extraIntended ? options.find(option => option.key === effectiveKey) : workspaceModel;
+  const advertised = currentOption && (!intendedModel || intendedModel.key === currentOption.key)
+    && (!activeChoice?.option || activeChoice.option.revision === currentOption.revision)
+    && (!extraIntended || current?.status === "ready") ? currentOption : null;
+  const wantsOverride = Boolean(extraIntended || (effort !== undefined && intendedModel));
+  const overrideIncompatible = !allowOverride && wantsOverride;
+  const wantsBinding = Boolean(allowOverride && task && (workspaceModel || activeChoice?.option || wantsOverride || currentRefusal));
+  const selectionChecking = allowOverride && extraIntended && (!current || current.status === "loading");
+  const thinkingLevels = allowOverride ? advertised?.thinkingLevels ?? [] : [];
+  // A saved extra model may send automatically only after an affirmative observation.
+  const mustConfirmPreferences = Boolean(scope && allowOverride && !activeChoice && personal.preferenceReadFailed);
+  const canBind = scope && advertised?.revision
+    && (advertised.connection_id === "default" || advertised.configured === true || Boolean(activeChoice))
+    && (effort === undefined || thinkingLevels.includes(effort)) && !connectionUnavailable && !mustConfirmPreferences;
+  let selected: TaskLlmConnectionBinding | null = null;
+  if (wantsBinding && advertised?.revision && canBind) {
+    const fields = { revision: advertised.revision, model: advertised.model,
+      ...(effort === undefined ? {} : { thinking_level: effort }) };
+    const candidate = advertised.connection_id === "default"
+      ? { ...fields, connection_id: "default" as const, provider: advertised.provider }
+      : { ...fields, connection_id: advertised.connection_id };
+    // A definite device refusal permits an explicit retry of that exact binding.
+    if (!currentRefusal || sameTurnBinding(currentRefusal.connection, candidate)) selected = candidate;
+  }
+  const selectionBlocked = mustConfirmPreferences || overrideIncompatible || (wantsBinding && !selected);
+  const latestBinding = useRef(selected);
+  latestBinding.current = selected;
 
-  function load() {
-    if (!scope || !isCurrent(scope) || original || blocked) return;
+  const load = useCallback(() => {
+    if (!scope || !isCurrent(scope) || !allowOverride) return;
     listing.current?.abort();
     const controller = new AbortController();
     listing.current = controller;
-    setCatalog({ scope, status: "loading", items: current?.items ?? [] });
+    setCatalog(value => ({ scope, status: "loading", items: value?.scope === scope ? value.items : [] }));
     void listLlmConnections(controller.signal).then(({items}) => {
       if (controller.signal.aborted || !isCurrent(scope)) return;
-      setCatalog({ scope, status: "ready", items: items.filter(item =>
-        item.connection_id === item.provider && (item.provider === "deepseek" || item.provider === "minimax")) });
+      setCatalog({ scope, status: "ready", items });
     }).catch(() => {
       if (!controller.signal.aborted && isCurrent(scope))
-        setCatalog({ scope, status: "unavailable", items: current?.items ?? [] });
+        setCatalog(value => ({ scope, status: "unavailable", items: value?.scope === scope ? value.items : [] }));
     });
-  }
+  }, [scope, isCurrent, allowOverride]);
+
+  useEffect(() => {
+    if (preferredKey && !activeChoice && !current && !original && !blocked) load();
+  }, [preferredKey, activeChoice, current, original, blocked, load]);
+
   function toggle() {
     if (!scope || !isCurrent(scope) || original || blocked) return;
     if (openScope === scope) { setOpenScope(null); return; }
     setOpenScope(scope);
     load();
   }
-  function pick(item?: LlmConnection, keepOpen = false) {
-    if (!scope || !isCurrent(scope) || original || blocked) return;
-    if (item && (current?.status !== "ready" || item.configured === false)) return;
-    setChoice(item ? { scope, binding: { connection_id: item.connection_id, revision: item.revision, model: item.model } } : null);
+
+  function pick(item?: DialogModelOption | LlmConnection, keepOpen = false) {
+    if (!scope || !isCurrent(scope) || original || blocked || !allowOverride) return;
+    const option = item && ("key" in item ? options.find(model => model.key === item.key && model.revision === item.revision)
+      : options.find(model => model.connection_id === item.connection_id && model.revision === item.revision && model.model === item.model));
+    if (item && (current?.status !== "ready" || !option)) return;
+    // Choosing the workspace default is also the recovery route from a stale model or effort.
+    setChoice(option ? { scope, option, effort: personal.preferences.modelEffort[option.key] } : { scope, option: workspaceModel });
     setRefusal(null);
     if (!keepOpen) setOpenScope(null);
   }
 
+  function cancelTemporarySelection() {
+    if (!scope || !activeChoice?.option || !isCurrent(scope) || original || blocked) return;
+    // This draft follows the workspace after the user's explicit cancellation.
+    setChoice({ scope, option: null });
+    setRefusal(null);
+    setOpenScope(null);
+  }
+
   function pickThinkingLevel(level: string) {
-    if (!scope || !selected || !selectedConnection || selectedConnection.configured === false
-      || !isCurrent(scope) || original || blocked || connectionUnavailable) return;
-    const thinking = thinkingLevels.find(item => item === level);
-    if (level !== "" && thinking === undefined) return;
-    const { connection_id, revision, model } = selected;
-    setChoice({ scope, binding: { connection_id, revision, model,
-      ...(thinking === undefined ? {} : { thinking_level: thinking }) } });
+    if (!scope || !advertised?.revision || !isCurrent(scope) || original || blocked || !allowOverride
+      || connectionUnavailable || deviceUnavailable) return;
+    const effort = thinkingLevels.find(item => item === level);
+    if (level !== "" && effort === undefined) return;
+    setChoice({ scope, option: advertised, effort });
+  }
+
+  function captureImplicitSelection() {
+    if (!scope || !activeChoice || activeChoice.option || selectionBlocked || original || blocked) return undefined;
+    const epoch = ownerEpoch.current;
+    return () => {
+      if (epoch === ownerEpoch.current && isCurrent(scope))
+        setChoice(value => value === activeChoice ? null : value);
+    };
   }
 
   function attempt(): TaskLlmSendAttempt | undefined {
-    if (!scope || !storageKey || !member || !selected || !ready || original || blocked || !isCurrent(scope)) return undefined;
+    if (!scope || !storageKey || !member || !selected || original || blocked || !isCurrent(scope)) return undefined;
     let requestId: string | undefined;
     const epoch = ownerEpoch.current;
     const ownsAttempt = () => epoch === ownerEpoch.current && isCurrent(scope);
@@ -297,7 +305,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
       connection: selected,
       isCurrent: ownsAttempt,
       dispatch(id, draftVersion) {
-        if (!ownsAttempt()) return false;
+        if (!ownsAttempt() || !latestBinding.current || !sameTurnBinding(latestBinding.current, selected)) return false;
         try {
           if (readPending(storageKey)) return false;
           const turn = { member, requestId: id, draftVersion, connection: selected };
@@ -314,7 +322,8 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
       settle(outcome) {
         if (!requestId) return;
         try {
-          if (readPending(storageKey)?.requestId !== requestId) return;
+          const stored = readPending(storageKey);
+          if (!stored || stored.member !== member || stored.requestId !== requestId || !sameTurnBinding(stored.connection, selected)) return;
           localStorage.removeItem(storageKey);
         } catch {
           if (isCurrent(scope)) setStorageError(scope);
@@ -323,8 +332,8 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
         if (isCurrent(scope)) setPending(value =>
           value?.scope === scope && value.turn.requestId === requestId ? null : value);
         if (!ownsAttempt() || outcome === "model-not-used") return;
-        if (outcome === "accepted") setChoice(null);
-        else if (outcome !== "rejected") setRefusal({ scope, kind: outcome });
+        if (outcome === "accepted") setChoice(value => value === activeChoice ? null : value);
+        else if (outcome !== "rejected") setRefusal({ scope, kind: outcome, connection: selected });
         else setCatalog(value => value?.scope === scope ? { ...value, status: "unavailable" } : value);
       },
     };
@@ -355,7 +364,7 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
       }
       localStorage.removeItem(storageKey);
       setPending(null);
-      setChoice(null);
+      if (receipt.outcome === "consumed") setChoice(value => value === activeChoice ? null : value);
       setReadback(null);
     } catch (cause) {
       if (ownsRead()) setReadback({ scope, status: cause instanceof CreationPlanApiError && cause.status === 404
@@ -365,6 +374,11 @@ export function useTaskLlmConnection(conversation: AssistantConversation | null,
     }
   }
 
-  return { scope, catalog: current, open: Boolean(scope && openScope === scope), toggle, pick, load, original, selected,
-    blocked, ready, thinkingLevels, pickThinkingLevel, connectionUnavailable, deviceUnavailable, attempt, queryOriginal, readback: scope && readback?.scope === scope ? readback.status : null };
+  return { ...personal, scope, catalog: current, options, workspaceModel, effectiveKey, intendedModel, effort,
+    canChooseModels: Boolean(scope && allowOverride),
+    open: Boolean(scope && openScope === scope), toggle, pick, load, original, selected,
+    blocked, ready: Boolean(selected), selectionBlocked, selectionChecking, overrideIncompatible, thinkingLevels, pickThinkingLevel,
+    requiresSelectionConfirmation: Boolean(activeChoice || wantsOverride || mustConfirmPreferences || currentRefusal),
+    connectionUnavailable, deviceUnavailable, cancelTemporarySelection, captureImplicitSelection, attempt, queryOriginal,
+    readback: scope && readback?.scope === scope ? readback.status : null };
 }

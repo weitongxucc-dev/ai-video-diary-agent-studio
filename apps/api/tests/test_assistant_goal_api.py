@@ -15,6 +15,7 @@ from dataclasses import replace
 from app.creation_execution import CreationExecution, revision_digest
 from app.assistant.execution_binding import execution_locator_id
 from app.quality_inspection import QualityCheckRepository
+from app.workspace_settings import save_workspace_config
 from test_assistant_business_continuation import state as state  # noqa: F401
 from test_material_edit_qualification import material_edit_state as material_edit_state  # noqa: F401
 from test_montage_pipeline import person_render_edit_state as person_render_edit_state  # noqa: F401
@@ -126,6 +127,13 @@ def isolated_local_workspace(request, monkeypatch):
 
 
 
+def configure_task_model(state):
+    # The HTTP turn and its background continuation both resolve this isolated connection.
+    save_workspace_config(state.workspace_id, {
+        "llm_provider": "lmstudio", "llm_model": "fixture", "llm_base_url": "http://127.0.0.1:1/v1",
+    })
+
+
 def wait_until(predicate, *, diagnostic=None):
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
@@ -203,8 +211,7 @@ def test_assistant_scope_reads_registered_image_overlay_from_persisted_montage(s
 def test_sibling_observation_cannot_advance_goal_past_pending_real_preview_or_adoption(state, monkeypatch, observation_first):
     state.finish()
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=""))
+    configure_task_model(state)
     media = state.runtime.registrations["creation_job"].owner.task_media
     def bounded_media_seam(job, event, actor, context):
         # The media observer is a seam; real device/JobRun/event/HTTP ownership is exercised.
@@ -283,8 +290,7 @@ def test_sibling_observation_cannot_advance_goal_past_pending_real_preview_or_ad
 def test_completed_script_slot_is_reused_after_real_adoption_without_new_job_and_rechecks_file(script_state, state, monkeypatch, damaged):
     state.finish()
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=""))
+    configure_task_model(state)
     models, receipts = [], []
     original_job_ids = {job.id for job in state.production.job_records.list_job_runs(state.workspace_id, state.task.id)}
     def job_ids():
@@ -392,8 +398,7 @@ def test_completed_script_slot_is_reused_after_real_adoption_without_new_job_and
 def test_normal_endpoint_preview_adoption_resumes_original_instruction_once(state, monkeypatch, request, shutdown, operation):
     state.finish()  # Old history must never become an inferred goal.
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=""))
+    configure_task_model(state)
     calls, jobs = [], []
     if operation == "DeleteClip":
         def no_media(*_):
@@ -409,7 +414,10 @@ def test_normal_endpoint_preview_adoption_resumes_original_instruction_once(stat
             event = kwargs["continuation_context"]["business_event"]
             assert event["status"] == ("succeeded" if operation == "DeleteClip" and len(calls) == 3 else "confirmed")
             if event["status"] == "confirmed":
-                assert event["waiting_reason"] == "当前草稿已保存；这次修改尚未反映到成片。"
+                assert event["waiting_reason"] == "修改已保存到草稿，可撤销。"
+                assert event["operation_id"] and event["result_version_id"] == kwargs["task_version"]["timeline_version_id"]
+                assert not any(job.kind == "creation_task_execution" for job in
+                               state.production.job_records.list_job_runs(state.workspace_id, state.task.id))
                 assert "等待明确生成决定" not in event["waiting_reason"]
             assert kwargs["selected_refs"] == ([] if operation == "DeleteClip" else [f"clip:{state.clip.id}"])
             if operation == "DeleteClip":
@@ -581,17 +589,60 @@ def test_only_fully_satisfied_output_request_settles_without_model_round(state, 
         assert current["round_count"] == 1 and current["status"] == "running"
 
 
-def test_background_partial_output_review_reports_measured_duration_without_certifying_goal(state, monkeypatch):
+@pytest.mark.parametrize("has_binding", [True, False], ids=["bound", "legacy_unbound"])
+def test_background_partial_output_review_reports_measured_duration_without_certifying_goal(state, monkeypatch, has_binding):
     from app.assistant_goal_continuation import GoalResultProjection
     from app.creation.duration_requirement import DurationRequirement
+    from app.workspace_settings import workspace_connection_revision
 
-    # Exercise the persisted continuation turn and reply. The successful
-    # sample and its already-verified origin are controlled reader fixtures.
-    turn_id = state.turn["id"]
-    state.conversations.finish_turn(turn_id, "completed", "已安排检查", result={
-        "kind": "task_turn", "response": {"media_job": {"job_id": "observation", "status": "queued"}},
-        "goal_business_actions": [{"kind": "media_job", "id": "observation"}],
-    })
+    configure_task_model(state)
+    workspace, member = state.workspace_id, state.member.member_id
+    unsupported = "已检查三处，全部合格。"
+    calls = []
+
+    def finish_with_pending_observation(turn_id):
+        # The queued observation and its verified origin are controlled reader fixtures.
+        state.conversations.finish_turn(turn_id, "completed", "已安排检查", result={
+            "kind": "task_turn", "response": {"media_job": {"job_id": "observation", "status": "queued"}},
+            "goal_business_actions": [{"kind": "media_job", "id": "observation"}],
+        })
+
+    def model(settings, **kwargs):
+        is_continuation = bool(kwargs.get("continuation_context"))
+        calls.append((settings.effective_llm_provider, settings.effective_llm_model, is_continuation))
+        if not is_continuation:
+            # Admission has saved the real receipt. Seed the existing observation while the turn is running.
+            finish_with_pending_observation(kwargs["turn_id"])
+            return "已安排检查", None
+        kwargs["on_event"]({"type": "text_delta", "delta": unsupported})
+        return unsupported, None
+
+    monkeypatch.setattr(main, "run_task_turn", model)
+    turn_id, conversation_id = state.turn["id"], state.conversation["id"]
+    if has_binding:
+        chat = state.conversations.create(workspace, member, "task", state.task.id)
+        conversation_id = chat["id"]
+        text = "请抽查生成后的实际画面，并告诉我成片时长。"
+        draft = state.conversations.save_draft(conversation_id, workspace, member, text, chat["draft_version"])
+        response = state.raw_post(state.base_url + "/assistant/turn", json={
+            "conversation_id": conversation_id, "message": text, "client_request_id": str(uuid4()),
+            "expected_draft_version": draft["draft_version"], "context_stage": "montage",
+            "expected_timeline_version_id": state.version.id, "expected_timeline_sequence": state.version.sequence,
+        })
+        assert response.status_code == 200, response.text
+        turn_id = response.json()["turn_id"]
+
+    original = state.conversations.consumed_turn_request_context(turn_id, conversation_id, workspace, member, original=True)
+    assert original["kind"] == "task" and original["task_id"] == state.task.id
+    if has_binding:
+        assert original["implicit_llm_connection"] == {
+            "connection_id": "default", "provider": "lmstudio", "model": "fixture",
+            "revision": workspace_connection_revision(workspace),
+        }
+    else:
+        assert {"llm_connection", "implicit_llm_connection"}.isdisjoint(original)
+        finish_with_pending_observation(turn_id)
+
     goal = state.conversations.register_task_goal(turn_id)
     assert goal is not None
     main._bind_goal_business_scope(state.request, goal)
@@ -618,19 +669,20 @@ def test_background_partial_output_review_reports_measured_duration_without_cert
     candidate = next(item for item in state.conversations.goal_event_candidates() if item["event"] == event)
     claim = state.conversations.claim_goal_event(candidate, fresh["task_version"], max_rounds=3)
     assert claim is not None
-    unsupported = "已检查三处，全部合格。"
-    def model(_settings, **kwargs):
-        kwargs["on_event"]({"type": "text_delta", "delta": unsupported})
-        return unsupported, None
-    monkeypatch.setattr(main, "run_task_turn", model)
     main._task_turn_http_adapter().run_goal(claim, fresh)
     child = state.conversations.get_turn(claim["turn_id"])
-    assert child["status"] == "completed"
-    assert "已抽查当前成片的实际画面" in child["assistant_text"]
-    assert "实测 15.633 秒，比16 秒的目标时长短 0.367 秒" in child["assistant_text"]
-    assert "画面语义、语音与听感" in child["assistant_text"]
-    assert unsupported not in json.dumps(child, ensure_ascii=False)
-    assert child["result"]["response"]["reply"] == child["assistant_text"]
+    if has_binding:
+        assert calls == [("lmstudio", "fixture", False), ("lmstudio", "fixture", True)]
+        assert child["status"] == "completed"
+        assert "已抽查当前成片的实际画面" in child["assistant_text"]
+        assert "实测 15.633 秒，比16 秒的目标时长短 0.367 秒" in child["assistant_text"]
+        assert "画面语义、语音与听感" in child["assistant_text"]
+        assert unsupported not in json.dumps(child, ensure_ascii=False)
+        assert child["result"]["response"]["reply"] == child["assistant_text"]
+    else:
+        assert calls == []
+        assert child["status"] == "failed"
+        assert "无法核实原对话使用的服务" in child["assistant_text"]
     settled = state.conversations.settle_goal_round(claim)
     assert settled["status"] != "output_checked" and not settled.get("completed_output_checkpoint")
     assert state.production.job_records.list_job_runs(state.workspace_id, state.task.id) == state.original_jobs
@@ -640,8 +692,7 @@ def test_background_partial_output_review_reports_measured_duration_without_cert
 def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_versions(state, monkeypatch, stale, output_ready):
     state.finish()
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=""))
+    configure_task_model(state)
     def no_media(*_):
         pytest.fail("this receipt test must not run any media executor")
     execution = CreationExecution(state.production, run_montage_plan=no_media,
@@ -719,8 +770,7 @@ def test_actual_start_is_persisted_before_model_failure_then_original_job_contin
     state.finish()
     material_execution_input(state)
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=""))
+    configure_task_model(state)
     execution = CreationExecution(state.production, run_montage_plan=lambda *_: None,
         run_render=lambda *_: None, render_is_valid=lambda *_: True)
     monkeypatch.setattr(main, "creation_execution", execution)
@@ -815,8 +865,7 @@ def test_actual_execution_read_registers_goal_only_for_own_submitted_job(state, 
     state.finish()
     material_execution_input(state)
     monkeypatch.setattr(main, "quality_check_repo", QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main, "_workspace_settings_for", lambda _:SimpleNamespace(
-        effective_llm_provider="fixture", effective_llm_model="fixture", effective_llm_api_key=""))
+    configure_task_model(state)
     execution = CreationExecution(state.production, run_montage_plan=lambda *_:None,
         run_render=lambda *_:None, render_is_valid=lambda *_:True)
     monkeypatch.setattr(main, "creation_execution", execution)
@@ -885,8 +934,7 @@ def test_consumed_input_observes_existing_job_then_resumes_without_starting_agai
     state.finish()
     material_execution_input(state)
     monkeypatch.setattr(main,"quality_check_repo",QualityCheckRepository(state.production.database_path))
-    monkeypatch.setattr(main,"_workspace_settings_for",lambda _:SimpleNamespace(
-        effective_llm_provider="fixture",effective_llm_model="fixture",effective_llm_api_key=""))
+    configure_task_model(state)
     execution=CreationExecution(state.production,run_montage_plan=lambda *_:None,
         run_render=lambda *_:None,render_is_valid=lambda *_:True)
     monkeypatch.setattr(main,"creation_execution",execution)

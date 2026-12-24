@@ -6,29 +6,39 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
-from typing import TypeGuard
+from typing import Callable, TypeGuard
 
 import httpx
 
-from app.assistant.provider_catalog import provider_spec
+from app.assistant.pi_model_catalog import model_catalog, model_metadata
+from app.assistant.provider_catalog import allows_anonymous_local, provider_spec
+from app.assistant.runtime_configuration import requires_model_api_key
 from app.config import Settings
 from app.workspace_settings import (
     EXTRA_LLM_SECRET_FIELDS,
+    WorkspaceCredentialRecoveryRequired,
     WorkspaceSecretStoreError,
     commit_prepared_workspace_config,
     commit_prepared_workspace_secrets,
     discard_prepared_workspace_config,
+    observed_workspace_settings,
     pending_credential_recovery,
+    pending_workspace_credential_recovery,
     prepare_owned_workspace_config,
     prepare_workspace_secret_changes,
     read_workspace_secret,
     record_credential_recovery,
     restore_prepared_workspace_config,
     restore_prepared_workspace_secrets,
-    workspace_config_path,
+    extra_workspace_connection_path,
+    read_only_workspace_config_enabled,
+    require_read_only_local_workspace,
+    require_workspace_connections_writable,
     workspace_config_revision,
     workspace_connection_lock,
+    workspace_connection_revision,
     workspace_secret_observation,
+    workspace_settings,
 )
 
 
@@ -39,9 +49,10 @@ _MODEL_DIRECTORY_URLS = {
 }
 _MAX_MODEL_DIRECTORY_BYTES = 256 * 1024
 _MODEL_DIRECTORY_TIMEOUT_SECONDS = 8
-_THINKING_LEVELS = {
-    ("deepseek", "https://api.deepseek.com", "deepseek-flash"): ("off", "low", "high", "max"),
-}
+_MODEL_LIMIT = 32
+_LEGACY_CONNECTIONS = frozenset({"deepseek", "minimax"})
+_LOCAL_CONNECTIONS = frozenset({"ollama", "lmstudio"})
+EXTRA_LLM_CONNECTIONS = frozenset(EXTRA_LLM_SECRET_FIELDS) | _LOCAL_CONNECTIONS
 
 
 class LlmConnectionSelectionError(RuntimeError):
@@ -76,12 +87,12 @@ class _ConnectionSlot:
     provider: str
 
     @property
-    def key_field(self) -> str:
-        return EXTRA_LLM_SECRET_FIELDS[self.provider]
+    def key_field(self) -> str | None:
+        return EXTRA_LLM_SECRET_FIELDS.get(self.provider)
 
     @property
     def config_path(self) -> Path:
-        return workspace_config_path(self.workspace_id).with_name(f"llm-extra-{self.provider}.json")
+        return extra_workspace_connection_path(self.workspace_id, self.provider)
 
     @property
     def recovery_path(self) -> Path:
@@ -89,10 +100,10 @@ class _ConnectionSlot:
 
     @property
     def recovery_fields(self) -> frozenset[str]:
-        return frozenset({self.key_field})
+        return frozenset({self.key_field}) if self.key_field else frozenset()
 
     def pending_recovery(self) -> bool:
-        return bool(pending_credential_recovery(self.recovery_path, self.recovery_fields))
+        return bool(self.recovery_fields and pending_credential_recovery(self.recovery_path, self.recovery_fields))
 
     def record_recovery(self, pending: bool, *, verified: bool = False) -> None:
         record_credential_recovery(
@@ -115,20 +126,27 @@ class _ConnectionSlot:
                 raise _unavailable()
             if configured_model == {}:
                 return None
-            model = configured_model.get("model") if isinstance(configured_model, dict) else None
-            if not _model_id(model):
+            if not isinstance(configured_model, dict):
                 raise _unavailable()
-        except (OSError, UnicodeError, ValueError) as exc:
+            model = configured_model.get("model")
+            additional = json.loads(configured_model.get("additional_models", "[]"))
+            if (not _model_id(model) or not isinstance(additional, list) or len(additional) > _MODEL_LIMIT
+                    or not all(_model_id(item) for item in additional) or model in additional
+                    or len(additional) != len(set(additional))):
+                raise _unavailable()
+        except (OSError, UnicodeError, ValueError, TypeError) as exc:
             raise _unavailable() from exc
+        origin = provider_spec(self.provider).base_url
         return {
             "connection_id": self.provider,
             "provider": self.provider,
-            "base_url": provider_spec(self.provider).base_url,
+            "base_url": origin,
             "model": model,
             "revision": revision,
-            "thinking_levels": list(_THINKING_LEVELS.get((self.provider, provider_spec(self.provider).base_url, model), ())),
-            "configured": workspace_secret_observation(self.workspace_id, self.key_field)
-                if observe_credential and not self.pending_recovery() else None,
+            "additional_models": additional,
+            "configured": (workspace_secret_observation(self.workspace_id, self.key_field, revision)
+                           if observe_credential and not self.pending_recovery() else None)
+                          if self.key_field else allows_anonymous_local(self.provider, origin),
         }
 
 
@@ -136,20 +154,31 @@ def list_llm_connections(workspace_id: str) -> list[dict]:
     lock = workspace_connection_lock(workspace_id)
     acquired = lock.acquire(blocking=False)
     try:
-        return [
-            connection for provider in EXTRA_LLM_SECRET_FIELDS
+        connections = [
+            connection for provider in (*EXTRA_LLM_SECRET_FIELDS, *sorted(_LOCAL_CONNECTIONS))
             if (connection := _ConnectionSlot(workspace_id, provider).read(observe_credential=acquired)) is not None
         ]
     finally:
         if acquired:
             lock.release()
+    if not connections:
+        return connections
+    snapshot = model_catalog()
+    for connection in connections:
+        additional = connection.pop("additional_models")
+        provider, endpoint = connection["provider"], connection["base_url"]
+        models = [model_metadata(provider, endpoint, model, snapshot=snapshot) for model in (connection["model"], *additional)]
+        connection.update(models=models, thinking_levels=models[0]["thinking_levels"],
+                          directory_available=_MODEL_DIRECTORY_URLS.get(provider) == f"{endpoint}/models")
+    return connections
 
 
 def update_llm_connection(
     workspace_id: str, provider: str, *, model: str | None, base_url: str | None,
-    api_key: str | None, expected_revision: str | None, action: str,
+    api_key: str | None, expected_revision: str | None, action: str, additional_models: list[str] | None = None,
 ) -> list[dict]:
-    if provider not in EXTRA_LLM_SECRET_FIELDS:
+    require_workspace_connections_writable()
+    if provider not in EXTRA_LLM_CONNECTIONS:
         raise LlmConnectionSelectionError(422, "llm_connection_provider_unsupported", "请选择支持保存的文字服务。")
     if base_url is not None and base_url.strip().rstrip("/") != provider_spec(provider).base_url:
         raise LlmConnectionSelectionError(422, "llm_connection_address_unsupported", "请使用该文字服务的预设地址。")
@@ -163,22 +192,37 @@ def update_llm_connection(
         if deleting and not current and not pending:
             raise _changed()
         key = (api_key or "").strip() or None
+        if key is not None and not slot.key_field:
+            raise LlmConnectionSelectionError(422, "llm_connection_key_unsupported", "这项本机连接不使用密钥。")
         if pending and not deleting and key is None:
             raise _recovery_required()
-        next_model = "" if deleting else (
-            model.strip() if model is not None else current["model"] if current else provider_spec(provider).default_model
-        )
+        next_model = ""
+        if not deleting:
+            if model is not None:
+                next_model = model.strip()
+            elif current:
+                next_model = current["model"]
+            elif provider in _LEGACY_CONNECTIONS:
+                next_model = provider_spec(provider).default_model
         if not deleting and not _model_id(next_model):
             raise LlmConnectionSelectionError(422, "llm_connection_invalid_model", "请填写有效的模型名称。")
-        if deleting or key is not None or not current or current["model"] != next_model:
-            _save_slot(slot, next_model, key if not deleting else None, write_key=deleting or key is not None, pending=pending)
-        return list_llm_connections(workspace_id)
+        previous = current["additional_models"] if current else []
+        if additional_models is not None and (len(additional_models) > _MODEL_LIMIT or not all(_model_id(item) for item in additional_models)):
+            raise LlmConnectionSelectionError(422, "llm_connection_invalid_model", "请核对要保存的模型名称。")
+        candidates = previous if additional_models is None else additional_models
+        extra = list(dict.fromkeys(item for item in candidates if item != next_model)) if not deleting else []
+        if deleting or key is not None or not current or current["model"] != next_model or previous != extra:
+            _save_slot(slot, next_model, extra, key if not deleting else None, write_key=deleting or key is not None, pending=pending)
+    return list_llm_connections(workspace_id)
 
 
-def _save_slot(slot: _ConnectionSlot, model: str, api_key: str | None, *, write_key: bool, pending: bool) -> None:
+def _save_slot(slot: _ConnectionSlot, model: str, additional_models: list[str], api_key: str | None, *, write_key: bool, pending: bool) -> None:
     try:
-        keys = prepare_workspace_secret_changes(slot.workspace_id, {slot.key_field: api_key}) if write_key else None
-        config = prepare_owned_workspace_config(slot.config_path, ("model",), {"model": model})
+        key_field = slot.key_field
+        keys = prepare_workspace_secret_changes(slot.workspace_id, {key_field: api_key}) if write_key and key_field else None
+        config = prepare_owned_workspace_config(slot.config_path, ("model", "additional_models"), {
+            "model": model, "additional_models": json.dumps(additional_models) if additional_models else "",
+        })
         try:
             if keys is not None:
                 slot.record_recovery(True)
@@ -213,7 +257,7 @@ def _save_slot(slot: _ConnectionSlot, model: str, api_key: str | None, *, write_
 
 def _selected_slot(workspace_id: str, selection: dict) -> _ConnectionSlot:
     provider = selection.get("connection_id")
-    if not isinstance(provider, str) or provider not in EXTRA_LLM_SECRET_FIELDS:
+    if not isinstance(provider, str) or provider not in EXTRA_LLM_CONNECTIONS:
         raise _changed()
     return _ConnectionSlot(workspace_id, provider)
 
@@ -221,38 +265,119 @@ def _selected_slot(workspace_id: str, selection: dict) -> _ConnectionSlot:
 def _selected_connection(slot: _ConnectionSlot, selection: dict) -> dict:
     connection = slot.read()
     if (not connection or selection.get("revision") != connection["revision"]
-            or selection.get("model") != connection["model"]):
+            or selection.get("model") not in (connection["model"], *connection["additional_models"])):
         raise _changed()
     if slot.pending_recovery():
         raise _recovery_required()
     return connection
 
 
-def _selected_credential(slot: _ConnectionSlot) -> str:
+def _selected_credential(slot: _ConnectionSlot) -> str | None:
+    if slot.key_field is None:
+        return None
     try:
         secret = read_workspace_secret(slot.workspace_id, slot.key_field, fresh=True)
     except WorkspaceSecretStoreError as exc:
         raise _unavailable() from exc
     if not secret:
-        raise LlmConnectionSelectionError(
-            409, "llm_connection_key_required", "这项文字服务尚未保存密钥，请先在设置中补充。",
-        )
+        raise _key_required()
     return secret
+
+
+def _key_required() -> LlmConnectionSelectionError:
+    return LlmConnectionSelectionError(
+        409, "llm_connection_key_required", "这项文字服务尚未保存密钥，请先在设置中补充。",
+    )
+
+
+def _require_thinking_level(provider: str, base_url: str, model: str, thinking_level: str | None) -> None:
+    if thinking_level not in model_metadata(provider, base_url, model)["thinking_levels"]:
+        raise LlmConnectionSelectionError(
+            409, "llm_connection_thinking_unsupported", "该模型不支持所选的思考强度，请重新选择。",
+        )
+
+
+def _default_binding(settings: Settings, selection: dict) -> tuple[str, str, str]:
+    provider, model = settings.effective_llm_provider, settings.effective_llm_model
+    if (provider, model) != (selection.get("provider"), selection.get("model")):
+        raise _changed()
+    return provider, settings.effective_llm_base_url, model
+
+
+def _resolve_default_connection(workspace_id: str, selection: dict, base: Settings) -> Settings:
+    thinking_level = selection.get("thinking_level")
+    try:
+        revision = workspace_connection_revision(workspace_id)
+        if not revision or revision != selection.get("revision"):
+            raise _changed()
+        if pending_workspace_credential_recovery(workspace_id):
+            raise WorkspaceCredentialRecoveryRequired()
+        observed = observed_workspace_settings(workspace_id, base)
+        binding = None
+        if not observed.llm_provider_needs_observation:
+            binding = _default_binding(observed, selection)
+            if thinking_level is not None:
+                _require_thinking_level(*binding, thinking_level)
+        settings = workspace_settings(workspace_id, base).settings
+        if workspace_connection_revision(workspace_id) != revision:
+            raise _changed()
+        live_binding = _default_binding(settings, selection)
+        if binding is not None and live_binding != binding:
+            raise _changed()
+        if binding is None and thinking_level is not None:
+            # A legacy implicit provider can only be identified after the authorized read.
+            _require_thinking_level(*live_binding, thinking_level)
+    except WorkspaceCredentialRecoveryRequired as exc:
+        raise LlmConnectionSelectionError(409, exc.code, str(exc)) from exc
+    except (WorkspaceSecretStoreError, OSError, ValueError) as exc:
+        raise _unavailable() from exc
+    if not settings.llm_configured:
+        raise _key_required()
+    return settings if thinking_level is None else replace(settings, llm_thinking_level=thinking_level)
+
+
+def snapshot_workspace_default(workspace_id: str, settings_for: Callable[[str], Settings]) -> tuple[Settings, dict]:
+    """Pin the ordinary default for an already authorized task without exposing the selection."""
+    try:
+        with workspace_connection_lock(workspace_id):
+            revision = workspace_connection_revision(workspace_id)
+            if not revision:
+                raise _changed()
+            settings = settings_for(workspace_id)
+            if workspace_connection_revision(workspace_id) != revision:
+                raise _changed()
+            if not settings.effective_llm_api_key and requires_model_api_key(settings):
+                raise _key_required()
+    except WorkspaceCredentialRecoveryRequired as exc:
+        raise LlmConnectionSelectionError(409, exc.code, str(exc)) from exc
+    except (WorkspaceSecretStoreError, OSError, ValueError) as exc:
+        raise _unavailable() from exc
+    return settings, {
+        "connection_id": "default", "provider": settings.effective_llm_provider,
+        "model": settings.effective_llm_model, "revision": revision,
+    }
 
 
 def resolve_llm_connection(workspace_id: str, selection: dict, base: Settings) -> Settings:
     """Resolve only the exact connection and model selected by the caller."""
-    slot = _selected_slot(workspace_id, selection)
+    try:
+        require_read_only_local_workspace(workspace_id, base)
+    except WorkspaceSecretStoreError as exc:
+        raise _unavailable() from exc
     with workspace_connection_lock(workspace_id):
+        if selection.get("connection_id") == "default":
+            return _resolve_default_connection(workspace_id, selection, base)
+        slot = _selected_slot(workspace_id, selection)
         connection = _selected_connection(slot, selection)
         thinking_level = selection.get("thinking_level")
-        if thinking_level is not None and thinking_level not in connection["thinking_levels"]:
-            raise LlmConnectionSelectionError(
-                409, "llm_connection_thinking_unsupported", "该模型不支持所选的思考强度，请重新选择。",
-            )
+        model = selection["model"]
+        if thinking_level is not None:
+            _require_thinking_level(slot.provider, connection["base_url"], model, thinking_level)
         secret = _selected_credential(slot)
-        return replace(base, llm_provider=slot.provider, llm_base_url=connection["base_url"], llm_model=connection["model"],
-                       llm_api_key=secret, llm_api_key_provider=slot.provider, llm_api_key_observation="present",
+        if read_only_workspace_config_enabled():
+            _selected_connection(slot, selection)
+        return replace(base, llm_provider=slot.provider, llm_base_url=connection["base_url"], llm_model=model,
+                       llm_api_key=secret, llm_api_key_provider=slot.provider, llm_api_key_observation="present" if secret else "missing",
                        deepseek_api_key=None, deepseek_api_key_observation=None, workspace_llm_service_observation=None,
                        llm_thinking_level=thinking_level, llm_connection_origin="extra")
 
@@ -263,12 +388,15 @@ def list_llm_connection_models(workspace_id: str, selection: dict) -> dict:
     with lock:
         connection = _selected_connection(slot, selection)
         url = _MODEL_DIRECTORY_URLS.get(slot.provider)
-        if url != f"{connection['base_url']}/models":
+        if url is None or url != f"{connection['base_url']}/models" or slot.key_field is None:
             raise LlmConnectionSelectionError(
                 422, "llm_model_directory_unsupported", "此文字服务没有支持的模型目录，请保留当前设置。",
             )
         secret = _selected_credential(slot)
+        if read_only_workspace_config_enabled():
+            _selected_connection(slot, selection)
     # Network I/O must not hold the workspace lock or block a connection change.
+    assert secret is not None  # This endpoint is restricted to credentialed preset origins.
     models = _fetch_model_directory(url, secret)
     with lock:
         _selected_connection(slot, selection)

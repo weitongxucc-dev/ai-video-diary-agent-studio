@@ -7,15 +7,18 @@ from uuid import NAMESPACE_URL, uuid5
 from app.assistant.provider_catalog import allows_anonymous_local
 from app.assistant.runtime_checks import runtime_node_path, sdk_module
 
+def session_identity(workspace_id: str, session_key: str, caller_user_id: str | None):
+    # Use the same member-scoped identity for sends, capacity reads and compaction.
+    caller_scope = f":{caller_user_id}" if caller_user_id else ""
+    return uuid5(NAMESPACE_URL, f"ai-video-diary:{workspace_id}:{session_key}{caller_scope}")
+
+
 def prepare_runtime(*, root: Path, pi_executable: str, base_url: str, model: str, key: str, provider: str,
     environment, workspace_id: str, session_key: str | None, task_id: str, caller_user_id: str | None,
     stage: str, selected_refs: list[str], playhead_ms: int | None, authorization: str | None, cookie: str | None,
     local_member_token: str | None, material_selection, profile_reference, knowledge_reference, task_version,
     turn_id: str | None, creation_request, message: str, tool_names: str, host_business: bool = False):
-    # 已解析的可信调用方身份参与会话键：不同成员不共用同一段对话历史。
-    # 没有身份时沿用既有单机行为，不额外造第二套隔离。
-    caller_scope = f":{caller_user_id}" if caller_user_id else ""
-    session_id = uuid5(NAMESPACE_URL, f"ai-video-diary:{workspace_id}:{session_key or task_id}{caller_scope}")
+    session_id = session_identity(workspace_id, session_key or task_id, caller_user_id)
     runtime_root = root / "runtimes" / str(session_id)
     runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     model_definition: dict[str, object] = {"id": model}

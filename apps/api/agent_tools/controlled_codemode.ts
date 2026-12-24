@@ -21,6 +21,13 @@ export function taskToolNeedsDiscovery(name: string) {
   return !directlyVisibleTools.has(name) && !taskBootstrapTools.has(name);
 }
 
+export const currentProductToolScope = Symbol('current product tool scope');
+
+type ProductToolScope = {
+  registered: ReadonlySet<string>;
+  includes(name: string): boolean;
+};
+
 function controlledToolNames() {
   return new Set([process.env.AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS,process.env.AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS]
     .filter(Boolean).join(',').split(",").filter(name => name && name !== "codemode"));
@@ -43,15 +50,14 @@ export function compactTaskCodemodePrompt(agent: any) {
     const active = new Set<string>(agent.getActiveTools());
     const tools: PromptTool[] = agent.getAllTools();
     const scoped = tools.filter(tool => allowed.has(tool.name));
-    // Namespaces and deferred tools use Pi's documented discovery presentation.
-    if (scoped.some(tool => tool.namespace || tool.exposure === "deferred")) return;
-    const direct = scoped.filter(tool => (tool.exposure ?? "direct") === "direct" && active.has(tool.name));
-    const byName = scoped.filter(tool => tool.exposure === "codemode");
+    // Named namespaces carry separate discovery descriptions owned by Pi.
+    if (scoped.some(tool => tool.namespace)) return;
+    const hidden = scoped.filter(tool => (tool.exposure ?? "direct") === "direct" && active.has(tool.name)
+      && !directlyVisibleTools.has(tool.name));
     sections.codemode = [
-      "脚本用 tools.NAME(args) 调用本轮授权工具。按名用 api 读取调用方式；精确编辑的详细字段用 read_task_edit_capabilities 指定 operation_type。未知结果沿原回执查询，不重放。",
-      ...direct.map(tool => `- ${tool.name}：${tool.description.trim().split(/[。！？\n]|[.!?](?=\s|$)/u, 1)[0]}`),
-      ...(byName.length ? [`Tools scripts can call: ${byName.map(tool => tool.name).join(", ")}`] : []),
-      ...direct.flatMap(tool => (tool.promptGuidelines ?? []).map(guideline => `- ${tool.name}：${guideline}`)),
+      "脚本用 tools.NAME(args) 调用本轮授权工具。用 searchTools 按动作查找，按名用 api 读取调用方式；精确编辑的详细字段用 read_task_edit_capabilities 指定 operation_type。未知结果沿原回执查询，不重放。",
+      ...hidden.map(tool => `- ${tool.name}：${tool.description.trim().split(/[。！？\n]|[.!?](?=\s|$)/u, 1)[0]}`),
+      ...hidden.flatMap(tool => (tool.promptGuidelines ?? []).map(guideline => `- ${tool.name}：${guideline}`)),
     ].join("\n");
   });
 }
@@ -61,6 +67,9 @@ export async function registerControlledCodemode(agent: any) {
   if (!module) return;
   const { createCodemodeExtension } = await import(module);
   const allowed = controlledToolNames();
+  const productScope: ProductToolScope | undefined = agent[currentProductToolScope];
+  const permitted = (name: string) => name !== 'codemode' && (productScope?.registered.has(name)
+    ? productScope.includes(name) : allowed.has(name));
   const proxy = new Proxy(agent, { get(target, property) {
     if (property !== "registerTool") {
       const value = Reflect.get(target, property);
@@ -85,9 +94,9 @@ export async function registerControlledCodemode(agent: any) {
         const deadline = AbortSignal.timeout(30000);
         const boundedSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
         const boundedContext = {...ctx,
-          tools: ctx.tools.filter((item: any) => allowed.has(item.name)),
+          tools: ctx.tools.filter((item: any) => permitted(item.name)),
           executeTool: async (name: string, args: unknown, options: any) => {
-            if (!allowed.has(name) || name === "codemode") throw new Error("编排不能调用本轮未授权工具或递归编排");
+            if (!permitted(name)) throw new Error("编排不能调用本轮未授权工具或递归编排");
             if (boundedSignal.aborted || ++count > 8) throw new Error("编排已停止或达到8次业务调用上限");
             const callSignal = options?.signal ? AbortSignal.any([boundedSignal, options.signal]) : boundedSignal;
             const outcome = await ctx.executeTool(name, args, {...options, signal: callSignal});

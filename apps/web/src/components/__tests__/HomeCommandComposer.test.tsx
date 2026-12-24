@@ -322,7 +322,8 @@ describe("HomeCommandComposer", () => {
     expect(mocks.saved.get(conversationId)?.turns[0].status).toBe("failed");
     expect(mocks.saved.get(conversationId)?.draft_text).toBe(message);
     expect(mocks.ask).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button",{name:"查看原要求"})).toBeEnabled();
+    expect(within(screen.getByRole("article")).getByText(message)).toBeVisible();
+    expect(screen.queryByRole("button",{name:/复制原要求|恢复到输入框/})).not.toBeInTheDocument();
   });
 
   it("routes a completed home reply as a stable source reference without copying its body", async () => {
@@ -410,6 +411,75 @@ describe("HomeCommandComposer", () => {
     expect(await screen.findByText("会话或引用已切换；本轮没有发送，原要求已保留为草稿。",{exact:false})).toBeVisible();
   });
 
+  it("pins the displayed default on a task without choosing a thinking level", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    const identity = vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
+      member_id:"member-local", member_token:"qa-member", role:"owner", name:"QA", created_at:"", onboarding_complete:true,
+    });
+    const { getAssistantCapabilities } = await import("@/lib/api");
+    const capabilities = await getAssistantCapabilities();
+    try {
+      const binding = {connection_id:"default" as const, provider:"minimax", model:"MiniMax-M3", revision:"b".repeat(64)};
+      vi.mocked(getAssistantCapabilities).mockResolvedValue({...capabilities, default_llm:{...binding, configured:true}});
+      const task = {id:"task-default", workspace_id:"local", stage:"montage", name:"原作品"} as CreationTask;
+      configuredModel();
+      mocks.editAsk.mockResolvedValueOnce({reply:"已核对当前版本。", provider:binding.provider, model:binding.model});
+      render(<HomeCommandComposer task={task}/>);
+      fireEvent.change(await readyInput("任务对话要求"),{target:{value:"核对当前版本"}});
+      await screen.findByRole("button", {name:/本轮模型：.*MiniMax-M3/});
+      fireEvent.click(screen.getByRole("button", {name:"发送"}));
+      await waitFor(() => expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1));
+      expect(mocks.sendTaskTurn.mock.calls[0][1].llm_connection).toStrictEqual(binding);
+      expect(await screen.findByText("已核对当前版本。")).toBeVisible();
+    } finally {
+      vi.mocked(getAssistantCapabilities).mockResolvedValue(capabilities);
+      identity.mockRestore(); vi.unstubAllEnvs(); localStorage.clear();
+    }
+  });
+
+  it.each([true,false])("rechecks the cold task default after an actual answer (verified = %s)", async verified => {
+    vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
+    const identity = vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
+      member_id:"member-local", member_token:"qa-member", role:"owner", name:"QA", created_at:"", onboarding_complete:true,
+    });
+    const { getAssistantCapabilities } = await import("@/lib/api");
+    const capabilities = await getAssistantCapabilities();
+    try {
+      const binding = {connection_id:"default" as const, provider:"deepseek", model:"deepseek-flash", revision:"b".repeat(64)};
+      let answered = false;
+      let available = verified;
+      vi.mocked(getAssistantCapabilities).mockImplementation(async () => ({...capabilities, default_llm:{...binding, configured:answered && available}}));
+      const task = {id:"task-default", workspace_id:"local", stage:"montage", name:"原作品"} as CreationTask;
+      mocks.settings.mockResolvedValue(observedCredential("credential_unknown"));
+      mocks.editAsk.mockImplementationOnce(async () => { answered = true; return {reply:"已核对当前版本。", provider:binding.provider, model:binding.model}; });
+      render(<HomeCommandComposer task={task}/>);
+      fireEvent.change(await readyInput("任务对话要求"),{target:{value:"核对当前版本"}});
+      await screen.findByRole("button", {name:/本轮模型：.*flash/});
+      fireEvent.click(screen.getByRole("button", {name:"发送"}));
+      await waitFor(() => expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1));
+      expect(mocks.sendTaskTurn.mock.calls[0][1].llm_connection).toStrictEqual(binding);
+      expect(await screen.findByText("已核对当前版本。")).toBeVisible();
+      fireEvent.change(await readyInput("任务对话要求"),{target:{value:"再核对一次"}});
+      await waitFor(() => {
+        const button = screen.getByRole("button", {name:"发送"});
+        if (verified) expect(button).toBeEnabled();
+        else expect(button).toBeDisabled();
+      });
+      if (!verified) {
+        const reread = await screen.findByRole("button", {name:"重新读取模型"});
+        fireEvent.keyDown(screen.getByRole("textbox", {name:"任务对话要求"}), {key:"Enter"});
+        available = true;
+        fireEvent.click(reread);
+        await waitFor(() => expect(screen.getByRole("button", {name:"发送"})).toBeEnabled());
+        expect(screen.getByDisplayValue("再核对一次")).toBeVisible();
+        expect(mocks.sendTaskTurn).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.mocked(getAssistantCapabilities).mockResolvedValue(capabilities);
+      identity.mockRestore(); vi.unstubAllEnvs(); localStorage.clear();
+    }
+  });
+
   it("sends the chosen connection on one work turn with no default connection", async () => {
     vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "local");
     const identity = vi.spyOn(localMemberAuth, "ensureLocalMemberIdentity").mockResolvedValue({
@@ -426,7 +496,7 @@ describe("HomeCommandComposer", () => {
       expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
       expect(listConnections).not.toHaveBeenCalled();
       fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
-      fireEvent.click(await screen.findByRole("button",{name: "DeepSeek"}));
+      fireEvent.click(await screen.findByRole("button",{name: `${binding.model} DeepSeek`}));
       const send=screen.getByRole("button",{name:"发送"});
       expect(send).toBeEnabled();
       fireEvent.click(send);
@@ -461,10 +531,14 @@ describe("HomeCommandComposer", () => {
       render(<HomeCommandComposer task={task} />);
       const input = await readyInput("任务对话要求");
       const send = () => screen.getByRole("button", { name: "发送" });
-      const chosen = () => screen.getByRole("button", { name: "本轮模型：DeepSeek，思考低" });
+      const chosen = () => {
+        expect(screen.getByRole("button", { name: "本轮思考强度：低" })).toBeVisible();
+        return screen.getByRole("button", { name: `本轮模型：${binding.model}` });
+      };
       fireEvent.click(await screen.findByRole("button", { name: "本轮模型：默认连接" }));
-      fireEvent.click(await screen.findByRole("button", { name: "DeepSeek" }));
-      fireEvent.change(screen.getByRole("combobox", { name: "本轮思考强度" }), { target: { value: "low" } });
+      fireEvent.click(await screen.findByRole("button", { name: `${binding.model} DeepSeek` }));
+      fireEvent.click(screen.getByRole("button", {name: "本轮思考强度：跟随模型"}));
+      fireEvent.change(await screen.findByRole("combobox", { name: "本轮思考强度" }), { target: { value: "low" } });
       fireEvent.change(input, { target: { value: "字幕字号改成42" } });
       fireEvent.click(send());
       expect(await screen.findByText("字幕字号已改成42。")).toBeVisible();
@@ -520,7 +594,7 @@ describe("HomeCommandComposer", () => {
       const input=await readyInput("任务对话要求");
       fireEvent.change(input,{target:{value:"保留这个要求"}});
       fireEvent.click(await screen.findByRole("button",{name:"本轮模型：默认连接"}));
-      fireEvent.click(await screen.findByRole("button",{name: "DeepSeek"}));
+      fireEvent.click(await screen.findByRole("button",{name: `${binding.model} DeepSeek`}));
       fireEvent.click(screen.getByRole("button",{name:"发送"}));
       if (effect === "unknown") {
         expect(await screen.findByRole("button",{name:"查询原发送结果"})).toBeVisible();
@@ -532,7 +606,7 @@ describe("HomeCommandComposer", () => {
         return;
       }
       await waitFor(() => expect(input).toHaveValue("保留这个要求"));
-      const chosen=await screen.findByRole("button",{name:"本轮模型：DeepSeek"});
+      const chosen=await screen.findByRole("button",{name:`本轮模型：${binding.model}`});
       await waitFor(() => expect(chosen).toBeEnabled());
       expect(screen.queryByRole("button",{name:"查询原发送结果"})).not.toBeInTheDocument();
       if (code === "llm_device_access_unavailable") {

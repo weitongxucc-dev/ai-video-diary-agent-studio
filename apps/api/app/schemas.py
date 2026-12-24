@@ -2901,6 +2901,11 @@ class AssistantConversationRequestResponse(BaseModel):
     turn_id: UUID | None
     turn_status: Literal["running", "completed", "failed", "stopped"] | None
 
+    @field_validator("request_context")
+    @classmethod
+    def public_request_context(cls, context: dict[str, object]) -> dict[str, object]:
+        return {key: value for key, value in context.items() if key != "implicit_llm_connection"}
+
 
 class AssistantConversationResponse(BaseModel):
     selected_reference: AssistantSavedReference | None = None
@@ -2959,11 +2964,21 @@ class AssistantKnowledgeReferenceRequest(BaseModel):
 class TaskLlmConnectionSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    thinking_level: Literal["off", "low", "high", "max"] | None = None
+    thinking_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
-    connection_id: Literal["deepseek", "minimax"]
+    connection_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$")
+    provider: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,39}$")
+
+    @model_validator(mode="after")
+    def validate_connection_selection(self):
+        if self.connection_id == "default":
+            if self.provider is None:
+                raise ValueError("选择默认文字服务时，请同时选择服务商。")
+        elif "provider" in self.model_fields_set:
+            raise ValueError("请从已保存的文字服务中重新选择。")
+        return self
 
 
 class CreationTaskAssistantTurnRequest(BaseModel):

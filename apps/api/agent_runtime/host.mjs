@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import { openCreationSession } from "./session.mjs";
 import { creationInputExtension } from "./input-delivery.mjs";
 import { createSessionResult } from "./result.mjs";
+import { inspectContext, lastContextSource } from "./context-capacity.mjs";
 import {
   homeEvidenceContinuationDecision,
   homeEvidenceContinuationMessage,
@@ -192,7 +193,11 @@ function ask(phase, inputId = null, mode = null) {
   });
 }
 const businessCall = input.businessEnabled ? callBusiness : undefined;
-if (input.factMode) {
+if (input.capacityMode === "inspect") {
+  try {
+    emit({ type: "diary_context_snapshot", ...await inspectContext(input) });
+  } finally { lines.close(); }
+} else if (input.factMode) {
   try {
     if (!businessCall || !['task', 'memory'].includes(input.factMode)) throw new Error('前置事实读取未绑定宿主业务管道。');
     const {createDiaryTools} = await import(pathToFileURL(input.extensionPath).href);
@@ -227,9 +232,37 @@ const inputExtension = creationInputExtension({
     outputReviewBoundary = undefined;
   },
 });
-({ session, rebindTools } = await openCreationSession({ ...input, businessCall,
+const compacting = input.capacityMode === "compact";
+if (compacting && (!modelBudgetEnabled || typeof input.contextBeforeEntryId !== "string")) {
+  throw new Error("这次压缩缺少原对话或费用授权。");
+}
+const opened = await openCreationSession({ ...input, businessCall,
   nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime,
-  extensionFactories:[limitTools, ...(input.inputEnabled ? [inputExtension] : [])] }));
+  extensionFactories:[limitTools, ...(input.inputEnabled ? [inputExtension] : [])] });
+({ session, rebindTools } = opened);
+const beforeSource = lastContextSource(opened.sessionManager)?.id;
+if (compacting) {
+  try {
+    session.subscribe(emit);
+    if (!abortRequested) await session.compact();
+    const leaf = opened.sessionManager.getLeafEntry();
+    if (leaf?.type !== "compaction" || leaf.parentId !== input.contextBeforeEntryId) {
+      throw new Error("无法核实原对话的压缩结果。");
+    }
+    emit({ type: "diary_context_compacted", compaction_entry_id: leaf.id });
+  } catch (error) {
+    const current = opened.sessionManager.getLeafId();
+    if (current === input.contextBeforeEntryId) {
+      emit({ type: "diary_context_not_compacted", reason: error.message === "Nothing to compact (session too small)"
+        ? "not_enough_history" : "failed" });
+    }
+    process.exitCode = 1;
+  } finally {
+    if (abortRun) await abortRun;
+    session.dispose();
+    lines.close();
+  }
+} else {
 let reviewSettled = false;
 if (input.continuationPolicy?.kind === "final_output_review" && input.continuationPolicy.finishOnSample === true) {
   const afterToolCall = session.agent.afterToolCall;
@@ -253,7 +286,12 @@ function finalResult() {
   if (reviewSettled && outputReviewBoundary && collected.status === "settled" && !abortRequested) {
     return {...collected, answer:"已抽查当前成片的实际画面。请在作品中查看采样结果和检查范围。"};
   }
-  return collected;
+  const source = lastContextSource(opened.sessionManager);
+  if (collected.status !== "settled" || !source || source.id === beforeSource) return collected;
+  const attempt = collected.model_attempts.findLast(row => row.status === "succeeded");
+  return { ...collected, context_source_entry_id: source.id,
+    ...(attempt?.model === source.message.model && attempt.provider_usage?.totalTokens > 0
+      ? { context_source_connection: attempt.connection } : {}) };
 }
 session.subscribe(event => {
   const observed = Number.isFinite(event.timestamp) ? event : {...event,timestamp:Date.now()};
@@ -320,5 +358,6 @@ try {
   if (abortRun) await abortRun;
   session.dispose();
   lines.close();
+}
 }
 }

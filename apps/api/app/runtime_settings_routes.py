@@ -15,15 +15,22 @@ from app.model_installer import ModelInstallError
 from app.repository import LEGACY_WORKSPACE_ID
 from app.runtime_settings import (
     LLM_KEY_DELETE_ACTION, LlmConnectionChanged, LlmConnectionKeyRequired, RuntimeSettingsSaveError,
-    checked_runtime_settings_payload, require_connection_revision,
+    checked_runtime_settings_payload, require_connection_revision, runtime_model_changes_requested,
 )
 from app.config import StorageConfigurationError
 from app.workspace_settings import (
     WorkspaceCredentialRecoveryRequired, WorkspaceSecretStoreError, pending_workspace_credential_recovery,
-    workspace_connection_lock, workspace_connection_revision,
+    WorkspaceConnectionsReadOnly, observe_workspace_connection, read_only_workspace_config_enabled,
+    require_workspace_connections_writable,
 )
 from app.workspace_restore_state import WorkspaceRestoreActivationRequired
 from app.schemas import OnboardingCompletionResponse, RuntimeHealthResponse, RuntimeSettingsResponse, RuntimeSettingsUpdateRequest, SetupPreflightResponse
+
+class LlmConnectionModel(BaseModel):
+    id: str
+    name: str | None
+    thinking_levels: list[str]
+
 
 class LlmConnection(BaseModel):
     connection_id: str
@@ -33,6 +40,8 @@ class LlmConnection(BaseModel):
     revision: str
     configured: bool | None
     thinking_levels: list[str]
+    models: list[LlmConnectionModel]
+    directory_available: bool
 
 
 class LlmConnectionsResponse(BaseModel):
@@ -42,8 +51,9 @@ class LlmConnectionsResponse(BaseModel):
 class LlmConnectionUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: Literal["deepseek", "minimax"]
+    provider: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     model: str | None = None
+    additional_models: list[str] | None = Field(default=None, max_length=32)
     base_url: str | None = None
     api_key: SecretStr | None = Field(default=None, max_length=512)
     expected_revision: str | None
@@ -53,7 +63,7 @@ class LlmConnectionUpdateRequest(BaseModel):
 class LlmConnectionModelsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    connection_id: Literal["deepseek", "minimax"]
+    connection_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$")
 
@@ -66,6 +76,21 @@ class LlmConnectionModelsResponse(BaseModel):
 
 def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, complete_local_onboarding, workspace_settings_for, health_for, setup_for, storage_preflight_for, local_host_for, device_values_for, env_updates_for, settings_type_for, validate_storage_for, catalog_builder_for, installer_for, reload_lock_for, reload_allowed_for, prepare_reload_for, quiesce_for, save_for, activate_for, env_path_for, route_names, llm_connection_access=None, device_accounts_for=None) -> APIRouter:
     router = APIRouter()
+
+    def require_trial_local_workspace(workspace_id: str) -> None:
+        if read_only_workspace_config_enabled() and (auth_for().enabled or workspace_id != LEGACY_WORKSPACE_ID):
+            raise HTTPException(403, "试用连接仅能在本机工作区使用。")
+
+    def require_connection_access(request: Request, workspace_id: str) -> None:
+        if llm_connection_access is None:
+            raise HTTPException(403, "当前成员尚未获得此文字服务的使用权限。")
+        llm_connection_access(request, workspace_id)
+
+    def reject_trial_model_write() -> None:
+        try:
+            require_workspace_connections_writable()
+        except WorkspaceConnectionsReadOnly as exc:
+            raise HTTPException(403, {"error": exc.code, "message": str(exc)}) from exc
 
     @router.get('/api/runtime/health', response_model=RuntimeHealthResponse)
     def get_runtime_health(request: Request) -> RuntimeHealthResponse:
@@ -113,19 +138,11 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
         return OnboardingCompletionResponse(workspace_id=principal.workspace_id, completed=True)
 
     def runtime_settings_response(workspace_id: str) -> RuntimeSettingsResponse:
-        connection_lock = workspace_connection_lock(workspace_id)
-        revision = None
-        if connection_lock.acquire(blocking=False):
-            try:
-                revision = workspace_connection_revision(workspace_id)
-                observed = workspace_settings_for()(workspace_id)
-                if revision != workspace_connection_revision(workspace_id):
-                    revision = None
-            finally:
-                connection_lock.release()
-        else:
-            # Keep GET responsive even when a credential prompt or save is in flight.
-            observed = workspace_settings_for()(workspace_id)
+        require_trial_local_workspace(workspace_id)
+        try:
+            observed, revision = observe_workspace_connection(workspace_id, workspace_settings_for())
+        except WorkspaceSecretStoreError as exc:
+            raise HTTPException(503, str(exc)) from exc
         recovery_required = None if revision is None else (
             observed.llm_service_status(workspace_id)["cause"] == WorkspaceCredentialRecoveryRequired.code
         )
@@ -148,6 +165,9 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             raise HTTPException(status_code=403, detail='runtime settings can only be updated from a local client')
         workspace_id = workspace_for()(request)
         submitted = payload.model_dump()
+        if read_only_workspace_config_enabled() and runtime_model_changes_requested(submitted):
+            require_connection_access(request, workspace_id)
+            reject_trial_model_write()
         try:
             with reload_lock_for():
                 if payload.llm_key_action == LLM_KEY_DELETE_ACTION and not payload.expected_connection_revision:
@@ -190,10 +210,8 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
 
     def llm_connections_workspace(request: Request) -> str:
         workspace_id = workspace_for()(request)
-        if llm_connection_access is None:
-            raise HTTPException(403, "当前成员尚未获得此文字服务的使用权限。")
-        # The host authorizer raises on missing or insufficient authority.
-        llm_connection_access(request, workspace_id)
+        require_connection_access(request, workspace_id)
+        require_trial_local_workspace(workspace_id)
         return workspace_id
 
     @router.get("/api/settings/llm-connections", response_model=LlmConnectionsResponse)
@@ -203,6 +221,8 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             items = list_llm_connections(workspace_id)
         except LlmConnectionSelectionError as exc:
             raise HTTPException(exc.status_code, {"error": exc.code, "message": exc.message}) from exc
+        except WorkspaceSecretStoreError as exc:
+            raise HTTPException(503, str(exc)) from exc
         return LlmConnectionsResponse(items=items)
 
     @router.post(
@@ -213,6 +233,7 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
         if not local_host_for()(request.client.host if request.client else None):
             raise HTTPException(403, "请在这台电脑上更新文字服务连接。")
         workspace_id = llm_connections_workspace(request)
+        reject_trial_model_write()
         try:
             payload = LlmConnectionUpdateRequest.model_validate(data)
         except ValidationError:
@@ -222,7 +243,7 @@ def build_runtime_settings_router(*, workspace_for, settings_for, auth_for, comp
             items = update_llm_connection(
                 workspace_id, payload.provider, model=payload.model, base_url=payload.base_url,
                 api_key=payload.api_key.get_secret_value() if payload.api_key else None,
-                expected_revision=payload.expected_revision, action=payload.action,
+                expected_revision=payload.expected_revision, action=payload.action, additional_models=payload.additional_models,
             )
         except LlmConnectionSelectionError as exc:
             raise HTTPException(exc.status_code, {"error": exc.code, "message": exc.message}) from exc
