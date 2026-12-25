@@ -15,7 +15,7 @@
 | 迁移、退役、黑盒黄金用例及证据 | [开发流程](development-workflow.md) |
 | 开发与审查纪律、协作与交付、模型与确定性程序的职责分工 | [AGENTS.md](../AGENTS.md)、[架构红线](../AGENTS.md#架构红线) |
 | 当前冻结与授权、接手入口 | [活动合同](../.project-control/active-contract.md)、[接手入口](../.project-control/takeover/README.md) |
-| 常规迭代施工单与经验沉淀 | [施工单模板](specs/_template.md)、[在途施工单](specs/active/)、[经验停车区](lessons-inbox.md) |
+| 常规迭代施工单、微型 PRD 与经验沉淀 | [微型 PRD 模板](templates/prd-lite.md)、[施工单模板](specs/_template.md)、[在途施工单](specs/active/)、[经验停车区](lessons-inbox.md) |
 | 应用与工具使用 | [桌面](../apps/desktop/README.md)、[桌面发布](../apps/desktop/RELEASE.md)、[手机](../apps/mobile/README.md)、[CLI](cli.md) |
 
 当前任务跟踪、审查与运行证据查 GitHub Issue、PR、Actions 和 Release。短期范围变更只原位更新活动合同或对应施工单；旧记录经 Git 或对应 Issue 追溯。
@@ -23,7 +23,7 @@
 ## 渐进式读取
 
 - 局部修复按影响核对业务入口、相邻代码和对应测试。涉及冻结范围、在途施工单、迁移或复杂任务恢复时，先核对[活动合同](../.project-control/active-contract.md)、`docs/specs/active/` 对应施工单与当前分支。换工具或中断接手时见[接手入口](../.project-control/takeover/README.md)。
-- 常规迭代先读指定施工单，再按任务点名按需读取 `.agents/roles/` 对应角色卡；启动时不全部预读角色卡、参考样本或归档区。
+- 常规迭代先读指定施工单，再按任务点名按需读取 `.agents/roles/` 对应角色卡（含开源 Issue 只读评审 [issue-triage.md](../.agents/roles/issue-triage.md)）；启动时不全部预读角色卡、参考样本或归档区。
 - 新产品或核心改版遵循[设计研究](../DESIGN.md#13-原组件与开源研究)；旧入口、对应原件及许可见[桌面参考](design/desktop-reference/README.md)。消息与助手先读[对话专项](../DESIGN.md#44-对话与执行反馈)，手机另看[双端协作](../DESIGN.md#57-手机与电脑协作)。
 - 素材、知识、声线和偏好先查相关实体与[数据治理](data-governance.md)。身份和授权切换按认证边界与[导航规则](../DESIGN.md#21-导航与上下文保持)。
 - 执行和 Agent 变更入口见[Agent 主循环](system-architecture.md#313-agent-主循环与确定性工具)和[Pi 复用](system-architecture.md#315-pi-复用与视频创作-agent)。修改运行状态或对用户表达时同时核对[领域语义](domain-model.md#7-taskrun)和[界面映射](../DESIGN.md#43-动作与状态表达)。
