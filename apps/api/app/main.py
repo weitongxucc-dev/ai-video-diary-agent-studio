@@ -33,6 +33,7 @@ from app.assistant.goal_readiness_use_case import GoalReadinessUseCase, GoalEvid
 from app.creation.source_errors import SourcePreflightError as _CreationTaskTopicPreflightError
 from app.creation.script_generation_intent import ScriptGenerationIntent
 from app.creation.script_generation_routes import build_script_generation_router
+from app.creation.skills.routes import build_semantic_trim_router
 from app.creation.script_draft_use_case import ScriptDraftUseCase, ScriptDraftRejected
 from app.creation.execution_control import CreationExecutionControl, DesktopShutdownUseCase, ExecutionControlRejected
 from app.creation.execution_routes import build_creation_execution_router
@@ -3928,7 +3929,6 @@ def _task_turn_http_adapter():
 
 
 app.include_router(build_task_turn_router(_task_turn_http_adapter))
-from app.creation.skills.routes import build_semantic_trim_router
 app.include_router(build_semantic_trim_router(
     repository_for=lambda: production_repo,
     access_for=_exact_edit_access,

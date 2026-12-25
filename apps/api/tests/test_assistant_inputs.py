@@ -5,7 +5,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from test_material_tag_navigation import WORKSPACE, create_material_conversation, register, tag_client
+from test_material_tag_navigation import WORKSPACE, create_material_conversation, register, tag_client  # noqa: F401 (shared pytest fixture)
 
 from app import assistant_pi
 from app.conversation_repository import ConversationRepository
@@ -22,7 +22,7 @@ def _versioned_material_reference(asset):
 
 
 @pytest.mark.parametrize("change", ["first_selection", "replacement", "multiple", "cleared", "asset_changed", "segment_changed"])
-def test_material_turn_consumes_http_queued_selection(tag_client, monkeypatch, change):
+def test_material_turn_consumes_http_queued_selection(tag_client, monkeypatch, change):  # noqa: F811 (shared pytest fixture)
     repo = tag_client.repository
     old_id = register(repo, tag_client.library, "旧素材.mp4", uploader_user_id=tag_client.uploader_user_id, segments=[{}])
     new_id = register(repo, tag_client.library, "新素材.mp4", uploader_user_id=tag_client.uploader_user_id, segments=[{}])
@@ -137,7 +137,7 @@ def test_material_turn_consumes_http_queued_selection(tag_client, monkeypatch, c
 
 
 @pytest.mark.parametrize("reserve_first", [False, True], ids=["prioritize-before-pickup", "keep-already-picked-input"])
-def test_http_promotes_original_input_without_resending_or_touching_the_draft(tag_client, monkeypatch, reserve_first):
+def test_http_promotes_original_input_without_resending_or_touching_the_draft(tag_client, monkeypatch, reserve_first):  # noqa: F811 (shared pytest fixture)
     assets = [tag_client.repository.get_asset(WORKSPACE, register(
         tag_client.repository, tag_client.library, f"测试素材{index}.mp4",
         uploader_user_id=tag_client.uploader_user_id, segments=[{}],

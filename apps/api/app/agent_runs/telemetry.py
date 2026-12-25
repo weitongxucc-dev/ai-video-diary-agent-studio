@@ -14,7 +14,7 @@ import hashlib
 import math
 import re
 import threading
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Mapping
 
 from app.models import utc_now
 

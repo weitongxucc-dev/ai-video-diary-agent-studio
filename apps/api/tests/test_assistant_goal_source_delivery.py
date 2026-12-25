@@ -39,7 +39,7 @@ def _append_input(case):
 
 @pytest.mark.parametrize('goal_case', [('保留原声，直接出片。', 'render_adopted')], indirect=True)
 @pytest.mark.parametrize('at_commit', [False, True])
-def test_source_delivery_does_not_commit_after_a_same_turn_append_is_accepted(goal_case, at_commit):
+def test_source_delivery_does_not_commit_after_a_same_turn_append_is_accepted(goal_case, at_commit):  # noqa: F811 (shared pytest fixture)
     case = goal_case
     goal, event = _bound_source(case)
     submitted, appended = [], []
@@ -77,7 +77,7 @@ def test_source_delivery_does_not_commit_after_a_same_turn_append_is_accepted(go
 
 @pytest.mark.parametrize('goal_case', [('保留原声，直接出片。', 'render_adopted')], indirect=True)
 @pytest.mark.parametrize('drift', ['none', 'job', 'version', 'head', 'reretry'])
-def test_source_delivery_only_reports_the_current_bound_terminal_output(goal_case, drift):
+def test_source_delivery_only_reports_the_current_bound_terminal_output(goal_case, drift):  # noqa: F811 (shared pytest fixture)
     case = goal_case
     goal, adoption = _bound_source(case)
     base = adoption['base_version_id']
@@ -116,7 +116,7 @@ def test_source_delivery_only_reports_the_current_bound_terminal_output(goal_cas
 
 
 @pytest.mark.parametrize('goal_case', [('只保存这份选段。', 'save_only')], indirect=True)
-def test_source_save_only_requires_the_adopted_version_and_target(goal_case):
+def test_source_save_only_requires_the_adopted_version_and_target(goal_case):  # noqa: F811 (shared pytest fixture)
     case = goal_case
     goal, event = _bound_source(case)
     bind(case, [goal['original_turn_id']])
@@ -143,7 +143,7 @@ def _service(case, verify):
 
 
 @pytest.mark.parametrize('goal_case', [('只保存这份选段。', 'save_only')], indirect=True)
-def test_save_only_waits_for_append_then_reuses_original_event_after_withdrawal(goal_case):
+def test_save_only_waits_for_append_then_reuses_original_event_after_withdrawal(goal_case):  # noqa: F811 (shared pytest fixture)
     case = goal_case
     goal, event = _bound_source(case)
     root_id = goal['original_turn_id']
@@ -215,7 +215,7 @@ def _queue_quality(case, store, version, artifact, *, interrupted=False):
 
 @pytest.mark.parametrize('goal_case', [('保留原声，直接出片。', 'render_adopted')], indirect=True)
 @pytest.mark.parametrize('quality_state', ['checking', 'paused', 'missing', 'other-version'])
-def test_render_waits_only_for_an_active_check_of_its_own_delivery(goal_case, quality_state):
+def test_render_waits_only_for_an_active_check_of_its_own_delivery(goal_case, quality_state):  # noqa: F811 (shared pytest fixture)
     case = goal_case
     goal, adoption = _bound_source(case)
     root_id = goal['original_turn_id']
