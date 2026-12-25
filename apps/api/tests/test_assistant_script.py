@@ -1,4 +1,5 @@
 from __future__ import annotations
+from _openai_complete_mock import openai_complete_mock
 from app.creation_task_responses import CreationTaskResponseAdapter
 
 from pathlib import Path
@@ -305,7 +306,6 @@ def test_confirmed_task_without_production_artifacts_can_use_general_assistant_s
 
 def test_script_draft_stays_unconfirmed_and_assistant_history_is_persisted(tmp_path, monkeypatch):
     import json
-    import httpx
     from test_creation_task_topic_provider import _review_tool_response
     from app.creation.topic_contracts import (
         TopicCandidate,
@@ -329,7 +329,7 @@ def test_script_draft_stays_unconfirmed_and_assistant_history_is_persisted(tmp_p
             for index, section in enumerate(candidate["sections"], start=1)]}
         return _review_tool_response(response)
     checker = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", "controlled-review",
-        transport=httpx.MockTransport(review))
+        complete=openai_complete_mock(review))
     monkeypatch.setattr(main_module, "_creation_task_script_generator_for", lambda settings: checker)
 
     def inputs(_case, workspace_id, task_id):

@@ -5,7 +5,7 @@ from threading import Event
 import time
 import json
 
-import httpx
+from _openai_complete_mock import openai_complete_mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -148,7 +148,7 @@ def test_button_application_host_windows_finish_one_run_as_draft(api_state, monk
             "source_quote_id": part["allowed_source_quote_ids"]["evidence_1"][0]}]}
             for part in data["script"]["sections"]]})
     checker = OpenAICompatibleCreationTaskScriptGenerator(
-        "https://models.invalid/v1", "same-model", transport=httpx.MockTransport(review))
+        "https://models.invalid/v1", "same-model", complete=openai_complete_mock(review))
     monkeypatch.setattr(main, "_creation_task_script_generator_for", lambda settings: checker)
     sdk_calls = []
     def controlled_sdk(settings, **values):

@@ -10,8 +10,6 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from urllib.parse import urlsplit
 
-import httpx
-
 from app.automation_service import AutomationBlocked, AutomationService, AutomationTrigger, dump, utc_now
 from app.creation.plan_preflight_use_case import CreationPlanPreflightInput, CreationPlanPreflightRejected
 from app.creation.source_errors import SourcePreflightError
@@ -36,7 +34,6 @@ def automatic_topic_generator(settings, route):
             "在设置中连接本机 LM Studio 或 Ollama，再重试本次运行")
     model = OpenAICompatibleCreationTaskTopicGenerator(
         base_url=settings.effective_llm_base_url, model=settings.effective_llm_model,
-        transport=httpx.HTTPTransport(),
     )
     return route, model.generate
 

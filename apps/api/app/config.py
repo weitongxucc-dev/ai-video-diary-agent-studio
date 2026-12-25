@@ -9,6 +9,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -45,42 +46,13 @@ DEFAULT_LLM_BUDGET_WARNING_PERCENT = 80
 def _build_default_llm_goal_budget() -> str:
     import json
 
-    rates: list[dict[str, object]] = []
+    from app.assistant import pi_model_catalog
 
-    def add(provider: str, base_urls: tuple[str, ...], models: tuple[str, ...],
-            input_micros: int, output_micros: int, input_ceiling: int) -> None:
-        for base_url in base_urls:
-            for model in models:
-                rates.append({
-                    "provider": provider,
-                    "model": model,
-                    "base_url": base_url,
-                    "input_micros_per_million": input_micros,
-                    "output_micros_per_million": output_micros,
-                    "input_token_ceiling": input_ceiling,
-                })
-
-    # Conservative built-in USD ceilings (micros / 1M tokens) for packaged cloud defaults.
-    # Explicit administrator LLM_GOAL_BUDGET policies still replace this JSON verbatim.
-    add("deepseek", ("https://api.deepseek.com", "https://api.deepseek.com/v1"),
-        ("deepseek-flash", "deepseek-chat", "deepseek-v4-flash", "deepseek-v4.1-flash"), 500_000, 1_500_000, 131_072)
-    add("deepseek", ("https://api.deepseek.com", "https://api.deepseek.com/v1"),
-        ("deepseek-reasoner", "deepseek-v4-pro"), 1_000_000, 3_000_000, 131_072)
-    add("minimax", ("https://api.minimax.cn/v1", "https://api.minimax.io/v1", "https://api.minimaxi.com/v1"),
-        ("MiniMax-M4", "MiniMax-M3", "MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-Text-01"),
-        1_000_000, 3_000_000, 204_800)
-    add("openai", ("https://api.openai.com/v1",),
-        ("gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.4", "gpt-5", "gpt-4.1", "gpt-4o"), 5_000_000, 15_000_000, 272_000)
-    add("openrouter", ("https://openrouter.ai/api/v1",),
-        ("openai/gpt-6.3-astra", "openai/gpt-5.4"), 5_000_000, 15_000_000, 272_000)
-    add("anthropic", ("https://api.anthropic.com/v1",),
-        ("claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-4-6"), 5_000_000, 25_000_000, 200_000)
-    add("gemini", ("https://generativelanguage.googleapis.com/v1beta/openai",),
-        ("gemini-carbon", "gemini-neon", "gemini-helium", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-pro"), 2_000_000, 10_000_000, 256_000)
-    add("moonshot", ("https://api.moonshot.cn/v1",), ("kimi-k3.1-pro", "kimi-k2-0905-preview"), 2_000_000, 8_000_000, 131_072)
-    add("qwen", ("https://dashscope.aliyuncs.com/compatible-mode/v1",), ("qwen4-max", "qwen-plus"), 2_000_000, 8_000_000, 131_072)
-    add("zhipu", ("https://open.bigmodel.cn/api/paas/v4",), ("glm-5.4", "glm-4.5"), 2_000_000, 8_000_000, 131_072)
-    add("siliconflow", ("https://api.siliconflow.cn/v1",), ("deepseek-ai/DeepSeek-V3.2",), 1_000_000, 3_000_000, 131_072)
+    # Single price source: the pinned Pi 1.10.0 catalog cost metadata. The
+    # JSON below is regenerated from Pi, never hand-maintained here. Explicit
+    # administrator LLM_GOAL_BUDGET policies still replace this verbatim.
+    entries = json.loads(pi_model_catalog.snapshot_path().read_text(encoding="utf-8"))
+    rates = pi_model_catalog.default_budget_rates(snapshot=pi_model_catalog.snapshot_from_entries(entries))
     return json.dumps({
         "currency": "USD",
         "limit_micros": 5_000_000,
@@ -89,7 +61,12 @@ def _build_default_llm_goal_budget() -> str:
     }, separators=(",", ":"))
 
 
-DEFAULT_LLM_GOAL_BUDGET = _build_default_llm_goal_budget()
+@lru_cache(maxsize=1)
+def default_llm_goal_budget() -> str:
+    """The built-in budget policy, lazily generated from the pinned Pi cost
+    snapshot so importing settings never runs the Pi host or triggers the
+    runtime-catalog import cycle."""
+    return _build_default_llm_goal_budget()
 
 
 _STORAGE_PATH_FIELDS = {
@@ -434,7 +411,7 @@ class Settings:
     workspace_llm_service_observation: tuple[str, dict[str, Any]] | None = dataclass_field(default=None, repr=False)
     llm_base_url: str | None = None
     llm_model: str | None = None
-    llm_goal_budget: str | None = dataclass_field(default=DEFAULT_LLM_GOAL_BUDGET, repr=False, kw_only=True)
+    llm_goal_budget: str | None = dataclass_field(default_factory=default_llm_goal_budget, repr=False, kw_only=True)
     llm_thinking_level: str | None = None
     llm_connection_origin: Literal["default", "extra"] | None = dataclass_field(default=None, kw_only=True)
     deepseek_api_key: str | None = None
@@ -641,7 +618,8 @@ class Settings:
             llm_api_key_provider=values.get("LLM_API_KEY_PROVIDER"),
             llm_base_url=values.get("LLM_BASE_URL"),
             llm_model=values.get("LLM_MODEL"),
-            llm_goal_budget=values.get("LLM_GOAL_BUDGET", DEFAULT_LLM_GOAL_BUDGET),
+            llm_goal_budget=(values.get("LLM_GOAL_BUDGET")
+                             if "LLM_GOAL_BUDGET" in values else default_llm_goal_budget()),
             deepseek_api_key=values.get("DEEPSEEK_API_KEY"),
             deepseek_base_url=values.get("DEEPSEEK_BASE_URL", cls.deepseek_base_url),
             deepseek_model=values.get("DEEPSEEK_MODEL", cls.deepseek_model),

@@ -1,5 +1,7 @@
 import pytest
 
+from _pi_snapshot_fixture import fixed_snapshot
+from app.assistant import pi_model_catalog, provider_catalog
 from app.assistant.provider_catalog import (
     PROVIDER_CATALOG,
     provider_catalog_for_settings,
@@ -9,6 +11,14 @@ from app.assistant.provider_catalog import (
 from app.assistant.runtime_configuration import _configured_model
 from app.assistant.failures import AssistantUnavailable, FAILURE_KEY_REJECTED, _classify_output
 from app.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def offline_pi_snapshot(monkeypatch):
+    monkeypatch.setattr(pi_model_catalog, "model_catalog", lambda: fixed_snapshot())
+    provider_catalog._pi_directory.cache_clear()
+    yield
+    provider_catalog._pi_directory.cache_clear()
 
 
 def test_catalog_covers_openai_compatible_provider_presets_without_prices():
@@ -25,7 +35,50 @@ def test_settings_defaults_follow_the_same_catalog_shape():
     assert Settings(llm_provider="openai").effective_llm_base_url == "https://api.openai.com/v1"
     assert Settings(llm_provider="openai").effective_llm_model == "gpt-6.3-astra"
     assert Settings(llm_provider="gemini").effective_llm_base_url.endswith("/v1beta/openai")
-    assert Settings(llm_provider="ollama").effective_llm_model == "qwen3:8b"
+    assert Settings(llm_provider="ollama").effective_llm_model == ""
+    for provider in ("qwen", "zhipu", "baichuan", "hunyuan", "siliconflow", "cohere", "perplexity"):
+        assert Settings(llm_provider=provider).effective_llm_model == "", (
+            f"{provider} has no Pi directory and must not expose a hidden default model"
+        )
+
+
+def test_every_builtin_cloud_default_is_priced_by_the_default_budget_policy():
+    from app.assistant.model_budget import ModelAdmission
+
+    priced_providers = (
+        "minimax", "deepseek", "openai", "openrouter", "gemini", "anthropic",
+        "moonshot", "mistral", "groq", "together", "fireworks", "xai",
+    )
+    for provider in priced_providers:
+        admission = ModelAdmission.from_settings(Settings(llm_provider=provider))
+        assert admission.rate is not None, (
+            f"{provider} default {admission.model!r} is not priced by the default budget policy"
+        )
+
+
+def test_providers_without_a_pi_directory_have_no_hidden_default_or_rate():
+    from app.assistant.model_budget import ModelAdmission
+
+    for provider in ("qwen", "zhipu", "baichuan", "hunyuan", "siliconflow", "cohere", "perplexity"):
+        settings = Settings(llm_provider=provider)
+        assert settings.effective_llm_model == ""
+        admission = ModelAdmission.from_settings(settings)
+        assert admission.model == "" and admission.rate is None
+
+
+def test_default_budget_rates_are_generated_from_pinned_pi_cost():
+    import json
+
+    from app.config import default_llm_goal_budget
+
+    rates = json.loads(default_llm_goal_budget())["rates"]
+    by_key = {(row["provider"], row["model"], row["base_url"]): row for row in rates}
+    chat_latest = by_key[("openai", "chat-latest", "https://api.openai.com/v1")]
+    assert chat_latest["input_micros_per_million"] == 5_000_000
+    assert chat_latest["output_micros_per_million"] == 30_000_000
+    deepseek_flash = by_key[("deepseek", "deepseek-flash", "https://api.deepseek.com")]
+    assert deepseek_flash["input_micros_per_million"] == 300_000
+    assert deepseek_flash["output_micros_per_million"] == 1_200_000
 
 
 def test_configured_model_requires_keys_only_for_keyed_providers():

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from _openai_complete_mock import openai_complete_mock
 from app.content_identity_http import ContentIdentityHttpAdapter
 from app.creation_plan_routes import CreationPlanPreflightHttpAdapter
 from app.creation_task_text_responses import CreationTaskTextResponseAdapter
@@ -519,7 +520,6 @@ def test_http_transfer_reads_completed_reply_and_rechecks_current_source_then_re
 
 def test_http_plan_confirmation_trusts_home_reply_origin_and_replays_same_plan(tmp_path, monkeypatch):
     import json
-    import httpx
     from test_creation_task_topic_provider import _review_tool_response
     from app.topics import CreationTaskTopicSource, OpenAICompatibleCreationTaskScriptGenerator
 
@@ -608,7 +608,7 @@ def test_http_plan_confirmation_trusts_home_reply_origin_and_replays_same_plan(t
                           "source_quote_id": json.loads(payload["messages"][1]["content"])["sources"][0]["text"][0]["quote_id"]}]}]}
         return _review_tool_response(response)
     checker = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", "controlled-review",
-        transport=httpx.MockTransport(review))
+        complete=openai_complete_mock(review))
     monkeypatch.setattr(main_module, "_creation_task_script_generator_for", lambda settings: checker)
     monkeypatch.setattr(main_module, "source_repository", SimpleNamespace(
         get_knowledge_reference_readable_by=lambda *_args, **_kwargs: readable,

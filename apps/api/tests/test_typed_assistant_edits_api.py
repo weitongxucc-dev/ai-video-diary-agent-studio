@@ -1,4 +1,5 @@
 """Typed edits through isolated domain/API state; no live model or service."""
+from _openai_complete_mock import openai_complete_mock
 from app.task_edit_routes import TaskEditReceiptHttpAdapter
 from app.creation_task_responses import CreationTaskResponseAdapter
 import json
@@ -1759,7 +1760,7 @@ def test_subtitle_translation_uses_workspace_route_and_records_provider_failure(
     monkeypatch.setattr(main, "_workspace_settings_for", lambda workspace_id: settings_for("execute", workspace_id))
     monkeypatch.setattr(main, "subtitle_translation_provider_from_settings", lambda observed: OpenAICompatibleSubtitleTranslationProvider(
         provider_name=observed.effective_llm_provider, base_url=observed.effective_llm_base_url,
-        model_id=observed.effective_llm_model, transport=httpx.MockTransport(unavailable)))
+        model_id=observed.effective_llm_model, complete=openai_complete_mock(unavailable)))
     facts = state.client.get(state.url)
     assert facts.status_code == 200, facts.text
     assert facts.json()["subtitle_translation_capability"]["model_id"] == "workspace-translation"

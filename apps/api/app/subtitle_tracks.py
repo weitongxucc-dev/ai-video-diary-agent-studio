@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
-
 from app.assistant.model_budget import UNBOUND_GOAL, requires_goal
 from app.config import structured_completion_options
 
@@ -190,14 +188,19 @@ class OpenAICompatibleSubtitleTranslationProvider:
         base_url: str,
         model_id: str,
         api_key: str | None = None,
-        transport: httpx.BaseTransport | None = None,
+        complete=None,
         timeout: float = 60.0,
     ) -> None:
         self.provider_name = provider_name.strip() or "custom"
         self.model_id = model_id.strip()
         self._base_url = base_url.strip().rstrip("/")
         self._api_key = api_key
-        self._transport = transport
+        if complete is None:
+            from app.assistant.pi_model_catalog import pi_complete
+
+            complete = pi_complete
+        self._complete = complete
+        self._anonymous_local = not api_key and urlsplit(self._base_url).hostname in {"localhost", "127.0.0.1", "::1"}
         self._timeout = timeout
         parsed_url = urlsplit(self._base_url)
         self._ready = bool(
@@ -220,6 +223,8 @@ class OpenAICompatibleSubtitleTranslationProvider:
     def translate(
         self, cues: tuple[SubtitleCue, ...]
     ) -> SubtitleTranslationProviderResult:
+        from app.assistant.pi_model_catalog import PiCompletionError
+
         if not self.ready:
             raise self._failure(
                 code="route_configuration_invalid",
@@ -264,24 +269,35 @@ class OpenAICompatibleSubtitleTranslationProvider:
             "response_format": {"type": "json_object"},
             "temperature": 0.1,
             "max_tokens": min(8_000, max(1_000, sum(len(cue.text) for cue in cues) * 3)),
-            **structured_completion_options(self.model_id),
         }
-        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+        sampling_params = {
+            **structured_completion_options(self.model_id),
+            "response_format": payload["response_format"],
+        }
         try:
-            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
-                response = client.post(
-                    f"{self._base_url}/chat/completions", json=payload, headers=headers
-                )
-        except httpx.RequestError as exc:
-            raise self._failure(
-                code="transport_failed",
-                reason="文字模型连接失败。",
-                impact="未生成英文字幕轨；中文字幕轨保持不变。",
-                repair_action="检查本机模型连接、网络或本地服务后重试。",
-                retryable=True,
-            ) from exc
-        if response.is_error:
-            status = response.status_code
+            envelope = self._complete(
+                provider=self.provider_name,
+                base_url=self._base_url,
+                model=self.model_id,
+                api_key=self._api_key,
+                anonymous_local=self._anonymous_local,
+                system_prompt=payload["messages"][0]["content"],
+                messages=(payload["messages"][1],),
+                temperature=payload["temperature"],
+                max_tokens=payload["max_tokens"],
+                sampling_params=sampling_params,
+                timeout=self._timeout,
+            )
+        except PiCompletionError as exc:
+            status = exc.http_status
+            if status is None:
+                raise self._failure(
+                    code="transport_failed",
+                    reason="文字模型连接失败。",
+                    impact="未生成英文字幕轨；中文字幕轨保持不变。",
+                    repair_action="检查本机模型连接、网络或本地服务后重试。",
+                    retryable=True,
+                ) from None
             repair = {
                 401: "检查当前文字模型的 API 密钥后重试。",
                 402: "检查当前文字模型账号的余额或付费状态后重试。",
@@ -295,9 +311,8 @@ class OpenAICompatibleSubtitleTranslationProvider:
                 impact="未生成英文字幕轨；中文字幕轨保持不变。",
                 repair_action=repair,
                 retryable=status == 429 or status >= 500,
-            )
+            ) from None
         try:
-            envelope = response.json()
             content = envelope["choices"][0]["message"]["content"]
             document = json.loads(content)
         except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -365,7 +380,7 @@ class OpenAICompatibleSubtitleTranslationProvider:
 def subtitle_translation_provider_from_settings(
     settings: Settings,
     *,
-    transport: httpx.BaseTransport | None = None,
+    complete=None,
     timeout: float = 60.0,
 ) -> SubtitleTranslationProvider:
     limited = requires_goal(settings)
@@ -380,7 +395,7 @@ def subtitle_translation_provider_from_settings(
         base_url=settings.effective_llm_base_url,
         model_id=settings.effective_llm_model,
         api_key=settings.effective_llm_api_key,
-        transport=transport,
+        complete=complete,
         timeout=timeout,
     )
 

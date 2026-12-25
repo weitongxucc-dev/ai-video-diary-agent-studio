@@ -507,6 +507,31 @@ def test_alias_ceiling_never_reduces_a_known_context_window(tmp_path):
     assert not repo.reserve_model_attempt(*scope, admission, request(admission, context_window=1))
 
 
+def test_every_builtin_default_flagship_reserves_within_default_budget(tmp_path):
+    """The default Pi-derived rates must admit every built-in flagship's first
+    reservation for a normal-size request, and still block a truly oversized one."""
+    from app.assistant.provider_catalog import _DEFAULT_MODEL_FLAGSHIPS, provider_spec
+
+    repo = ConversationRepository(tmp_path / "budget.db")
+    for provider, model in _DEFAULT_MODEL_FLAGSHIPS.items():
+        admission = ModelAdmission.from_settings(Settings.from_env({
+            "LLM_PROVIDER": provider, "LLM_MODEL": model,
+            "LLM_BASE_URL": provider_spec(provider).base_url}))
+        assert admission.rate, f"{provider} {model} has no default rate"
+        scope = start(repo)
+        decision = repo.reserve_model_attempt(
+            *scope, admission, request(admission, context_window=8_000, max_output=1_400), detailed=True)
+        assert decision.allowed is True, f"{provider} {model} first reservation denied: {decision.reason}"
+
+    over_budget = ModelAdmission.from_settings(Settings.from_env({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-6.3-astra",
+        "LLM_BASE_URL": provider_spec("openai").base_url}))
+    scope = start(repo)
+    denied = repo.reserve_model_attempt(
+        *scope, over_budget, request(over_budget, context_window=20_000_000, max_output=1_400), detailed=True)
+    assert denied.allowed is False and denied.reason == "limit_exceeded"
+
+
 def test_unbound_legacy_cloud_entry_points_do_not_spend_from_a_capped_goal():
     from app import main
     from app.llm import LLMConfigurationError, script_generator_from_settings

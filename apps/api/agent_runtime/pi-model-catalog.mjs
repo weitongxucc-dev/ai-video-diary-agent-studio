@@ -47,6 +47,8 @@ export async function staticChatModels(sdkModule) {
       ...(isOfficialMessages(provider, model.api) && baseUrl === ANTHROPIC_ORIGIN
         ? { base_url_alias: ANTHROPIC_VERSIONED_BASE } : {}),
       thinking_levels: model.reasoning ? getSupportedThinkingLevels(model) : [],
+      cost: model.cost ?? null,
+      context_window: model.contextWindow ?? null,
     };
   }));
 }
