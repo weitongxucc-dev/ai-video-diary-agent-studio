@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from app.assistant.projection import PublicReasoningFilter, _business_event_lines, media_processing_state_message
 from app.assistant.business_failure import _safe_business_failure
 from app.assistant.catalogue import SCRIPT_WINDOW_TOOL_OPERATIONS
