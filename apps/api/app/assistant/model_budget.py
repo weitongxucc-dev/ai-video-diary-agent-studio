@@ -16,8 +16,11 @@ from app.config import DEFAULT_LLM_BUDGET_WARNING_PERCENT, DEFAULT_LLM_GOAL_TOKE
 _MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
 Price = Annotated[int, Field(gt=0, le=_MAX)]
 
-# Provider-confirmed canonical response_model aliases that remain billed under the
-# requested model's conservative rate ceiling.
+# Provider-confirmed canonical response_model aliases that remain billed under
+# the requested model's conservative rate ceiling. These are billing facts:
+# DeepSeek's HTTP API reports ``deepseek-flash`` as the response model for the
+# legacy ``deepseek-chat``/``deepseek-reasoner`` request names. The Pi model
+# directory does not expose bill-equivalence aliases, so they stay explicit.
 _PROVIDER_RESPONSE_MODEL_ALIASES: dict[tuple[str, str], frozenset[str]] = {
     ("deepseek", "deepseek-chat"): frozenset({"deepseek-flash"}),
     ("deepseek", "deepseek-reasoner"): frozenset({"deepseek-flash"}),

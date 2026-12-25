@@ -1,4 +1,5 @@
 from script_seed_fixtures import script_seed_payload
+from _openai_complete_mock import openai_complete_mock
 import hashlib
 import io
 import json
@@ -3406,7 +3407,6 @@ def test_creation_task_script_generation_confirmation_and_restart_persistence(
             ]
 
     script_calls = []
-    import httpx
     from uuid import uuid4
     from threading import Event
     import time
@@ -3420,7 +3420,7 @@ def test_creation_task_script_generation_confirmation_and_restart_persistence(
 
     class FakeScriptGenerator(OpenAICompatibleCreationTaskScriptGenerator):
         def __init__(self):
-            super().__init__('https://model.invalid/v1', 'test', transport=httpx.MockTransport(review))
+            super().__init__('https://model.invalid/v1', 'test', complete=openai_complete_mock(review))
 
     def controlled_agent(settings, **values):
         case = main_module._generation_script_case('local', plan_owner[0].member_id,

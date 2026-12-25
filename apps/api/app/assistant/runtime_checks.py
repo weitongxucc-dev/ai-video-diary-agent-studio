@@ -5,13 +5,37 @@ import json
 import re
 import shutil
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from app.assistant.tool_sources import tool_sources_readable
-from app.assistant.runtime_paths import runtime_bundle
+from app.assistant.runtime_paths import extension_path, runtime_bundle
 from app.editing_resource_catalog import PACKAGED_CORE_METHODS, read_packaged_skill_document
 
-PI_SDK_VERSION = "1.10.0"
+_PI_MODEL_CATALOG_VERSION = re.compile(r'export const PI_VERSION\s*=\s*"([^"]+)"')
+
+
+@lru_cache(maxsize=1)
+def pi_sdk_version() -> str | None:
+    """The single pinned Pi SDK version, read from the bundled runtime catalog.
+
+    ``agent_runtime/pi-model-catalog.mjs`` is the one place the release pin is
+    declared; the Python host derives its version from the same source instead
+    of hardcoding a second copy that can drift.
+    """
+    catalog = runtime_bundle(extension_path()) / "pi-model-catalog.mjs"
+    try:
+        text = catalog.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = _PI_MODEL_CATALOG_VERSION.search(text)
+    return match.group(1) if match else None
+
+
+# Backwards-compatible alias for callers and tests that import the pinned
+# version directly. The bundled runtime catalog remains the single source;
+# there is no second hardcoded copy to drift out of sync.
+PI_SDK_VERSION = pi_sdk_version()
 
 
 def sdk_module(pi_executable: str) -> Path | None:
@@ -27,7 +51,7 @@ def sdk_module(pi_executable: str) -> Path | None:
             version = (install / "current-version").read_text().strip()
         except OSError:
             return None
-        if version == PI_SDK_VERSION:
+        if version == pi_sdk_version():
             module = install / "releases" / version / "node_modules/@earendil-works/pi-coding-agent/dist/index.js"
             return module if module.is_file() else None
     return None
@@ -128,9 +152,15 @@ def runtime_checks(extension: Path, find_pi) -> list[dict]:
     pi_reason = ("未找到对话程序；这不是密钥保存或鉴权失败。" if packaged
                  else "未找到可执行 Pi；这不是密钥保存或鉴权失败。")
     pi_version: str | None = None
-    pi_repair_action = ("重新安装完整的曜核应用后重试。" if packaged
-                        else "安装 Node.js 22.19 或更高版本，再执行 npm install -g @earendil-works/pi-coding-agent@1.10.0；确认 node --version 和 pi --version 可运行后重新打开应用。")
-    pi_fix_command = None if packaged else f"npm install -g @earendil-works/pi-coding-agent@{PI_SDK_VERSION}"
+    sdk_version = pi_sdk_version()
+    if sdk_version is None:
+        pi_repair_action = ("重新安装完整的曜核应用后重试。" if packaged
+                            else "恢复完整的 agent_runtime 目录，或重新安装桌面包。")
+        pi_fix_command = None
+    else:
+        pi_repair_action = ("重新安装完整的曜核应用后重试。" if packaged
+                            else f"安装 Node.js 22.19 或更高版本，再执行 npm install -g @earendil-works/pi-coding-agent@{sdk_version}；确认 node --version 和 pi --version 可运行后重新打开应用。")
+        pi_fix_command = None if packaged else f"npm install -g @earendil-works/pi-coding-agent@{sdk_version}"
     if pi_ready and node_ready:
         # --version exits before Pi loads settings/auth or starts a model session.
         try:
@@ -162,24 +192,32 @@ def runtime_checks(extension: Path, find_pi) -> list[dict]:
                      else "已找到 Pi；需先修复 Node.js 才能验证启动。")
         pi_ready = False
     if pi_ready:
-        module = sdk_module(pi)
-        try:
-            package_version = json.loads((module.parent.parent / "package.json").read_text())["version"] if module else None
-        except (OSError, ValueError, KeyError):
-            package_version = None
-        pi_ready = pi_version == package_version == PI_SDK_VERSION
-        if not pi_ready:
-            pi_reason = ("对话程序版本不匹配，暂时无法启动对话。" if packaged
-                         else f"创作会话需要已验证的 Pi SDK {PI_SDK_VERSION}；当前安装版本或 SDK 模块不匹配。")
-        elif not tools_ready or not runtime_bundle_readable(extension):
+        if sdk_version is None:
             pi_ready = False
-            pi_reason = ("对话所需资源不完整，尚不能启动对话。" if packaged
-                         else "创作运行桥、业务工具或随包创作技能缺失，尚不能启动对话。")
-            pi_repair_action = "重新安装完整的曜核应用后重试。" if packaged else "恢复完整 agent_runtime 与业务工具目录，或重新安装桌面包。"
+            pi_reason = ("对话程序版本来源缺失，暂时无法启动对话。" if packaged
+                         else "无法读取对话程序所需的版本来源，尚不能启动对话。")
+            pi_repair_action = ("重新安装完整的曜核应用后重试。" if packaged
+                                else "恢复完整的 agent_runtime 目录，或重新安装桌面包。")
             pi_fix_command = None
         else:
-            pi_reason = ("对话程序与随包创作资源可用；真实模型和业务工具调用仍由功能入口验证。" if packaged
-                         else f"Pi SDK {PI_SDK_VERSION} 与随包创作资源可用；真实模型和业务工具调用仍由功能入口验证。")
+            module = sdk_module(pi)
+            try:
+                package_version = json.loads((module.parent.parent / "package.json").read_text())["version"] if module else None
+            except (OSError, ValueError, KeyError):
+                package_version = None
+            pi_ready = pi_version == package_version == sdk_version
+            if not pi_ready:
+                pi_reason = ("对话程序版本不匹配，暂时无法启动对话。" if packaged
+                             else f"创作会话需要已验证的 Pi SDK {sdk_version}；当前安装版本或 SDK 模块不匹配。")
+            elif not tools_ready or not runtime_bundle_readable(extension):
+                pi_ready = False
+                pi_reason = ("对话所需资源不完整，尚不能启动对话。" if packaged
+                             else "创作运行桥、业务工具或随包创作技能缺失，尚不能启动对话。")
+                pi_repair_action = "重新安装完整的曜核应用后重试。" if packaged else "恢复完整 agent_runtime 与业务工具目录，或重新安装桌面包。"
+                pi_fix_command = None
+            else:
+                pi_reason = ("对话程序与随包创作资源可用；真实模型和业务工具调用仍由功能入口验证。" if packaged
+                             else f"Pi SDK {sdk_version} 与随包创作资源可用；真实模型和业务工具调用仍由功能入口验证。")
     tools_reason = (("业务工具可用；注册与实际调用尚未验证。" if tools_ready
                      else "对话所需业务数据不可用，助手无法读取任务数据。") if packaged
                     else ("业务工具文件可读；注册与 HTTP 回调尚未验证。" if tools_ready

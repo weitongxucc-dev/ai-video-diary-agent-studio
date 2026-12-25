@@ -1,7 +1,7 @@
 from dataclasses import asdict, replace
 import json
 
-import httpx
+from _openai_complete_mock import openai_complete_mock
 import pytest
 from fastapi.testclient import TestClient
 
@@ -227,7 +227,7 @@ def test_script_consumes_style_and_structure_and_rejects_wrong_section_count():
     def respond(request):
         requests.append(json.loads(request.content))
         return _response(_script_document(evidence_ids=["evidence_1"]))
-    generator = OpenAICompatibleCreationTaskScriptGenerator(base_url="https://model.invalid/v1", model="test", transport=httpx.MockTransport(respond))
+    generator = OpenAICompatibleCreationTaskScriptGenerator(base_url="https://model.invalid/v1", model="test", complete=openai_complete_mock(respond))
     source = replace(_script_input(), style_instruction="先结论后步骤", script_structure=("结论", "步骤"), script_section_count=2)
     with pytest.raises(CreationTaskScriptGenerationError, match="段落数量"):
         generator.generate(source)
@@ -272,7 +272,7 @@ def test_script_preserves_total_speech_text_and_twenty_second_goal(language, tex
             return _review_tool_response(_script_review(values['script'], values['sources'][0]['text']))
         return _response(document)
     generator = OpenAICompatibleCreationTaskScriptGenerator(base_url='https://model.invalid/v1', model='test',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     generated = generator.generate(replace(_script_input(), language=language, duration_target_seconds=20))
     assert [name for name, _ in calls] == ['submit_script_draft', 'submit_script_review']
     assert calls[0][1]['duration_target_seconds'] == 20

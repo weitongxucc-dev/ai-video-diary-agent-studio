@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import httpx
+from _openai_complete_mock import openai_complete_mock
 import pytest
 
 from app.subtitle_tracks import (
@@ -63,7 +64,7 @@ def _source_track() -> SubtitleTrack:
 def test_http_failure_is_actionable_without_exposing_provider_body(status, repair, retryable):
     provider = OpenAICompatibleSubtitleTranslationProvider(
         provider_name="test", base_url="https://llm.example/v1", model_id="test",
-        transport=httpx.MockTransport(lambda _: httpx.Response(status, text="private-provider-body")),
+        complete=openai_complete_mock(lambda _: httpx.Response(status, text="private-provider-body")),
     )
     result = SubtitleTranslationService(provider).translate_zh_to_en(
         _source_track(), translated_track_id="en", timeline_version_id="v4",
@@ -289,7 +290,7 @@ def test_openai_compatible_provider_uses_structured_cues_without_timing_rewrite(
         base_url="https://llm.example/v1",
         model_id=model_id,
         api_key="secret",
-        transport=httpx.MockTransport(respond),
+        complete=openai_complete_mock(respond),
     )
 
     result = SubtitleTranslationService(provider).translate_zh_to_en(

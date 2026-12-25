@@ -39,6 +39,7 @@ _ASSET_DIRS: list[tuple[str, str]] = [
     (str(_SPEC_DIR / 'agent_runtime' / 'skills'), 'agent_runtime/skills'),
     (str(_SPEC_DIR / "app" / "media_script.py"), "app"),
     (str(_SPEC_DIR / "model_workers" / "media_script_worker.py"), "model_workers"),
+    (str(_REPO_ROOT / "scripts" / "fixtures" / "pi-model-snapshot-1.10.0.json"), "scripts/fixtures"),
 ]
 
 # ── Hidden imports ───────────────────────────────────────────────────────────

@@ -24,6 +24,7 @@ from app.assistant.model_context import (
 )
 from app.assistant.section_revision_evidence import has_referenced_shot
 from app.assistant.subtitle_completion import standalone_subtitle_context
+from app.assistant.provider_catalog import LEGACY_CLOUD_PROVIDERS
 
 def run_turn(
     settings: Settings,
@@ -202,7 +203,7 @@ def run_turn(
                     raise AssistantStopped("assistant turn stopped during task preflight")
             # A verified, self-contained replacement needs no old work history.
             # Follow-ups, attachments and continuations always use the full view.
-            if (settings.effective_llm_provider in ("deepseek", "minimax") and turn_id and source_binding
+            if (settings.effective_llm_provider in LEGACY_CLOUD_PROVIDERS and turn_id and source_binding
                     and source_binding.get("turn_id") == turn_id and source_binding.get("task_id") == task_id
                     and not any((selected_refs, selected_references, pdfs, videos, inline_knowledge,
                                  material_selection, knowledge_reference, profile_reference, creation_request,

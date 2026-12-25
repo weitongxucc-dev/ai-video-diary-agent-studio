@@ -111,7 +111,7 @@ describe("LlmProviderFields 删除密钥", () => {
     fireEvent.click(screen.getByRole("option", { name: "通义千问 · DashScope" }));
 
     expect(screen.getByLabelText("模型服务地址")).toHaveValue("https://dashscope.aliyuncs.com/compatible-mode/v1");
-    expect(screen.getByRole("button", { name: "选择模型" })).toHaveTextContent("qwen3.5-plus");
+    expect(screen.getByLabelText("模型")).toHaveValue("");
     expect(screen.getByText(/使用云端模型可能产生费用/)).toBeInTheDocument();
   });
 });

@@ -35,7 +35,7 @@ const deepseek: LlmConnection = {
 };
 const minimax: LlmConnection = {
   connection_id: "minimax", provider: "minimax", base_url: "https://api.minimax.cn/v1",
-  revision: "minimax-revision", model: "MiniMax-M2.5", configured: null,
+  revision: "minimax-revision", model: "MiniMax-M3", configured: null,
 };
 function providerRow(provider: string) {
   return within(screen.getByText(provider, { exact: true }).closest("li")!);
@@ -65,12 +65,12 @@ describe("extra connection settings", () => {
     fireEvent.click(providerRow("MiniMax").getByRole("button", { name: "添加连接 MiniMax" }));
     const add = within(screen.getByRole("dialog", { name: "添加 MiniMax 连接" }));
     expect(add.getByRole("button", { name: "保存额外连接" })).toBeDisabled();
-    await chooseSelectValue(add.getByLabelText("额外连接模型"), "MiniMax-M2.5");
+    await chooseSelectValue(add.getByLabelText("额外连接模型"), "MiniMax-M3");
     fireEvent.change(add.getByLabelText("连接密钥"), { target: { value: "synthetic-key" } });
     fireEvent.click(add.getByRole("button", { name: "保存额外连接" }));
     await screen.findByText("额外连接已保存。");
     expect(fixture.update).toHaveBeenNthCalledWith(1, {
-      action: "save", provider: "minimax", model: "MiniMax-M2.5", expected_revision: null,
+      action: "save", provider: "minimax", model: "MiniMax-M3", expected_revision: null,
       base_url: "https://api.minimax.cn/v1", api_key: "synthetic-key",
     }, expect.any(AbortSignal));
     expect(providerRow("MiniMax").getByText(/配置状态待确认/)).toBeVisible();

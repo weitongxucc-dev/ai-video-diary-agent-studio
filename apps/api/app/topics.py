@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from bisect import bisect_left, bisect_right
@@ -14,6 +13,7 @@ from uuid import uuid4
 import httpx
 
 from app.assistant.model_budget import UNBOUND_GOAL, requires_goal
+from app.assistant.pi_model_catalog import PiCompletionError, pi_complete
 from app.config import Settings, structured_completion_options
 from app.content_templates import ContentTemplate
 from app.external_sources import ExternalSourceResponseError, HtmlPageSourceClient
@@ -31,6 +31,27 @@ from app.source_types import TopicSourceItem
 from app.speech_timing import CHINESE_CHARACTERS_PER_SECOND, LATIN_WORDS_PER_SECOND
 
 
+def _pi_tool(tool: dict[str, object]) -> dict[str, object]:
+    function = tool.get("function") if isinstance(tool, dict) else None
+    if not isinstance(function, dict):
+        return {"name": "", "description": "", "parameters": {"type": "object"}}
+    return {
+        "name": function.get("name") or "",
+        "description": function.get("description") or "",
+        "parameters": function.get("parameters") or {"type": "object"},
+    }
+
+
+def _completion_failure(
+    exc: PiCompletionError, *, impact: str, repair_action: str,
+) -> tuple[str, str, str, str, bool]:
+    """Map a Pi completion failure onto the client's existing error codes."""
+    if exc.http_status is None:
+        return "transport_failed", "文字模型连接失败。", impact, repair_action, True
+    retryable = exc.http_status == 429 or exc.http_status >= 500
+    return "http_failed", "文字模型服务拒绝了请求。", impact, repair_action, retryable
+
+
 class TopicGenerationConfigurationError(RuntimeError):
     pass
 
@@ -40,7 +61,7 @@ class TopicGenerationResponseError(RuntimeError):
 
 
 def _generation_report_document(
-    response: httpx.Response, expected_tool: str, *, requested_max_tokens: int,
+    envelope: dict | None, expected_tool: str, *, requested_max_tokens: int,
 ) -> dict:
     """Read one inert candidate report. No tool execution, text fallback or loop."""
     # Only fixed enums and counts may enter rejection logs, never provider text.
@@ -60,9 +81,7 @@ def _generation_report_document(
             {"kind": kind, "reason_code": reason, **diagnostics}, sort_keys=True, separators=(",", ":")))
         raise ValueError(reason)
 
-    try:
-        envelope = response.json()
-    except ValueError:
+    if not isinstance(envelope, dict):
         invalid("envelope")
     usage = envelope.get("usage") if isinstance(envelope, dict) else None
     if isinstance(usage, dict):
@@ -178,13 +197,15 @@ class OpenAICompatibleCreationTaskTopicGenerator:
         base_url: str,
         model: str,
         api_key: str | None = None,
-        transport: httpx.BaseTransport | None = None,
+        complete=None,
         timeout: float = 60.0,
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._model = model.strip()
         self._api_key = api_key
-        self._transport = transport
+        self._complete = complete or pi_complete
+        self._provider = "custom"
+        self._anonymous_local = not api_key and urlsplit(self._base_url).hostname in {"localhost", "127.0.0.1", "::1"}
         self._timeout = timeout
         parsed_url = urlsplit(self._base_url)
         if (
@@ -271,39 +292,33 @@ class OpenAICompatibleCreationTaskTopicGenerator:
             "max_tokens": 3200,
             **structured_completion_options(self._model, forced_tools=True),
         }
-        headers = (
-            {"Authorization": f"Bearer {self._api_key}"}
-            if self._api_key
-            else {}
-        )
-        transport_failed = False
+        completion_error = None
         try:
-            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
-                response = client.post(
-                    f"{self._base_url}/chat/completions",
-                    json=payload,
-                    headers=headers,
-                )
-        except httpx.RequestError:
-            transport_failed = True
-        if transport_failed:
-            raise self._failure(
-                code="transport_failed",
-                reason="文字模型连接失败。",
-                impact="未生成选题候选。",
-                repair_action="检查本机模型连接、网络或本地服务后重试。",
-                retryable=True,
+            envelope = self._complete(
+                provider=self._provider,
+                base_url=self._base_url,
+                model=self._model,
+                api_key=self._api_key,
+                anonymous_local=self._anonymous_local,
+                system_prompt=payload["messages"][0]["content"],
+                messages=[{"role": message["role"], "content": message["content"]}
+                          for message in payload["messages"][1:]],
+                tools=[_pi_tool(tool) for tool in payload["tools"]],
+                tool_choice=payload["tool_choice"],
+                temperature=payload["temperature"],
+                max_tokens=payload["max_tokens"],
+                sampling_params=structured_completion_options(self._model, forced_tools=True) or None,
+                timeout=self._timeout,
             )
-        if response.is_error:
-            raise self._failure(
-                code="http_failed",
-                reason="文字模型服务拒绝了选题请求。",
-                impact="未生成选题候选。",
-                repair_action="检查模型服务状态、账号权限或请求配额后重试。",
-                retryable=response.status_code >= 500,
-            )
+        except PiCompletionError as exc:
+            completion_error = exc
+        if completion_error is not None:
+            code, reason, impact, repair_action, retryable = _completion_failure(
+                completion_error, impact="未生成选题候选。", repair_action="检查本机模型连接、网络或本地服务后重试。")
+            raise self._failure(code=code, reason=reason, impact=impact,
+                                repair_action=repair_action, retryable=retryable)
         try:
-            document = _generation_report_document(response, "submit_topic_candidates",
+            document = _generation_report_document(envelope, "submit_topic_candidates",
                 requested_max_tokens=payload["max_tokens"])
         except ValueError as exc:
             raise self._failure(code="content_json_invalid" if str(exc) == "tool_arguments" else "response_envelope_invalid",
@@ -712,13 +727,15 @@ class OpenAICompatibleCreationTaskScriptGenerator:
         base_url: str,
         model: str,
         api_key: str | None = None,
-        transport: httpx.MockTransport | None = None,
+        complete=None,
         timeout: float = 120.0,
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._model = model.strip()
         self._api_key = api_key
-        self._transport = transport
+        self._complete = complete or pi_complete
+        self._provider = "custom"
+        self._anonymous_local = not api_key and urlsplit(self._base_url).hostname in {"localhost", "127.0.0.1", "::1"}
         self._timeout = timeout
         parsed_url = urlsplit(self._base_url)
         if (
@@ -907,30 +924,35 @@ class OpenAICompatibleCreationTaskScriptGenerator:
             **structured_completion_options(self._model, forced_tools=True),
             **({"thinking": {"type": "disabled"}} if self._model == "MiniMax-M3" else {}),
         }
-        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+        draft_sampling = {**structured_completion_options(self._model, forced_tools=True),
+                          **({"thinking": {"type": "disabled"}} if self._model == "MiniMax-M3" else {})}
+        completion_error = None
         try:
-            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
-                response = client.post(
-                    f"{self._base_url}/chat/completions", json=payload, headers=headers
-                )
-        except httpx.RequestError as exc:
-            raise self._failure(
-                code="transport_failed",
-                reason="文字模型连接失败。",
-                impact="未生成文案。",
-                repair_action="检查本机模型连接、网络或本地服务后重试。",
-                retryable=True,
-            ) from exc
-        if response.is_error:
-            raise self._failure(
-                code="http_failed",
-                reason="文字模型服务拒绝了文案请求。",
-                impact="未生成文案。",
-                repair_action="检查模型服务状态、账号权限或请求配额后重试。",
-                retryable=response.status_code >= 500,
+            envelope = self._complete(
+                provider=self._provider,
+                base_url=self._base_url,
+                model=self._model,
+                api_key=self._api_key,
+                anonymous_local=self._anonymous_local,
+                system_prompt=payload["messages"][0]["content"],
+                messages=[{"role": message["role"], "content": message["content"]}
+                          for message in payload["messages"][1:]],
+                tools=[_pi_tool(tool) for tool in payload["tools"]],
+                tool_choice=payload["tool_choice"],
+                temperature=payload["temperature"],
+                max_tokens=payload["max_tokens"],
+                sampling_params=draft_sampling or None,
+                timeout=self._timeout,
             )
+        except PiCompletionError as exc:
+            completion_error = exc
+        if completion_error is not None:
+            code, reason, impact, repair_action, retryable = _completion_failure(
+                completion_error, impact="未生成文案。", repair_action="检查本机模型连接、网络或本地服务后重试。")
+            raise self._failure(code=code, reason=reason, impact=impact,
+                                repair_action=repair_action, retryable=retryable)
         try:
-            document = _generation_report_document(response, "submit_script_draft",
+            document = _generation_report_document(envelope, "submit_script_draft",
                 requested_max_tokens=payload["max_tokens"])
         except ValueError:
             raise self._failure(code="response_envelope_invalid", reason="文字服务未完整返回本次文案候选。",
@@ -1256,32 +1278,43 @@ class OpenAICompatibleCreationTaskScriptGenerator:
                 "description": "提交本次逐段核查报告；不改写、保存、确认文案或执行制作。",
                 "parameters": report_schema}}]
             payload["tool_choice"] = "required"
-        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
-
-        async def post_review(request_payload):
-            # One absolute deadline covers the review request, including slow reads.
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError
-            async with asyncio.timeout(remaining):
-                async with httpx.AsyncClient(transport=self._transport, timeout=remaining) as client:
-                    return await client.post(f"{self._base_url}/chat/completions", json=request_payload, headers=headers)
-
-        try:
-            response = asyncio.run(post_review(payload))
-        except (TimeoutError, httpx.RequestError):
-            logging.getLogger(__name__).warning("creation_script_review_request_failed %s", json.dumps(
-                {"error_category": "transport_failed", "http_status": None}, sort_keys=True, separators=(",", ":")))
+        review_sampling = {**structured_completion_options(self._model, forced_tools=not local_json_report),
+                           **({"thinking": {"type": "disabled"}} if self._model == "MiniMax-M3" else {}),
+                           **({"response_format": payload["response_format"]} if local_json_report else {})}
+        remaining = deadline - monotonic()
+        if remaining <= 0:
             raise self._failure(code="transport_failed", reason="文案核查请求传输未完成，未取得完整HTTP响应。",
                 impact="本次文案尚未核查完成，未保存新草稿。",
-                repair_action="保留原稿，先查询原请求及当前任务，再核对文字服务连接；原因未确定前不要重复提交。", retryable=True) from None
-        if response.is_error:
+                repair_action="保留原稿，先查询原请求及当前任务，再核对文字服务连接；原因未确定前不要重复提交。", retryable=True)
+        try:
+            envelope = self._complete(
+                provider=self._provider,
+                base_url=self._base_url,
+                model=self._model,
+                api_key=self._api_key,
+                anonymous_local=self._anonymous_local,
+                system_prompt=payload["messages"][0]["content"],
+                messages=[{"role": message["role"], "content": message["content"]}
+                          for message in payload["messages"][1:]],
+                tools=[_pi_tool(tool) for tool in payload.get("tools", [])],
+                tool_choice=payload.get("tool_choice"),
+                temperature=payload["temperature"],
+                max_tokens=payload["max_tokens"],
+                sampling_params=review_sampling or None,
+                timeout=remaining,
+            )
+        except PiCompletionError as exc:
             logging.getLogger(__name__).warning("creation_script_review_request_failed %s", json.dumps(
-                {"error_category": "http_failed", "http_status": response.status_code}, sort_keys=True, separators=(",", ":")))
-            raise self._failure(code="http_failed", reason=f"文案核查服务返回HTTP {response.status_code}，本次核查未完成。",
+                {"error_category": "transport_failed" if exc.http_status is None else "http_failed",
+                 "http_status": exc.http_status}, sort_keys=True, separators=(",", ":")))
+            if exc.http_status is None:
+                raise self._failure(code="transport_failed", reason="文案核查请求传输未完成，未取得完整HTTP响应。",
+                    impact="本次文案尚未核查完成，未保存新草稿。",
+                    repair_action="保留原稿，先查询原请求及当前任务，再核对文字服务连接；原因未确定前不要重复提交。", retryable=True) from None
+            raise self._failure(code="http_failed", reason=f"文案核查服务返回HTTP {exc.http_status}，本次核查未完成。",
                 impact="未保存未经核查的新草稿。",
                 repair_action="保留原稿，先查询原请求及当前任务，再根据HTTP状态核对文字服务配置；原因未确定前不要重复提交。",
-                retryable=response.status_code >= 500)
+                retryable=exc.http_status >= 500) from None
         # Rejection diagnostics contain only fixed enums and bounded counts.
         # No request/response text, credentials, arbitrary keys or source IDs.
         diagnostics = {"requested_max_tokens": payload["max_tokens"], "finish_reason": None,
@@ -1297,7 +1330,6 @@ class OpenAICompatibleCreationTaskScriptGenerator:
             return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
 
         try:
-            envelope = response.json()
             if not isinstance(envelope, dict):
                 raise self._review_failure("envelope", diagnostics)
             usage = envelope.get("usage")

@@ -4,6 +4,7 @@ import json
 import traceback
 
 import httpx
+from _openai_complete_mock import openai_complete_mock
 import pytest
 
 from app.topics import (
@@ -118,7 +119,7 @@ def test_script_uses_bounded_evidence_aliases_and_restores_authoritative_ids():
     generated = OpenAICompatibleCreationTaskScriptGenerator(
         "https://models.example/v1",
         "script-model",
-        transport=httpx.MockTransport(handler),
+        complete=openai_complete_mock(handler),
     ).generate(_script_input())
 
     assert generated == CreationTaskGeneratedScript(
@@ -153,7 +154,7 @@ def test_script_rejects_unknown_evidence_alias_without_persisting_it():
     generator = OpenAICompatibleCreationTaskScriptGenerator(
         "https://models.example/v1",
         "script-model",
-        transport=httpx.MockTransport(
+        complete=openai_complete_mock(
             lambda _request: _response(_script_document(evidence_ids=["knowledge-1"]))
         ),
     )
@@ -178,7 +179,7 @@ def test_explicit_input_is_the_only_prompt_source_and_key_is_sent_when_given():
         base_url="https://models.example/v1/",
         model="topic-model",
         api_key="test-key",
-        transport=httpx.MockTransport(handler),
+        complete=openai_complete_mock(handler),
     )
 
     topics = generator.generate(_input())
@@ -225,7 +226,7 @@ def test_local_or_custom_endpoint_allows_no_api_key():
     topics = OpenAICompatibleCreationTaskTopicGenerator(
         base_url="http://127.0.0.1:11434/v1",
         model="qwen-local",
-        transport=httpx.MockTransport(handler),
+        complete=openai_complete_mock(handler),
     ).generate(_input())
 
     assert len(topics) == 1
@@ -259,7 +260,7 @@ def test_http_failure_does_not_leak_response_body_or_api_key():
         "https://models.example/v1",
         "topic-model",
         api_key=secret,
-        transport=httpx.MockTransport(handler),
+        complete=openai_complete_mock(handler),
     )
 
     with pytest.raises(CreationTaskTopicGenerationError) as exc_info:
@@ -280,7 +281,7 @@ def test_transport_failure_does_not_leak_transport_details_or_key():
         "https://models.example/v1",
         "topic-model",
         api_key=secret,
-        transport=httpx.MockTransport(handler),
+        complete=openai_complete_mock(handler),
     )
 
     with pytest.raises(CreationTaskTopicGenerationError) as exc_info:
@@ -317,7 +318,7 @@ def test_invalid_response_envelope_and_content_json_fail_closed(
     generator = OpenAICompatibleCreationTaskTopicGenerator(
         "https://models.example/v1",
         "topic-model",
-        transport=httpx.MockTransport(lambda _request: response),
+        complete=openai_complete_mock(lambda _request: response),
     )
 
     with pytest.raises(CreationTaskTopicGenerationError) as exc_info:
@@ -345,7 +346,7 @@ def test_invalid_topic_schema_evidence_and_duplicate_titles_fail_closed(
     generator = OpenAICompatibleCreationTaskTopicGenerator(
         "https://models.example/v1",
         "topic-model",
-        transport=httpx.MockTransport(lambda _request: _response(document)),
+        complete=openai_complete_mock(lambda _request: _response(document)),
     )
 
     with pytest.raises(CreationTaskTopicGenerationError) as exc_info:
@@ -367,7 +368,7 @@ def test_invalid_input_never_calls_transport():
     generator = OpenAICompatibleCreationTaskTopicGenerator(
         "https://models.example/v1",
         "topic-model",
-        transport=httpx.MockTransport(handler),
+        complete=openai_complete_mock(handler),
     )
     invalid = CreationTaskTopicInput(goal="目标", language="zh-CN", sources=())
 
@@ -393,13 +394,13 @@ def test_script_honors_requested_language_and_rejects_wrong_response(language):
         document["script"]["language"] = language
         document["script"]["sections"][0]["content"] = "Keep your footage on this computer."
         return _response(document)
-    generator = OpenAICompatibleCreationTaskScriptGenerator("https://models.example/v1", "script-model", transport=httpx.MockTransport(handler))
+    generator = OpenAICompatibleCreationTaskScriptGenerator("https://models.example/v1", "script-model", complete=openai_complete_mock(handler))
     result = generator.generate(replace(_script_input(), language=language))
     assert result.language == language
     assert seen["input"]["requirements"]["spoken_language"] == language
     assert f"language 必须是 {language}" in seen["system"]
     wrong = OpenAICompatibleCreationTaskScriptGenerator("https://models.example/v1", "script-model",
-        transport=httpx.MockTransport(lambda request: _response(_script_document(evidence_ids=["evidence_1"]))))
+        complete=openai_complete_mock(lambda request: _response(_script_document(evidence_ids=["evidence_1"]))))
     with pytest.raises(CreationTaskScriptGenerationError):
         wrong.generate(replace(_script_input(), language=language))
 
@@ -454,7 +455,7 @@ def test_creation_task_generation_accepts_only_one_complete_inert_report(kind, i
     caplog.set_level(logging.WARNING, logger="app.topics")
     constructor = OpenAICompatibleCreationTaskTopicGenerator if kind == "topics" else OpenAICompatibleCreationTaskScriptGenerator
     expected_error = CreationTaskTopicGenerationError if kind == "topics" else CreationTaskScriptGenerationError
-    generator = constructor("https://models.invalid/v1", "MiniMax-M3", api_key=secret, transport=httpx.MockTransport(handler))
+    generator = constructor("https://models.invalid/v1", "MiniMax-M3", api_key=secret, complete=openai_complete_mock(handler))
     with pytest.raises(expected_error) as error:
         generator.generate(_input() if kind == "topics" else _script_input())
     assert error.value.code == ("content_json_invalid" if kind == "topics" and invalid in {"bad-json", "fenced"}
@@ -512,7 +513,7 @@ def test_candidate_diagnostic_sanitizes_arbitrary_finish_and_usage(kind, finish,
     constructor = OpenAICompatibleCreationTaskTopicGenerator if kind == "topics" else OpenAICompatibleCreationTaskScriptGenerator
     expected_error = CreationTaskTopicGenerationError if kind == "topics" else CreationTaskScriptGenerationError
     generator = constructor("https://models.invalid/v1", "MiniMax-M3", api_key=secret,
-        transport=httpx.MockTransport(handler))
+        complete=openai_complete_mock(handler))
     with pytest.raises(expected_error) as error:
         generator.generate(_input() if kind == "topics" else _script_input())
     assert error.value.code == "response_envelope_invalid" and len(seen) == 1
@@ -535,7 +536,7 @@ def test_topic_candidate_report_schema_preserves_all_existing_constraints():
         calls.append(payload)
         return _response({"topics": [_topic()]})
     generated = OpenAICompatibleCreationTaskTopicGenerator("https://models.invalid/v1", "MiniMax-M3",
-        transport=httpx.MockTransport(handler)).generate(_input())
+        complete=openai_complete_mock(handler)).generate(_input())
     assert len(calls) == 1 and len(generated) == 1
     schema = calls[0]["tools"][0]["function"]["parameters"]
     topics = schema["properties"]["topics"]
@@ -558,7 +559,7 @@ def test_topic_score_number_contract_accepts_integer_and_float_without_diagnosti
         return _response({"topics": [topic]})
     caplog.set_level(logging.WARNING, logger="app.topics")
     result = OpenAICompatibleCreationTaskTopicGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(handler)).generate(_input())
+        complete=openai_complete_mock(handler)).generate(_input())
     assert result[0].score == float(score) and len(seen) == 1
     assert seen[0]["tools"][0]["function"]["parameters"]["properties"]["topics"]["items"]["properties"]["score"] == {
         "type": "number", "minimum": 0, "maximum": 100}
@@ -585,7 +586,7 @@ def test_topic_score_rejection_has_bounded_metadata_and_never_logs_model_text(ki
         return _response({"topics": [topic]})
     caplog.set_level(logging.WARNING, logger="app.topics")
     generator = OpenAICompatibleCreationTaskTopicGenerator("https://models.invalid/v1", "same-model",
-        api_key="private-score-key-sentinel", transport=httpx.MockTransport(handler))
+        api_key="private-score-key-sentinel", complete=openai_complete_mock(handler))
     with pytest.raises(CreationTaskTopicGenerationError) as error:
         generator.generate(_input())
     assert error.value.code == "response_schema_invalid" and error.value.reason == "文字模型返回的选题评分无效。"
@@ -609,7 +610,7 @@ def test_topic_request_prioritizes_one_complete_candidate_without_changing_allow
         calls.append(payload)
         return _response({"topics": [_topic()]})
     result = OpenAICompatibleCreationTaskTopicGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(respond)).generate(_input())
+        complete=openai_complete_mock(respond)).generate(_input())
     assert len(result) == 1 and len(calls) == 1
     payload = calls[0]
     assert payload["max_tokens"] == 3200 and payload["tool_choice"] == "required"
@@ -630,7 +631,7 @@ def test_third_topic_missing_score_rejects_the_entire_report_without_filling_or_
         calls.append(request)
         return _response({"topics": [first, second, third]})
     generator = OpenAICompatibleCreationTaskTopicGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskTopicGenerationError) as error:
         generator.generate(_input())
     assert error.value.code == "response_schema_invalid"
@@ -655,7 +656,7 @@ def test_script_generation_prompt_is_compact_without_overriding_template_section
         return _response(document)
     source = replace(_script_input(), script_section_count=section_count, duration_target_seconds=120)
     result = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(respond)).generate(source)
+        complete=openai_complete_mock(respond)).generate(source)
     assert len(result.sections) == (section_count or 1) and len(calls) == 2
     instruction = calls[0]["messages"][0]["content"]
     if section_count is None:
@@ -687,7 +688,7 @@ def test_script_report_deadline_is_120_seconds_by_default_and_honors_explicit_ov
         return _review_tool_response(_script_review(model_input["script"], model_input["sources"][0]["text"]))
     options = {} if override is None else {"timeout": override}
     generator = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(respond), **options)
+        complete=openai_complete_mock(respond), **options)
     generator.generate(_script_input())
     assert len(requests) == 2
     # Review preparation consumes the same absolute deadline, not a fresh timeout.
@@ -707,7 +708,7 @@ def test_only_exact_m3_disables_thinking_for_script_generation_and_review(model,
         data = json.loads(payload["messages"][1]["content"])
         return _review_tool_response(_script_review(data["script"], data["sources"][0]["text"]))
     result = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", model,
-        transport=httpx.MockTransport(respond)).generate(_script_input())
+        complete=openai_complete_mock(respond)).generate(_script_input())
     assert result.sections and len(calls) == 2
     for request, payload in calls:
         if model == "MiniMax-M3":
@@ -730,7 +731,7 @@ def test_m3_topic_request_is_not_changed_by_script_thinking_control():
         calls.append(payload)
         return _response({"topics": [_topic()]})
     OpenAICompatibleCreationTaskTopicGenerator("https://models.invalid/v1", "MiniMax-M3",
-        transport=httpx.MockTransport(respond)).generate(_input())
+        complete=openai_complete_mock(respond)).generate(_input())
     assert len(calls) == 1 and "thinking" not in calls[0]
     assert calls[0]["reasoning_split"] is True and calls[0]["max_tokens"] == 3200
 
@@ -753,7 +754,7 @@ def test_generation_schema_does_not_derive_section_caps_from_duration(language, 
         doc["script"]["sections"] *= section_count or 1
         return _response(doc)
     OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(respond)).generate(source)
+        complete=openai_complete_mock(respond)).generate(source)
     assert len(seen) == 2
     schema = seen[0]["tools"][0]["function"]["parameters"]["properties"]["script"]["properties"]["sections"]
     req = json.loads(seen[0]["messages"][1]["content"])["requirements"]
@@ -782,5 +783,5 @@ def test_chinese_output_is_not_restricted_by_implicit_section_or_equal_character
         data = json.loads(payload["messages"][1]["content"])
         return _review_tool_response(_script_review(data["script"], data["sources"][0]["text"]))
     result = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", "same-model",
-        transport=httpx.MockTransport(respond)).generate(replace(_script_input(), duration_target_seconds=120))
+        complete=openai_complete_mock(respond)).generate(replace(_script_input(), duration_target_seconds=120))
     assert result.sections[0].content == original and len(result.sections) == returned_sections and len(calls) == 2

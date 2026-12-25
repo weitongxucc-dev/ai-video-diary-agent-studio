@@ -3,7 +3,7 @@
 import json
 from uuid import uuid4
 
-import httpx
+from _openai_complete_mock import openai_complete_mock
 import pytest
 
 import app.main as main
@@ -85,7 +85,7 @@ def generation_state(script_domain_state, monkeypatch):  # noqa: F811
         )
 
     checker = OpenAICompatibleCreationTaskScriptGenerator(
-        "https://models.invalid/v1", "same-model", transport=httpx.MockTransport(review)
+        "https://models.invalid/v1", "same-model", complete=openai_complete_mock(review)
     )
     monkeypatch.setattr(
         main, "_creation_task_script_generator_for", lambda settings: checker

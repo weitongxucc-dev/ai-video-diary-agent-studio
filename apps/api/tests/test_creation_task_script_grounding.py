@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
+from _openai_complete_mock import openai_complete_mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -117,7 +118,7 @@ def provider(document, review, calls):
             return review
         return _review_tool_response(bound_review(review, json.loads(body['messages'][1]['content'])))
     return OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        api_key='isolated-key', transport=httpx.MockTransport(respond))
+        api_key='isolated-key', complete=openai_complete_mock(respond))
 
 
 def test_supported_creative_draft_is_reviewed_once_with_same_sources_and_requirements():
@@ -280,7 +281,7 @@ def test_invalid_candidate_quotes_still_stop_with_bounded_resolution_diagnostic(
 
     caplog.set_level(logging.WARNING, logger='app.topics')
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        api_key='private-key', transport=httpx.MockTransport(respond))
+        api_key='private-key', complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.generate(inputs())
     assert failure.value.reason_code == ('support_quote' if role == 'support' else 'issue_quote')
@@ -326,7 +327,7 @@ def test_array_fields_decode_once_without_losing_findings(encoded):
         return _review_tool_response(report)
 
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'MiniMax-M3',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.generate(inputs())
     assert len(calls) == 2 and failure.value.code == 'script_fact_unsupported'
@@ -367,7 +368,7 @@ def test_array_fields_reject_non_lossless_or_invalid_representation(caplog, fiel
         return _review_tool_response(report)
 
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'MiniMax-M3',
-        api_key='private-credential', transport=httpx.MockTransport(respond))
+        api_key='private-credential', complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.generate(inputs())
     assert len(calls) == 2 and failure.value.code == 'script_review_invalid' and not failure.value.retryable
@@ -404,7 +405,7 @@ def test_decoded_arrays_still_require_original_structure_and_references(field, v
         return _review_tool_response(report)
 
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'MiniMax-M3',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.generate(inputs())
     assert len(calls) == 2 and failure.value.code == 'script_review_invalid'
@@ -431,7 +432,7 @@ def test_review_deadline_cancels_inflight_request():
             raise
 
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        timeout=0.03, transport=httpx.MockTransport(respond))
+        timeout=0.03, complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.check_draft(inputs(), candidate)
     assert failure.value.code == 'transport_failed'
@@ -866,7 +867,7 @@ def set_agent_reviewer(monkeypatch, review, calls, during_check=None):
             during_check()
         return _review_tool_response(bound_review(review, json.loads(body['messages'][1]['content'])))
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: generator)
 
 
@@ -1177,7 +1178,7 @@ def test_minimax_reasoning_only_length_response_is_rejected_without_retry():
             'content': None, 'reasoning_content': 'controlled test reasoning, not a reviewed script',
         }}]})
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'MiniMax-M3',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as error:
         generator.generate(inputs())
     assert error.value.code == 'script_review_invalid' and not error.value.retryable
@@ -1252,7 +1253,7 @@ def test_protocol_rejection_logs_fixed_reason_and_counts_without_sensitive_data(
         return httpx.Response(200, json=envelope)
     caplog.set_level(logging.WARNING, logger='app.topics')
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        api_key=credential_secret, transport=httpx.MockTransport(respond))
+        api_key=credential_secret, complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as error:
         generator.generate(source)
     assert error.value.code == 'script_review_invalid' and not error.value.retryable
@@ -1303,7 +1304,7 @@ def test_protocol_diagnostic_sanitizes_arbitrary_finish_and_usage_values(caplog)
                 'completion_tokens_details': {'reasoning_tokens': -1}}})
     caplog.set_level(logging.WARNING, logger='app.topics')
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError):
         generator.generate(inputs())
     record = [record for record in caplog.records if record.name == 'app.topics'][0]
@@ -1332,7 +1333,7 @@ def test_fragment_payload_losslessly_covers_unicode_fields_and_sources_without_f
         seen.append(data)
         return _review_tool_response(bound_review(reviewed(data), data))
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     generator.check_draft(request_input, candidate)
     assert len(seen) == 1
     data = seen[0]
@@ -1391,7 +1392,7 @@ def test_one_section_review_keeps_verbatim_source_and_adjacent_context_in_the_sa
         return _review_tool_response({'sections': [{'index': 1, 'supports': [match]}]})
 
     checker = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     checker.check_draft(request_input, candidate)
 
 
@@ -1438,7 +1439,7 @@ def test_later_review_window_selects_complete_bilingual_evidence_and_keeps_unmat
         return _review_tool_response({'sections': [{'index': 1, 'supports': matches}]})
 
     checker = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     if extra_claim:
         with pytest.raises(CreationTaskScriptGenerationError) as error:
             checker.check_draft(request_input, candidate)
@@ -1481,7 +1482,7 @@ def test_review_fragment_ids_are_bound_to_current_field_source_and_section(misma
                 'reference_id': 'evidence_1', 'source_quote': '用户可为素材设置用途。'}]
         return _review_tool_response(result)
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as error:
         generator.generate(request_input)
     assert error.value.code == 'script_review_invalid' and len(calls) == 2
@@ -1502,7 +1503,7 @@ def test_issue_resolves_original_fragment_and_never_displays_internal_ids():
         result['sections'][0]['issues'][0]['missing_or_conflicting'] = fragment_id + '没有依据。c1c_0_000000000000 C1C_0_ABCDEF012345'
         return _review_tool_response(result)
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as error:
         generator.generate(inputs())
     assert error.value.code == 'script_fact_unsupported'
@@ -1524,7 +1525,7 @@ def test_global_title_fragment_can_be_referenced_by_each_section():
         result['sections'][0]['supports'][0]['candidate_quote_id'] = data['script']['title'][0]['quote_id']
         return _review_tool_response(result)
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     assert generator.generate(inputs()).title == document['script']['title']
     assert len(calls) == 2
 
@@ -1556,7 +1557,7 @@ def test_real_previous_fragment_id_is_rejected_after_rest_of_field_changes(chang
             previous.append(support[key])
         return _review_tool_response(result)
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     generator.check_draft(request_input, candidate)
     if changed == 'candidate':
         revised = replace(candidate, sections=(replace(candidate.sections[0], content=original_content + '改'),))
@@ -1583,7 +1584,7 @@ def test_legacy_issue_text_protocol_is_rejected_even_when_quote_is_exact():
                 'quote': '每天自动备份', 'reference_ids': ['evidence_1'],
                 'missing_or_conflicting': '资料没有备份说明。'}]}]})
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as error:
         generator.generate(inputs())
     assert error.value.code == 'script_review_invalid' and len(calls) == 2
@@ -1650,7 +1651,7 @@ def test_only_one_complete_report_tool_is_accepted_without_execution_or_fallback
         return httpx.Response(200, json=envelope)
     caplog.set_level(logging.WARNING, logger='app.topics')
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as error:
         generator.generate(inputs())
     assert error.value.code == 'script_review_invalid' and not error.value.retryable
@@ -1685,7 +1686,7 @@ def test_disabled_thinking_keeps_fact_and_complete_report_gate(outcome, model):
         report = rejected(document, kind="unsupported_fact", field="content", quote="每天自动备份", detail="资料没有备份说明。") if outcome == "unsupported" else reviewed(document)
         return _review_tool_response(bound_review(report, data))
     generator = OpenAICompatibleCreationTaskScriptGenerator("https://models.invalid/v1", model,
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     if outcome == "supported":
         assert generator.generate(inputs()).sections[0].content == FACT
     else:
@@ -1798,7 +1799,7 @@ def test_issue_reference_rejection_reports_safe_subtype_without_fixing_model_ref
 
     caplog.set_level(logging.WARNING, logger='app.topics')
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        api_key='private-credential', transport=httpx.MockTransport(respond))
+        api_key='private-credential', complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.generate(source)
     assert failure.value.code == 'script_review_invalid' and failure.value.reason_code == 'issue_reference'
@@ -1868,7 +1869,7 @@ def test_content_rejection_locator_is_derived_from_the_verified_candidate_fragme
             'reference_ids': ['evidence_1'], 'missing_or_conflicting': 'private-model-explanation'}]}]})
 
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.check_draft(inputs(), candidate)
     error = failure.value
@@ -1977,7 +1978,7 @@ def test_issue_shape_diagnostic_reports_only_fixed_subtype_and_bounded_structure
 
     caplog.set_level(logging.WARNING, logger='app.topics')
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        api_key='private-key-value', transport=httpx.MockTransport(respond))
+        api_key='private-key-value', complete=openai_complete_mock(respond))
     with pytest.raises(CreationTaskScriptGenerationError) as failure:
         generator.generate(inputs())
     assert failure.value.code == 'script_review_invalid' and failure.value.reason_code == 'issue_shape'
@@ -2068,7 +2069,7 @@ def test_mixed_presentation_uses_only_explicit_template_section_count(api_state,
             calls.append((request, payload))
             return _review_tool_response(bound_review(reviewed(document), json.loads(payload['messages'][1]['content'])))
         generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-            transport=httpx.MockTransport(review_only))
+            complete=openai_complete_mock(review_only))
         monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: generator)
     if endpoint=='provider_use_case':
         if template_count:
@@ -2160,7 +2161,7 @@ def no_facts_provider(document, report_edit=None):
             report_edit(report, data)
         return _review_tool_response(report)
     generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(respond))
+        complete=openai_complete_mock(respond))
     return generator, calls
 
 
@@ -2279,7 +2280,7 @@ def test_no_facts_draft_saves_updates_and_confirms_without_inventing_evidence(ap
             return _review_tool_response({'sections': [{'index': 1, 'no_factual_assertions': {
                 'reason': '纯提问与计划画面，没有对外事实断言。', 'candidate_quote_ids': ids}}]})
         generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-            transport=httpx.MockTransport(review_without_generation))
+            complete=openai_complete_mock(review_without_generation))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: generator)
     if endpoint=='provider_use_case':
         generate_with_provider(state)
@@ -2317,7 +2318,7 @@ def test_no_facts_draft_saves_updates_and_confirms_without_inventing_evidence(ap
         return _review_tool_response({'sections': [{'index': 1, 'no_factual_assertions': {
             'reason': '完整核查纯提问与计划画面，无对外事实断言。', 'candidate_quote_ids': ids}}]})
     confirmation_generator = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(confirmation_review))
+        complete=openai_complete_mock(confirmation_review))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: confirmation_generator)
     unreviewed = copy.deepcopy(confirm_body)
     unreviewed['sections'][0]['content'] = '你知道我们是全国第一吗？'
@@ -2422,7 +2423,7 @@ def test_confirmation_reviews_the_entire_changed_candidate_identity(api_state, m
         if change == 'source_revoked':
             state.sources.set_knowledge_item_use_state('local', 'fixture', 'excluded')
         return _review_tool_response({'sections': reports})
-    reviewer = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model', transport=httpx.MockTransport(review))
+    reviewer = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model', complete=openai_complete_mock(review))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: reviewer)
     state.client.app.add_api_route('/api/creation-tasks/{task_id}/scripts/{script_id}/confirm', next(route.endpoint for route in main.app.routes if route.name == "confirm_creation_task_script"), methods=['POST'])
     result = state.client.post(f'/api/creation-tasks/task/scripts/{script.id}/confirm', json=body)
@@ -2480,7 +2481,7 @@ def test_reused_library_script_confirmation_uses_its_real_source_without_a_topic
                 'candidate_quote_id': data['script']['sections'][0]['content'][0]['quote_id'], 'reference_ids': ['evidence_1'],
                 'missing_or_conflicting': '原来源没有自动备份承诺。'}]}]})
         return _review_tool_response(bound_review(reviewed(draft()), data))
-    reviewer = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model', transport=httpx.MockTransport(review))
+    reviewer = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model', complete=openai_complete_mock(review))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: reviewer)
     result = state.client.post(f'/api/creation-tasks/{new_task_id}/scripts/{script.id}/confirm', json=body)
     if change in {'unsupported', 'source_revoked'}:
@@ -2671,7 +2672,7 @@ def test_window_first_draft_45_target_is_reachable_without_seeding_a_script(api_
             'candidate_quote_id':part['content'][0]['quote_id'],
             'source_quote_id':part['allowed_source_quote_ids']['evidence_1'][0]}]} for part in data['script']['sections']]}
         return _review_tool_response(report)
-    checker = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',transport=httpx.MockTransport(review))
+    checker = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',complete=openai_complete_mock(review))
     monkeypatch.setattr(main,'_creation_task_script_generator_for',lambda settings:checker)
     case = main._script_draft_use_case('local',validate_inputs=lambda ws,plan,refs:main._validate_script_input_sources(ws,plan,refs,state.owner.member_id))
     def parts(start,end):
@@ -2824,7 +2825,7 @@ def test_incomplete_review_never_adopts_and_later_confirmation_reuses_completed_
             'candidate_quote_id':part['content'][0]['quote_id'],'source_quote_id':part['allowed_source_quote_ids']['evidence_1'][0]}]}
             for part in data['script']['sections']]})
     base_url = 'http://127.0.0.1:8033/v1' if location == 'local' else 'https://models.invalid/v1'
-    checker=OpenAICompatibleCreationTaskScriptGenerator(base_url,'same-model',transport=httpx.MockTransport(review))
+    checker=OpenAICompatibleCreationTaskScriptGenerator(base_url,'same-model',complete=openai_complete_mock(review))
     monkeypatch.setattr(main,'_creation_task_script_generator_for',lambda settings:checker)
     case=main._script_draft_use_case('local',validate_inputs=lambda ws,plan,refs:main._validate_script_input_sources(ws,plan,refs,state.owner.member_id))
     case.route_snapshot = lambda _workspace: {'execution_location': location}
@@ -3028,7 +3029,7 @@ def test_library_rows_reuse_patch_and_confirm_without_hydrating_library_or_scrip
         calls.append(data)
         return _review_tool_response({'sections':[{'index':p['index'],'supports':[{'candidate_quote_id':p['content'][0]['quote_id'],
             'source_quote_id':p['allowed_source_quote_ids']['evidence_1'][0]}]} for p in data['script']['sections']]})
-    checker=OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',transport=httpx.MockTransport(reviewer))
+    checker=OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',complete=openai_complete_mock(reviewer))
     monkeypatch.setattr(main,'_creation_task_script_generator_for',lambda settings:checker)
     case=main._script_draft_use_case('local',validate_inputs=lambda ws,plan,refs:main._validate_script_input_sources(ws,plan,refs,state.owner.member_id))
     source=saved_row_draft(state)
@@ -3078,7 +3079,7 @@ def test_library_save_original_request_is_atomic_and_does_not_create_a_second_ve
         calls.append(data)
         return _review_tool_response({'sections':[{'index':p['index'],'supports':[{'candidate_quote_id':p['content'][0]['quote_id'],
             'source_quote_id':p['allowed_source_quote_ids']['evidence_1'][0]}]} for p in data['script']['sections']]})
-    checker=OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',transport=httpx.MockTransport(reviewer))
+    checker=OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',complete=openai_complete_mock(reviewer))
     monkeypatch.setattr(main,'_creation_task_script_generator_for',lambda settings:checker)
     case=main._script_draft_use_case('local',validate_inputs=lambda ws,plan,refs:main._validate_script_input_sources(ws,plan,refs,state.owner.member_id))
     source=saved_row_draft(state)
@@ -3123,7 +3124,7 @@ def test_owned_candidate_without_sources_still_gets_independent_fact_and_goal_re
             ids=[x['quote_id'] for x in data['script']['title']]+[x['quote_id'] for field in ('title','content','visual_prompt') for x in p[field]]
             report={'index':1,'no_factual_assertions':{'reason':'完整核查了当前片段，仅为提问，不含对外事实断言。','candidate_quote_ids':ids}}
         return _review_tool_response({'sections':[report]})
-    checker=OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',transport=httpx.MockTransport(review))
+    checker=OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1','same-model',complete=openai_complete_mock(review))
     args=replace(inputs(),sources=(),topic_origin='provided',topic_title='纯提问',goal='只写一个纯提问开场，不开始制作。',
         review_window=CreationTaskScriptReviewWindow('script','new',('first',),1))
     if factual:
@@ -3198,7 +3199,7 @@ def test_local_mlx_schema_report_validates_citations_and_finish(mode, reason):
             'message': {'content': json.dumps(report)}}]})
 
     generator = OpenAICompatibleCreationTaskScriptGenerator('http://127.0.0.1/v1',
-        '/models/' + QWEN3_VL_4B_4BIT.id, transport=httpx.MockTransport(respond))
+        '/models/' + QWEN3_VL_4B_4BIT.id, complete=openai_complete_mock(respond))
     if reason is None:
         generator.check_draft(request_input, candidate)
     else:

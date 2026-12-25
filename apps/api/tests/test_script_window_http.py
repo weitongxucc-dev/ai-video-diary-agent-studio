@@ -3,7 +3,7 @@ from dataclasses import asdict
 from uuid import uuid4
 import json
 
-import httpx
+from _openai_complete_mock import openai_complete_mock
 import pytest
 from fastapi.testclient import TestClient
 
@@ -198,7 +198,7 @@ def test_manual_draft_survives_malformed_review_and_can_be_edited(api_state, mon
         return _review_tool_response({'sections': 'malformed'})
 
     checker = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(malformed_review))
+        complete=openai_complete_mock(malformed_review))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: checker)
     prefix = '/api/creation-tasks/task'
     body = {**agent_payload(state), 'request_id': str(uuid4())}
@@ -242,7 +242,7 @@ def test_45_section_target_through_http_windows_and_complete_adoption(api_state,
             'source_quote_id': part['allowed_source_quote_ids']['evidence_1'][0],
         }]} for part in payload['script']['sections']]})
     checker = OpenAICompatibleCreationTaskScriptGenerator('https://models.invalid/v1', 'same-model',
-        transport=httpx.MockTransport(review))
+        complete=openai_complete_mock(review))
     monkeypatch.setattr(main, '_creation_task_script_generator_for', lambda settings: checker)
     state.client.app.include_router(build_script_sections_router(
         readable_task=main._readable_creation_task,
