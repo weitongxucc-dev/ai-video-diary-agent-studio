@@ -16,3 +16,6 @@
 - **2026-12-26 / 第 2 波 `004-r1a`（PR #525）收口 — 首页无 `task_id` 理解路由缺口**：首页原片直建流程尚无独立无 `task_id` 的 `input-understanding` HTTP 路由与工具（当前 `source_task_binding.py` 仅阻断已落盘的讨论/非采用记录）；若后续要求首页也强制落盘当前回合理解，再单立接口迭代。
 - **2026-12-26 / 第 2 波 `004-r1a`（PR #525）收口 — 后台取消异步撤权回调未独立验证**：后台取消路径已通过常规测试，但其最终异步撤权回调缺少独立触达证据，后续补齐可复现集成验证，不以 mock 凑数。
 - **2026-12-26 / 第 2 波 `004-r1a`（PR #525）工程教训 — 删 NLU 旁路与测试/证据纪律**：① 拆除自然语言正则旁路时必须同步补齐基于当前 `(turn_id, input_id)` 的类型化持久化授权（含 `business_event` 根回合 `understanding` 继承，严禁只读旧 `plan.creation_intent` 或 `request_key IN (?, ?)` 回退）；② 回归测试必须保持旧方案不变并经真实生产入口验证，严禁篡改旧计划或直写 `events_json` SQL 绕过；③ 基线失败须按真实异常类型逐项归类并附完整命令与文件清单，不得笼统称为环境失败。
+- **2026-12-26 / `006-t1`（PR #526）工程教训 — 基线失败差分解析纪律**：基线失败差分必须按报告器结构层与去重 ID 集合核对（覆盖 `pytest FAILED / ERROR / ERROR collecting` 与 Node TAP/spec 报告器），严禁用不区分大小写的宽泛正则把常规捕获日志（如 `Error:`）或缩进详情行误判为未知崩溃，同时防同一失败重复打印掩盖新增失败。
+- **2026-12-26 / `006-t1`（PR #526）工程教训 — 6 级证据链真实性**：使用假 CLI 桩脚本 + 临时 Git 仓库仅能证明编排机制与状态机接线（`STATIC_WIRING_CONFIRMED` / `RUNTIME_CALL_CONFIRMED`），不得据此勾选真实运行持久化（`PERSISTED_EFFECT_CONFIRMED`）及以上层级。
+- **2026-12-26 / `006-t1`（PR #526）备忘 — CI 接入待定**：`scripts/agent-loop.test.mjs`（52 项零费用单测）目前仅在本地按 `corepack pnpm run test:agent-loop` 运行，暂未写入 `.github/workflows/ci.yml`，待首单真实试水稳定后再按需决定是否接入 GitHub Actions。
