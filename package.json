@@ -3,6 +3,8 @@
   "private": true,
   "packageManager": "pnpm@9.15.0",
   "scripts": {
+    "agent:run": "node scripts/agent-loop.mjs",
+    "test:agent-loop": "node --test scripts/agent-loop.test.mjs",
     "dev:web": "corepack pnpm --dir apps/web dev",
     "build:web": "corepack pnpm --dir apps/web build",
     "lint:web": "corepack pnpm --dir apps/web lint",
