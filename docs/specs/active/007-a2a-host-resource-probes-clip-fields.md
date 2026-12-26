@@ -18,7 +18,7 @@ forbidden_files:
   - docs/archive/
 verify_commands:
   - uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py
-  - uvx ruff==0.15.7 check apps/api
+  - uv --directory apps/api tool run ruff==0.15.7 check .
   - corepack pnpm run check:docs
 ---
 
@@ -60,7 +60,7 @@ verify_commands:
 ## 验收勾选清单
 
 - [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py` 全绿（0 failed，含原 3 组 `test_canvas_pair_declares_one_actual_largest_cpu_frame` 与新增双向断言）
-- [ ] `uvx ruff==0.15.7 check apps/api` 输出 `All checks passed!`
+- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
 - [ ] `corepack pnpm run check:docs` 通过
 - [ ] `git diff --name-only origin/main -- apps/api/app/ apps/web/ AGENTS.md` 输出为空
 - [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
@@ -81,7 +81,7 @@ verify_commands:
 ```text
 命令：
   1. uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py
-  2. uvx ruff==0.15.7 check apps/api
+  2. uv --directory apps/api tool run ruff==0.15.7 check .
   3. corepack pnpm run check:docs
 结果：（施工后填写）
 ```
