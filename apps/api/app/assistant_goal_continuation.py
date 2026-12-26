@@ -151,10 +151,6 @@ class GoalContinuationService:
         if (task.confirmed_script_id != script.id or script.task_id != task.id
                 or not CreationIntentUseCase.adopted_for_execution(plan, script, verified_body_digest=verified_body_digest)):
             return False
-        try:
-            CreationIntentUseCase.reject_discussion_only_input(source["raw_command"])
-        except ValueError:
-            return False
         return self.repo.record_task_script_adoption(turn_id, workspace_id, member_id, task.id,
             script_id=script.id, script_version=script.updated_at.isoformat(), source=source)
 
@@ -318,8 +314,6 @@ class GoalContinuationService:
         """A current home instruction may resume only its actual adopted window."""
         def validate_instruction(message):
             import re
-            from app.creation.intent_use_case import CreationIntentUseCase
-            CreationIntentUseCase.reject_discussion_only_input(message)
             if re.search(r"(?:不要|别|先别|先不|暂不|不再|不能)\s*(?:再\s*)?(?:继续|接着|接续|恢复)|\b(?:do not|don't)\s+(?:continue|resume)\b|(?:^|[，。！？；,;.!?\n])\s*(?:(?:请|现在|先|立即|马上)\s*)*(?:停下|停止|暂停)(?=$|[，。！？；\s]|一下|当前|这个|本次|任务|制作|执行|运行)|(?:^|[,;.!?\n])\s*(?:please\s+)?(?:stop|pause)(?=$|[\s,;.!?])",message,re.I):
                 raise ValueError('当前真人要求停止或不继续，未恢复原任务组')
             if not re.search(r'继续|接着|接续|恢复|做完|完成原|\b(?:resume|continue|finish)\b',message,re.I):

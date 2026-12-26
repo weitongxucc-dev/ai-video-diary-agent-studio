@@ -127,6 +127,12 @@ def isolated_local_workspace(request, monkeypatch):
 
 
 
+def record_execution_delegation(state, turn_id, *, kind="adoption"):
+    turn = state.conversations.get_turn(turn_id)
+    state.conversations.record_input_understanding(turn["conversation_id"], state.workspace_id,
+        state.member.member_id, turn_id, None, kind=kind, summary=turn["user_message"], target_refs=[])
+
+
 def configure_task_model(state):
     # The HTTP turn and its background continuation both resolve this isolated connection.
     save_workspace_config(state.workspace_id, {
@@ -445,6 +451,8 @@ def test_normal_endpoint_preview_adoption_resumes_original_instruction_once(stat
             assert next_preview.status_code == 202, next_preview.text
             assert pi._turn_stop_events[kwargs["turn_id"]].wait(4)
             raise main.AssistantStopped()
+        if operation == "DeleteClip":
+            record_execution_delegation(state, kwargs["turn_id"], kind="effective_modification")
         preview = state.raw_post(state.base_url + "/edits/exact/preview", json={
             "operation_type": operation, "clip_id": state.clip.id,
             **({"fit_mode": "fill", "crop_x": .2, "crop_y": .5} if operation == "ChangeCrop" else {}),
@@ -717,6 +725,7 @@ def test_normal_execution_locator_terminal_event_is_consumed_once_and_fences_ver
                 kwargs["on_event"]({"type": "text_delta", "delta": unsupported_reply})
                 return unsupported_reply, None
             return "已读取原作业与实际登记输出。", None
+        record_execution_delegation(state, kwargs["turn_id"])
         current = state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
         script = state.production.script_records.get_creation_task_script(state.workspace_id, current.confirmed_script_id)
         plan = state.production.plan_records.get_creation_plan(state.workspace_id, current.plan_id)
@@ -788,6 +797,7 @@ def test_actual_start_is_persisted_before_model_failure_then_original_job_contin
                     cause="tool_failed", service_contacted=False)
             return "已回读原制作作业，尚无语义或听感结论。", None
         turn_id = kwargs["turn_id"]
+        record_execution_delegation(state, turn_id)
         turn_ids.append(turn_id)
         preview = state.client.get(state.base_url + "/execution/preview").json()
         started = state.raw_post(state.base_url + "/execution/start?assistant_turn_id=" + turn_id, json={
@@ -887,6 +897,7 @@ def test_actual_execution_read_registers_goal_only_for_own_submitted_job(state, 
             return "已读取原作业终态。", None
         events = []
         if submitted:
+            record_execution_delegation(state, kwargs["turn_id"])
             accepted = state.raw_post(state.base_url+"/execution/start?assistant_turn_id="+kwargs["turn_id"],json=body)
             assert accepted.status_code == 202, accepted.text
             job_ids.append(accepted.json()["job"]["id"])
@@ -948,6 +959,7 @@ def test_consumed_input_observes_existing_job_then_resumes_without_starting_agai
             assert kwargs["message"] == "等当前作业结束后检查结果，不要重新制作"
             return "已回读当前原作业的实际终态。",None
         turn_id=kwargs["turn_id"]
+        record_execution_delegation(state, turn_id)
         preview=state.client.get(state.base_url+"/execution/preview").json()
         started=state.raw_post(state.base_url+"/execution/start?assistant_turn_id="+turn_id,json={
             "script_id":preview["script_id"],"input_digest":preview["input_digest"],"requirements_confirmed":True})
@@ -1568,6 +1580,7 @@ def test_execution_projection_rechecks_persisted_authority_and_keeps_stale_histo
     monkeypatch.setattr(service, 'observe_business_result', observe_persisted)
     monkeypatch.setattr(main, '_wake_assistant_continuations', lambda: pytest.fail('execution projection must not wake'))
     def bind_declared_job(turn_id, job):
+        record_execution_delegation(state, turn_id)
         source, replay = main._assistant_execution_source(state.task.id, state.request, turn_id,
             'start', input_digest=job.input_digest)
         assert replay is None
@@ -1639,6 +1652,7 @@ def test_execution_binding_preserves_source_actor_and_receipt_error_order(execut
     from fastapi import HTTPException
     from app.creation.contracts import TimelineVersion
     state = execution_binding_state
+    record_execution_delegation(state, state.turn_id)
     task_id, request = state.task.id, state.request
     calls = []
     def actor_denied(*args):
@@ -1663,6 +1677,7 @@ def test_execution_binding_preserves_source_actor_and_receipt_error_order(execut
             state.member.member_id, chat['draft_text'], str(uuid4()), chat['draft_version'],
             request_context={'kind':'task', 'task_id':task_id, 'stage':stage,
                 'target_snapshot':{'timeline_version_id':'unrelated-head', 'timeline_sequence':2}})
+        record_execution_delegation(state, turn['id'])
         return turn['id']
     current_turn = new_turn('review')
     with pytest.raises(HTTPException) as denied:
@@ -1681,6 +1696,7 @@ def test_execution_binding_preserves_source_actor_and_receipt_error_order(execut
 @pytest.mark.parametrize('execution_http_state', [pytest.param(False, id='metadata-no-voice')], indirect=True)
 def test_execution_binding_repairs_conversation_after_original_locator_commit(execution_binding_state, monkeypatch):
     state = execution_binding_state
+    record_execution_delegation(state, state.turn_id)
     source, replay = main._assistant_execution_source(state.task.id, state.request,
         state.turn_id, 'start', state.job.input_digest)
     assert replay is None
@@ -1755,6 +1771,7 @@ def test_execution_binding_plain_receipt_preserves_committed_successor_and_bound
     state = execution_binding_state
     repo, task = state.production, state.production.task_records.get_creation_task(state.workspace_id, state.task.id)
     request_id = str(uuid4())
+    record_execution_delegation(state, state.turn_id, kind="effective_modification")
     origin = state.conversations.task_turn_source(state.turn_id, state.workspace_id, state.member.member_id, task.id)
     snapshot = origin['context']['target_snapshot']
     edit_source = {'workspace_id':state.workspace_id, 'task_id':task.id, 'member_id':state.member.member_id,

@@ -971,39 +971,6 @@ def test_public_conversation_history_preserves_goal_without_private_binding(queu
     assert repo.request_context(request_id, *owner) == context
 
 
-def test_running_local_turn_does_not_report_an_unused_default_model(storyboard, monkeypatch, request):
-    from app.assistant import task_turn_routes
-
-    state = storyboard
-    isolate_assistant_turn_control(monkeypatch, request)
-    monkeypatch.setattr(main, "settings", replace(main.settings, database_path=str(state.production.database_path)))
-    repo, member, workspace = main.conversation_repo, state.member.member_id, state.workspace_id
-    chat = repo.create(workspace, member, "task", state.task.id)
-    message = "把第一个镜头移到第三位"
-    draft = repo.save_draft(chat["id"], workspace, member, message, 0)
-    payload = {"conversation_id": chat["id"], "client_request_id": str(uuid4()), "message": message,
-               "expected_draft_version": draft["draft_version"], "expected_reference_version": 0,
-               "context_stage": "montage", "expected_timeline_version_id": state.task.current_timeline_version_id,
-               "expected_timeline_sequence": current(state)["task"]["timeline_sequence"],
-               "llm_connection": {"connection_id": "default", "provider": "deepseek", "model": "deepseek-flash",
-                                  "revision": "0" * 64, "thinking_level": "low"}}
-    endpoint = state.base_url + "/assistant/turn"
-    run_local = task_turn_routes.apply_local_edit
-
-    def replay_before_local_edit(**kwargs):
-        response = state.client.post(endpoint, json=payload)
-        assert response.status_code == 200, response.text
-        running = response.json()
-        assert running["turn_id"] == kwargs["turn_id"] and running["turn_status"] == "running"
-        assert (running["provider"], running["model"]) == ("", "")
-        return run_local(**kwargs)
-
-    monkeypatch.setattr(task_turn_routes, "apply_local_edit", replay_before_local_edit)
-    response = state.client.post(endpoint, json=payload)
-    assert response.status_code == 200, response.text
-    assert response.json()["provider"] == "local"
-
-
 def test_parallel_tasks_keep_their_own_selected_model_and_readback(
     material_edit_state, monkeypatch, request, workspace_secrets_tool_double,
 ):
@@ -1071,39 +1038,3 @@ def test_parallel_tasks_keep_their_own_selected_model_and_readback(
         list(workers.map(send, jobs))
 
 
-@pytest.mark.parametrize("local_only", [False, True])
-def test_move_by_ordinal_is_local_but_preview_and_swaps_stay_distinct(
-    storyboard, monkeypatch, request, workspace_secrets_tool_double, local_only,
-):
-    state = storyboard
-    isolate_assistant_turn_control(monkeypatch, request)
-    monkeypatch.setattr(main, 'settings', replace(main.settings, database_path=str(state.production.database_path)))
-    storage.save_workspace_config(state.workspace_id, {"llm_provider": "deepseek", "llm_model": "deepseek-flash"})
-    assert main._workspace_settings_for(state.workspace_id).effective_llm_api_key is None
-    monkeypatch.setattr(main, 'run_task_turn', lambda *a, **kw: pytest.fail('unexpected model call'))
-    repo, member = main.conversation_repo, state.member.member_id
-    chat = repo.create(state.workspace_id, member, 'task', state.task.id)
-    before = current(state)
-    url = state.base_url + '/assistant/turn'
-
-    def submit(command, *, local_only=False):
-        draft = repo.get(chat['id'], state.workspace_id, member)
-        draft = repo.save_draft(chat['id'], state.workspace_id, member, command, draft['draft_version'])
-        return state.client.post(url, json=dict(conversation_id=chat['id'], client_request_id=str(uuid4()),
-            expected_draft_version=draft['draft_version'], expected_reference_version=0, message=command,
-            context_stage='montage', local_only=local_only,
-            expected_timeline_version_id=state.task.current_timeline_version_id,
-            expected_timeline_sequence=before['task']['timeline_sequence']))
-
-    for command in ('把第一个镜头移到第三位，只生成修改提案', '把第一个镜头和第三个镜头交换'):
-        rejected = submit(command, local_only=True)
-        assert rejected.status_code == 422 and rejected.json()['detail']['error'] == 'local_edit_not_resolved'
-        assert _plan(current(state)) == _plan(before)
-    moved = submit('把第一个镜头移到第三位', local_only=local_only)
-    assert moved.status_code == 200, moved.text
-    assert moved.json()['provider'] == 'local' and moved.json()['timeline_action'] == 'apply'
-    after = current(state)
-    assert [clip['id'] for clip in _plan(after)['clips']] == ['clip-2', 'clip-3', 'clip-1']
-    assert _plan(after)['audio_timeline'] == _plan(before)['audio_timeline']
-    assert after['task']['timeline_sequence'] == before['task']['timeline_sequence'] + 1
-    assert repo.get_task_goal(moved.json()['turn_id']) is None

@@ -90,34 +90,6 @@ def task_client(tmp_path, monkeypatch, request):
     return create, production, conversations, calls, member.member_id
 
 
-@pytest.mark.parametrize(("message", "local"), [
-    ("回放刚才修改的片段", True),
-    ("不要回放刚才修改的片段", False),
-    ("我上次说过「回放刚才修改的片段」", False),
-    ("标题提前半秒，改完后回放", False),
-])
-def test_task_turn_handles_only_the_explicit_read_only_replay_locally(task_client, message, local):
-    create, production, conversations, calls, _ = task_client
-    client, headers, payload = create(2, message=message, task_scope=True)
-    endpoint = "/api/creation-tasks/task/assistant/turn"
-    stale = client.post(endpoint, headers=headers, json={**payload, "expected_timeline_version_id": "timeline-1"})
-    assert stale.status_code == 409
-    first = client.post(endpoint, headers=headers, json=payload)
-    assert first.status_code == 200, first.text
-    body = first.json()
-    assert (body["provider"], body["model"]) == (("local", "本地回放") if local else ("controlled", "fixture"))
-    retry = client.post(endpoint, headers=headers, json=payload)
-    assert retry.status_code == 200 and retry.json() == body
-    assert len(calls) == (0 if local else 1)
-    saved, = conversations.list_turns(payload["conversation_id"])
-    assert saved["id"] == body["turn_id"] and saved["user_message"] == message and saved["status"] == "completed"
-    assert production.task_records.get_creation_task("qa", "task").current_timeline_version_id == "timeline-2"
-    if local:
-        assert body["execution_action"] is None and body["edit_request"] is None
-        assert "已播放" not in body["reply"]
-        assert not saved["result"].get("goal_continuation")
-
-
 @pytest.mark.parametrize("sequence", [0, 2], ids=["new-task", "persisted-timeline"])
 def test_task_turn_uses_repository_sequence_for_guard_snapshot_and_runtime(task_client, sequence):
     create, _, conversations, calls, member_id = task_client

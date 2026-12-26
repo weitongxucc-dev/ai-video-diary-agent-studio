@@ -65,6 +65,8 @@ def adopt_mixed_timeline(repo, actor, owner, aspect):
     draft = conversations.save_draft(chat['id'], 'local', actor.member_id, text, 0)
     turn, _ = conversations.create_turn_idempotent(chat['id'], 'local', actor.member_id, text,
         str(uuid4()), draft['draft_version'], request_context={'kind': 'home', 'target_snapshot': {}})
+    conversations.record_input_understanding(chat['id'], 'local', actor.member_id, turn['id'], None,
+        kind='adoption', summary=text, target_refs=[])
     payload = json.loads(json.dumps(asdict(command), default=lambda value: value.isoformat()))
     source, guard = SourceTaskBinding(conversations).prepare(turn['id'], None, actor, command.request_id, payload)
     return SourceTaskUseCase(repo, owner.verify_identity).create_evidence_cut(command, actor, source=source, write_guard=guard)

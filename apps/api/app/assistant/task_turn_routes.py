@@ -14,7 +14,6 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.assistant.failures import AssistantUnavailable
-from app.assistant.local_edit import apply_local_edit
 from app.llm_connections import LlmConnectionSelectionError, snapshot_workspace_default
 
 from fastapi import APIRouter, HTTPException, Request
@@ -461,19 +460,6 @@ class TaskTurnHTTPAdapter:
                 if safe is not None:
                     self._conversations_for().append_event(stage.turn_id, safe)
 
-        if stage.local_edit is not None:
-            try:
-                current, member = self._access_task(stage.task_id, request, write=True)
-                actor = self._request_actor(request, stage.workspace_id)
-            except HTTPException as exc:
-                raise AssistantUnavailable('暂时无法核实编辑权限，请重新打开作品。') from exc
-            if (actor is None or current.workspace_id != stage.workspace_id or member != stage.member_id
-                    or (actor.user_id or actor.member_id) != member):
-                raise AssistantUnavailable('当前作品的编辑权限已变化，请重新打开作品。')
-            return self._run_task(runner=apply_local_edit, stage=stage, task=current, actor=actor,
-                exact=self._exact_case_for(), conversations=self._conversations_for(), stopped=self._stopped,
-                workspace_id=stage.workspace_id, turn_id=stage.turn_id, conversation_id=stage.conversation_id,
-                task_id=stage.task_id, message=stage.message, caller_user_id=stage.caller_user_id, on_event=record_event)
         native_actor = self._request_actor(request, stage.workspace_id)
         native_binding = {'workspace_id':stage.workspace_id, 'member_id':stage.member_id,
             'task_id':stage.task_id, 'conversation_id':stage.conversation_id,

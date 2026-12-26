@@ -22,6 +22,8 @@ def anchor_case(source_case):  # noqa: F811 (shared isolated source/member fixtu
     turn, _ = conversations.create_turn_idempotent(chat['id'], 'local', member, message, str(uuid4()),
         draft['draft_version'], request_context={'kind': 'home',
             'target_snapshot': {'material_selection': {'asset_id': case.asset.id}}})
+    conversations.record_input_understanding(chat['id'], 'local', member, turn['id'], None,
+        kind='adoption', summary=message, target_refs=[])
     body = json.loads(json.dumps(asdict(case.command), default=lambda value: value.isoformat()))
     return SimpleNamespace(case=case, repo=conversations, binding=SourceTaskBinding(conversations),
         turn=turn, chat=chat, member=member, body=body)

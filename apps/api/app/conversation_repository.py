@@ -1375,19 +1375,50 @@ class ConversationRepository:
             context = active["request_context"]
             if context.get("kind") != "task" or context.get("task_id") != task_id:
                 raise ValueError("追加输入不属于当前工具目标")
+            understanding = active.get("understanding")
             return {"context": context, "raw_command": active["message"],
-                    "conversation_id": row["conversation_id"], "input_id": active["input_id"], "input_turn_id":turn_id}
+                    "conversation_id": row["conversation_id"], "input_id": active["input_id"], "input_turn_id":turn_id,
+                    "understanding": understanding}
+        def original_understanding(turn_events):
+            return next(({"kind": event.get("kind"), "summary": event.get("summary"),
+                          "target_refs": event.get("target_refs")}
+                         for event in turn_events if event.get("type") == "assistant_input_understanding"
+                         and event.get("input_id") is None), None)
+
         original = row["user_message"]
+        understanding = original_understanding(events)
+        input_id = context.get("source_input_id")
+        input_turn_id = context.get("source_input_turn_id")
         if context.get("source_kind") == "business_event":
             root = self._goal_root(conn, turn_id)
             if (root is None or root["goal"].get("current_turn_id") != turn_id or root["goal"].get("status") != "running"
+                    or (root["workspace_id"], root["member_id"], root["conversation_id"], root["goal"]["task_id"])
+                    != (workspace_id, member_id, row["conversation_id"], task_id)
                     or context.get("goal_revision",0) != root["goal"].get("revision",0)
-                    or context.get("source_input_id") != root["goal"].get("source_input_id")):
+                    or input_id != root["goal"].get("source_input_id")
+                    or (input_turn_id or root["id"]) != (root["goal"].get("source_input_turn_id") or root["id"])):
                 raise ValueError("原创作目标已停止，不能沿后台回合提交修改")
             original = context.get('input_instruction') or root["goal"]["original_instruction"]
+            input_turn_id = input_turn_id or root["id"]
+            if understanding is None:
+                # The goal may have been revised by an input on a previous child turn.
+                owner = root if input_turn_id == root["id"] else conn.execute(
+                    "SELECT t.events_json FROM assistant_conversation_turns t "
+                    "JOIN assistant_conversation_request_receipts r ON r.turn_id=t.id "
+                    "WHERE t.id=? AND t.conversation_id=? AND r.workspace_id=? AND r.member_id=? AND r.outcome='consumed'",
+                    (input_turn_id, row["conversation_id"], workspace_id, member_id)).fetchone()
+                if owner is None:
+                    raise ValueError("找不到原制作要求，不能继续修改")
+                source_events = json.loads(owner["events_json"])
+                if input_id:
+                    understanding = next((item.get("understanding") for item in source_events
+                                          if item.get("type") == "assistant_input" and item.get("input_id") == input_id
+                                          and item.get("status") in {"consumed", "completed"}), None)
+                else:
+                    understanding = original_understanding(source_events)
         return {"context": context, "raw_command": original, "conversation_id": row["conversation_id"],
-                **({"input_id":context["source_input_id"],"input_turn_id":context["source_input_turn_id"]}
-                   if context.get("source_input_id") else {})}
+                "understanding": understanding,
+                **({"input_id": input_id, "input_turn_id": input_turn_id} if input_id else {})}
 
     def task_execution_source(self, turn_id: str, workspace_id: str, member_id: str, task_id: str,
                               *, input_id: str | None = None) -> dict:
@@ -2076,21 +2107,15 @@ class ConversationRepository:
 
     @staticmethod
     def _verified_save_only(conn, turn_id, result):
-        from app.assistant.local_edit_completion import completed_local_edit
-
         response = result.get('response') or {}
         if result.get('awaiting_device_for_edit') or any(response.get(key) for key in (
                 'media_job', 'edit_preview', 'execution_status', 'script_draft', 'timeline_restore',
                 'quality_continuation', 'script_window_request', 'segment_revision',
                 'storyboard_regeneration', 'script_tool', 'topic_candidates')):
             return False
-        saved = completed_local_edit(conn, turn_id, response.get('edit_request'))
-        return saved is not None and result.get('completed_local_edit', saved) == saved
-
-    def completed_local_edit(self, turn_id, locator):
-        from app.assistant.local_edit_completion import completed_local_edit
-        with self._connect() as conn:
-            return completed_local_edit(conn, turn_id, locator)
+        # A complete local edit was already verified when the turn was written.
+        # Only the persisted field remains authoritative for historical turns.
+        return bool(result.get('completed_local_edit'))
 
     def get_task_goal(self, turn_id: str) -> dict | None:
         with self._connect() as conn:

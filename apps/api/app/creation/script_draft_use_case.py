@@ -404,6 +404,9 @@ class ScriptDraftUseCase:
                                       reread_origin=reread_origin,write_guard=write_guard),write_guard)
 
     def confirm_saved(self, workspace_id, task_id, script_id, payload, *, member_id, instruction_origin=None, reread_origin=None, write_guard=None):
+        # Check the current delegation before claiming or replaying a confirmation.
+        if instruction_origin is not None and (reread_origin is None or instruction_origin != reread_origin(False)):
+            raise ScriptDraftRejected(status_code=409, detail="本轮要求已变化，文案未确认。")
         return self._claimed_window_operation('confirm',workspace_id,task_id,script_id,payload,member_id,
             lambda:self._confirm_saved(workspace_id,task_id,script_id,payload,member_id=member_id,instruction_origin=instruction_origin,
                                        reread_origin=reread_origin,write_guard=write_guard),write_guard)
@@ -654,7 +657,15 @@ class ScriptDraftUseCase:
                 # Revising an adopted body is itself adoption. A discussion-only
                 # agent request must never be converted into a manual adoption.
                 reread_origin(False)
-            delegated = bool(instruction_origin and plan.creation_intent and plan.creation_intent["kind"] == "goal_delegation")
+            from app.creation.intent_use_case import CreationIntentUseCase, read_current_request_intent
+            current_request_intent = None
+            if instruction_origin is not None:
+                with self.repository._connect() as conn:
+                    current_request_intent = read_current_request_intent(conn, workspace_id=workspace_id,
+                        member_id=reader[0], turn_id=str(payload.assistant_turn_id),
+                        input_id=instruction_origin.get("input_id"))
+            delegated = bool(instruction_origin and CreationIntentUseCase.current_turn_delegation(
+                instruction_origin, plan_intent=plan.creation_intent, current_request_intent=current_request_intent))
             try:
                 task, draft = self.scripts.confirm_creation_task_script(workspace_id, task_id, latest['id'],
                     title=payload.title, sections=sections, expected_updated_at=payload.expected_updated_at, write_guard=commit_guard,result_write=result_write,

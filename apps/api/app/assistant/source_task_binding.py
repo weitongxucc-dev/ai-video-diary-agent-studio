@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from app.materials.source_files import MaterialSourceFileAccess
-from app.creation.intent_use_case import CreationIntentUseCase
+from app.creation.intent_use_case import CreationIntentUseCase, read_current_request_intent
 from app.creation.source_task_use_case import SourceTaskConflict
 from app.creation.request_workflow_use_case import current_input, require_running_turn
 
@@ -36,10 +36,15 @@ class SourceTaskBinding:
             "AND user_message!='' ORDER BY sequence DESC LIMIT 1", (row["conversation_id"],)).fetchone()
         if latest is None or latest["id"] != turn_id:
             raise SourceTaskConflict("用户输入已经变化，没有沿旧输入创建作品")
-        try:
-            CreationIntentUseCase.reject_discussion_only_input(message)
-        except ValueError as exc:
-            raise SourceTaskConflict(str(exc)) from exc
+        current_request_intent = read_current_request_intent(conn, workspace_id=actor.workspace_id,
+            member_id=member_id, turn_id=turn_id, input_id=input_id)
+        # Direct home creation has no task-scoped understanding tool or inherited plan.
+        understanding = active.get("understanding") if active is not None else next(
+            (event for event in turn["events"]
+             if event.get("type") == "assistant_input_understanding" and event.get("input_id") is None), None)
+        if ((current_request_intent is not None and not CreationIntentUseCase.production_delegation(current_request_intent))
+                or (understanding or {}).get("kind") in {"query", "clarification", "candidate"}):
+            raise SourceTaskConflict("本轮没有制作委托，不能创建原片任务")
         material_refs = [
             item for item in context.get("target_snapshot", {}).get("selected_references", [])
             if item.get("kind") == "material"

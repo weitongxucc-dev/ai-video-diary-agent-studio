@@ -16,10 +16,10 @@ def test_frozen_delivery_keeps_explicit_voice_clear_and_independent_versions():
 
 
 @pytest.mark.parametrize("message", ["先讨论怎么制作视频", "只写文案，不要开始", "先不制作，看看方案"])
-def test_discussion_input_cannot_be_relabelled_as_delegation(message):
-    with pytest.raises(ValueError, match="讨论"):
-        CreationIntentUseCase.receive_intent({"kind": "goal_delegation"}, source={"member_id": "member"},
-            target_count=1, original_message=message)
+def test_discussion_wording_passes_through_to_model_understanding(message):
+    intent = CreationIntentUseCase.receive_intent({"kind": "goal_delegation"}, source={"member_id": "member"},
+        target_count=1, original_message=message)
+    assert intent["kind"] == "goal_delegation" and intent["source"] == {"member_id": "member"}
 
 
 def test_delegation_keeps_a_prohibition_on_new_narration_without_rejecting_video_goal():

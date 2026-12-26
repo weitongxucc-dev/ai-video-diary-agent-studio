@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from app.creation.contracts import TaskEvent
-from app.creation.intent_use_case import CreationIntentUseCase
+from app.creation.intent_use_case import CreationIntentUseCase, read_current_request_intent
 
 if TYPE_CHECKING:
     from app.assistant_goal_continuation import GoalResultProjection
@@ -153,21 +153,26 @@ class AssistantExecutionBinding:
                    if task.current_timeline_version_id else None)
         if not origin['raw_command'].strip():
             raise ExecutionBindingRejected('原助手制作要求的阶段或目标版本已失效')
-        if origin['context'].get('stage') in {'topic', 'script'}:
+        requires_script = origin['context'].get('stage') in {'topic', 'script'}
+        if requires_script or action in {'start', 'resume'}:
             try:
                 plan = self.production.plan_records.get_creation_plan(task.workspace_id, task.plan_id)
             except KeyError as exc:
                 raise ExecutionBindingRejected('creation task not found', kind='not_found') from exc
             if plan.creation_task_id != task.id:
                 raise ExecutionBindingRejected('creation task not found', kind='not_found')
+        if action in {'start', 'resume'}:
+            with self.production._connect() as conn:
+                intent = read_current_request_intent(conn, workspace_id=task.workspace_id,
+                    member_id=member_id, turn_id=turn_id, input_id=input_id)
+            if not CreationIntentUseCase.current_turn_delegation(origin,
+                    plan_intent=CreationIntentUseCase.effective_plan_delegation(plan), current_request_intent=intent):
+                raise ExecutionBindingRejected('本轮没有当前有效的制作委托，不能开始或继续制作。')
+        if requires_script:
             script = (self.production.script_records.get_creation_task_script(task.workspace_id, task.confirmed_script_id)
                       if task.confirmed_script_id else None)
             if not CreationIntentUseCase.adopted_for_execution(plan, script):
                 raise ExecutionBindingRejected('原回合尚无已授权采用的实际文案版本，不能开始制作。')
-            try:
-                CreationIntentUseCase.reject_discussion_only_input(origin['raw_command'])
-            except ValueError as exc:
-                raise ExecutionBindingRejected(str(exc)) from exc
         if (snapshot.get('timeline_version_id'), snapshot.get('timeline_sequence')) != (
                 task.current_timeline_version_id, version.sequence if version else 0):
             successor = (self.edited_execution_version(

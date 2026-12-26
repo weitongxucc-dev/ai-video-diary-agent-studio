@@ -23,6 +23,8 @@ def source_turn(state, conversations):
     turn, _ = conversations.create_turn_idempotent(chat["id"], "ws", member.member_id,
         chat["draft_text"], str(uuid4()), chat["draft_version"], {"kind": "task", "task_id": state.task.id,
         "stage": "montage", "target_snapshot": {"timeline_version_id": state.base.id, "timeline_sequence": state.base.sequence}})
+    conversations.record_input_understanding(chat["id"], "ws", member.member_id, turn["id"], None,
+        kind="effective_modification", summary=chat["draft_text"], target_refs=[])
     return turn
 
 
