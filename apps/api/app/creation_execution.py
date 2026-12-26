@@ -2817,6 +2817,7 @@ class CreationJobUnitExecutor:
             raise ValueError("外层制作作业不在可提交状态")
         if row["status"] == "cancelled" and status != "cancelled":
             raise ValueError("已停止的制作作业不能写入成功或失败")
+        published_refs_json = None
         if status == "succeeded" and stage == "render":
             task_row = conn.execute("SELECT payload FROM creation_tasks WHERE workspace_id=? AND id=?",
                                     (grant.workspace_id, row["task_id"])).fetchone()
@@ -2830,11 +2831,30 @@ class CreationJobUnitExecutor:
             ref = plan_payload.get("output_path")
             version_row = conn.execute("SELECT snapshot_json FROM timeline_versions WHERE workspace_id=? AND task_id=? AND id=?",
                                        (grant.workspace_id, row["task_id"], version_id)).fetchone()
+            if version_row is None:
+                raise ValueError("成片检查点与当前版本产物不一致")
+            snapshot = json.loads(version_row["snapshot_json"])
+            snapshot_output_refs = snapshot.get("output_refs", [])
             if (not isinstance(version_id, str) or not isinstance(ref, str)
-                    or plan_payload.get("status") != "rendered" or version_row is None
-                    or ref not in json.loads(version_row["snapshot_json"]).get("output_refs", [])
+                    or plan_payload.get("status") != "rendered"
+                    or not isinstance(snapshot_output_refs, list) or ref not in snapshot_output_refs
+                    or (final_output_refs is not None and final_output_refs != snapshot_output_refs)
                     or output != f"{version_id}:{ref}"):
                 raise ValueError("成片检查点与当前版本产物不一致")
+            if final_output_refs is None:
+                from app.creation.render_generation import published_render_request
+
+                # Single-pass outputs belong to the inner render, even on publication retry.
+                outer_job = self.repository.job_records.get_job_run(grant.workspace_id, grant.owner_id, connection=conn)
+                task = creation_task_from_payload(task_payload)
+                published_id = published_render_request(self.repository, conn, outer_job, task, request_id=grant.request_id)
+                if published_id == grant.request_id:
+                    inner_job_id = snapshot["transform_run_id"].removeprefix("transform_")
+                    registered = self.repository.execution_records.registered_job_output_refs(
+                        conn, grant.workspace_id, row["task_id"], inner_job_id)
+                    if any(reference not in registered for reference in snapshot_output_refs):
+                        raise ValueError("成功任务的输出必须先登记为可追溯产物")
+                    published_refs_json = json.dumps(snapshot_output_refs, ensure_ascii=False)
         now = datetime.now(timezone.utc).isoformat()
         start = conn.execute("SELECT payload_json FROM task_events WHERE workspace_id=? AND id=?",
                              (grant.workspace_id, f"event_{grant.owner_id}_start")).fetchone()
@@ -2864,6 +2884,15 @@ class CreationJobUnitExecutor:
             if status == 'succeeded' and final_output_refs is not None:
                 self.repository.job_records.finish_job_run(grant.workspace_id, grant.owner_id, status='succeeded',
                     output_refs=final_output_refs, connection=conn)
+            elif published_refs_json is not None:
+                changed = conn.execute(
+                    "UPDATE job_runs SET status='succeeded', progress=100, output_refs_json=?, "
+                    "failure_reason=NULL, impact=NULL, repair_action=NULL, finished_at=?, updated_at=? "
+                    "WHERE workspace_id=? AND id=? AND status='running'",
+                    (published_refs_json, now, now, grant.workspace_id, grant.owner_id),
+                ).rowcount
+                if changed != 1:
+                    raise ValueError("外层制作作业状态已变化")
             else:
                 changed = conn.execute(
                     "UPDATE job_runs SET status=?, progress=CASE WHEN ?='succeeded' THEN 100 WHEN ?='queued' THEN ? ELSE progress END, "
