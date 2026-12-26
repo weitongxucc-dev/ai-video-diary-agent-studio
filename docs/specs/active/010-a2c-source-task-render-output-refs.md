@@ -72,22 +72,26 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_source_task_render.py tests/test_source_task_goal_continuation.py` 全绿（0 failed，含原 13 项 + 新增反向拒绝用例 + 43 项相邻回归）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/conversation_repository.py apps/api/app/assistant_goal_continuation.py apps/api/app/assistant/ apps/web/ AGENTS.md` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_source_task_render.py tests/test_source_task_goal_continuation.py` 全绿（0 failed，含原 13 项 + 新增反向拒绝用例 + 43 项相邻回归）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/conversation_repository.py apps/api/app/assistant_goal_continuation.py apps/api/app/assistant/ apps/web/ AGENTS.md` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径（同时客观保留施工方沙箱受限记录）。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+施工方本机 macOS，工作树 `weitongxucc-dev/010-a2c-output-refs`，基线 `origin/main` 与 HEAD 均为 `ba0a032879bea7b8a54493a5614860cc07384b61`。上方勾选仅代表施工方自检。
+
+**主控批准的实现调整（Orca 回信 `msg_283bc252f965`）**。初次统一调用 `finish_job_run` 时，`[evidence-True]` 在 `creation/job_records.py:317` 被拒绝。该方法只认可本作业登记的产物，全片视频与字幕实际由内层作业生产。保留真实 `producer_job_id`，不修改作业仓库及消费端。
+
+- [x] `STATIC_WIRING_CONFIRMED` — `_checkpoint` 在同一事务校验当前版本、成片路径与引用。分段合片要求显式引用与快照一致，沿用 `finish_job_run`。全片与已发布重试通过 `published_render_request` 绑定原请求、内层作业、版本和转换记录，再用 `registered_job_output_refs` 逐条核验内层产物。缺登记抛错，匹配时按工作区、作业及运行状态一次更新成功状态、进度和引用，要求恰好命中一行。无匹配发布请求时沿用原状态更新，不补造引用。
+- [x] `RUNTIME_CALL_CONFIRMED` — 两项原失败用例均经调度、渲染、结果投影及结算，首次处理 1 项，再次处理 0 项。`published_retry` 复用原成片版本且未再次渲染。
+- [ ] `REAL_INTERACTION_CONFIRMED` — 未验证桌面或移动端真人交互。测试从后端业务入口发起，设备准备和部分依赖由测试环境控制。
+- [x] `PERSISTED_EFFECT_CONFIRMED` — 测试库回读外层作业引用与版本快照一致，含成片逻辑引用。重开会话仓库后正例为 `production_completed`。反例仅清空外层引用，保留版本、产物与投影事件，结算返回 0，回读为 `waiting_unknown / read_original_request_result`。
+- [x] `REAL_OUTPUT_CONFIRMED` — 测试素材经 FFmpeg 实际生成成片，核对文件 SHA-256、ffprobe 音视频流和时长、解码音频及画面取样。清空外层引用的反例也通过媒体检查。未验证桌面播放器或用户导出。
+- [ ] `END_TO_END_ACCEPTED` — 未跑安装包端到端验收及远端 GitHub Actions 全套 macOS 检查，待主控宿主机复核与独立 QA。
 
 ### 验证命令与结果
 
@@ -96,5 +100,11 @@ verify_commands:
   1. uv run --directory apps/api --locked python -m pytest -q tests/test_source_task_render.py tests/test_source_task_goal_continuation.py
   2. uv --directory apps/api tool run ruff==0.15.7 check .
   3. corepack pnpm run check:docs
-结果：（施工后填写，由主控同步宿主机硬门禁实测结果）
+  4. uv run --directory apps/api --locked python -m pytest -q tests/test_creation_execution.py tests/test_final_delivery_adoption.py -k 'render or confirmed_script_only_runs_all_queue_stages or automatic_original_job_leaf' --tb=short --show-capture=no
+施工方结果（无沙箱权限阻塞）
+  1. 57 passed in 34.40s，0 failed，0 skipped。另有 FastAPI on_event 弃用警告。
+  2. All checks passed!
+  3. [check-docs] 检查通过
+  4. 32 passed, 215 deselected in 204.78s。按 -k 筛选渲染、队列和分段合片相关用例，未跑这两个文件的全部用例。
+  5. 验收清单所列受保护路径 git diff 为空，git diff --check 通过。仅三个授权文件有改动，未提交或推送。
 ```

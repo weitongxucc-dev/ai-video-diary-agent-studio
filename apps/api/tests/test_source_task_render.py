@@ -37,6 +37,7 @@ from test_host_resource_probes import _render_budget
 @pytest.mark.parametrize('edit,preserve_audio', [
     ('', True), ('ripple', True), ('', False), ('replace', True), ('subtitle', True), ('subtitle', False),
     ('evidence', True), ('evidence_both', True), ('published_retry', True), ('missing_audio_budget', True),
+    ('evidence_missing_job_refs', True),
     ('full_silent', False), ('fragment_silent', False), ('queued_legacy', False),
 ])
 def test_source_video_renders_requested_sound_without_script_or_narration(tmp_path, monkeypatch, edit, preserve_audio):
@@ -59,7 +60,8 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
     source_case = SourceTaskUseCase(repo, lambda current: 'ready' if current == actor else 'unauthorized')
     other_source = None
     both = edit == 'evidence_both'
-    if both:
+    missing_job_refs = edit == 'evidence_missing_job_refs'
+    if both or missing_job_refs:
         edit = 'evidence'
     if edit == 'evidence':
         path = tmp_path/'library'/'second-source.mp4'
@@ -332,19 +334,34 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
         assert finished.status == 'succeeded', finished.failure_reason
         task = repo.task_records.get_creation_task('local', task_id)
         assert task.confirmed_script_id is None and task.narration_cache_key is None and task.output_ready
+        montage = repo.get_creation_task_montage_plan('local', task_id)
+        assert montage['output_path'] in finished.output_refs
+        version = repo.timeline_records.get_timeline_version('local', task.current_timeline_version_id)
+        assert finished.output_refs == version.snapshot['output_refs']
         if edit == 'evidence':
             assert projection.project_execution_results(read_authorized_execution=main._read_authorized_assistant_execution,
                 observe=service.observe_business_result) == 1
-            assert service.reconcile() == 1 and service.reconcile() == 0
-            reopened = ConversationRepository(repo.database_path)
-            saved_goal = reopened.get_task_goal(goal_id)
-            assert saved_goal['status'] == 'production_completed'
-            assert saved_goal['production_result']['timeline_version_id'] == task.current_timeline_version_id
-            result = reopened.get_turn(saved_goal['current_turn_id'])
-            assert result['result']['response']['execution_status']['job']['id'] == job.id
-            assert '成片已生成' in result['assistant_text']
-            assert len(business.execution_sources(saved_goal)) == 1
-        montage = repo.get_creation_task_montage_plan('local', task_id)
+            if missing_job_refs:
+                # Leave the published version, artifacts and projected event intact.
+                with repo._connect() as conn:
+                    changed = conn.execute("UPDATE job_runs SET output_refs_json='[]' WHERE workspace_id=? AND id=?",
+                                           ('local', job.id)).rowcount
+                    assert changed == 1
+                assert repo.job_records.get_job_run('local', job.id).output_refs == []
+                assert service.reconcile() == 0
+                waiting = ConversationRepository(repo.database_path).get_task_goal(goal_id)
+                assert waiting['status'] == 'waiting_unknown'
+                assert waiting['waiting_reason'] == 'read_original_request_result'
+            else:
+                assert service.reconcile() == 1 and service.reconcile() == 0
+                reopened = ConversationRepository(repo.database_path)
+                saved_goal = reopened.get_task_goal(goal_id)
+                assert saved_goal['status'] == 'production_completed'
+                assert saved_goal['production_result']['timeline_version_id'] == task.current_timeline_version_id
+                result = reopened.get_turn(saved_goal['current_turn_id'])
+                assert result['result']['response']['execution_status']['job']['id'] == job.id
+                assert '成片已生成' in result['assistant_text']
+                assert len(business.execution_sources(saved_goal)) == 1
         assert montage['script_id'] is None and montage['cues'] == []
         if other_source is not None:
             first, second = montage['clips']
@@ -369,6 +386,8 @@ def test_source_video_renders_requested_sound_without_script_or_narration(tmp_pa
             record, = [item for item in repo.execution_records.list_artifact_records('local', task_id)
                        if item.kind == 'rendered_video']
             assert record.logical_ref == montage['output_path']
+            assert record.logical_ref in finished.output_refs
+            assert record.logical_ref in version.snapshot['output_refs']
             assert record.sha256 == hashlib.sha256(output.read_bytes()).hexdigest()
         if replacement is not None:
             rendered = repo.timeline_records.get_timeline_version('local', task.current_timeline_version_id)
