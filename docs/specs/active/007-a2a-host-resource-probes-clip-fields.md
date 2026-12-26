@@ -60,21 +60,21 @@ verify_commands:
 ## 验收勾选清单
 
 - [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py` 全绿（0 failed，含原 3 组 `test_canvas_pair_declares_one_actual_largest_cpu_frame` 与新增双向断言）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/web/ AGENTS.md` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/ apps/web/ AGENTS.md` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+- [x] `STATIC_WIRING_CONFIRMED`：本轮 HEAD 与 origin/main 均为 `516ef6b71e2530e3c22a0106d690a330804c463c`。夹具与 `app/montage.py` 的默认值一致（`compositing='replace', layout=None`）。`picture_resources` 经 `render_picture_count` 调用 `track_picture_spans`，缺轨时仍由 `needs_composition` 严格读取片段属性。生产代码无变更。
+- [x] `RUNTIME_CALL_CONFIRMED`：本机 pytest 定向验证 4 项通过。三组普通片段均保留原帧尺寸与预算断言，缺少视频轨道的 `overlay` 片段在同一资源计算入口抛出 `ValueError`。
+- [ ] `REAL_INTERACTION_CONFIRMED`：未验证，本单仅调用后端资源计算方法，未操作真实预览界面。
+- [ ] `PERSISTED_EFFECT_CONFIRMED`：未验证，测试夹具在内存中构造，未写入或回读作品版本。
+- [ ] `REAL_OUTPUT_CONFIRMED`：未验证，未生成、播放或导出预览视频。
+- [ ] `END_TO_END_ACCEPTED`：未通过整文件测试，未验证云端 Backend native macOS 或端到端创作流程。
 
 ### 验证命令与结果
 
@@ -83,5 +83,13 @@ verify_commands:
   1. uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py
   2. uv --directory apps/api tool run ruff==0.15.7 check .
   3. corepack pnpm run check:docs
-结果：（施工后填写）
+  4. git diff --name-only origin/main -- apps/api/app/ apps/web/ AGENTS.md
+结果：
+  1. 47 failed, 100 passed, 5 errors。多处 psutil.boot_time() 调用 sysctl 被沙箱拒绝。
+     另有子进程信息为空、临时文件缺失等报错，未逐项归因。沙箱外执行申请未获批准。
+     同命令追加 -k 'canvas_pair_declares_one_actual_largest_cpu_frame or picture_resources_rejects_overlay_without_video_tracks' -v
+     选中 4 项，退出码 0。整文件仍须在允许读取 macOS 系统资源的环境复验。
+  2. All checks passed!（uv 使用临时目录和本机已缓存的 Ruff 0.15.7 离线运行）
+  3. 检查通过，退出码 0。
+  4. 输出为空。
 ```

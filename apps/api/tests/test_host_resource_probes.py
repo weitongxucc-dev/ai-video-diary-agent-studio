@@ -352,12 +352,24 @@ def test_canvas_pair_declares_one_actual_largest_cpu_frame(before, after, size):
     from app.media.picture_preview import PicturePreviewRenderer
 
     renderer = object.__new__(PicturePreviewRenderer)
-    plan = SimpleNamespace(aspect_ratio=before, clips=[SimpleNamespace(person_render_id=None)],
+    clip = SimpleNamespace(person_render_id=None, compositing='replace', layout=None)
+    plan = SimpleNamespace(aspect_ratio=before, clips=[clip],
                            graphic_overlays=[], duration_seconds=1)
     budget = replace(_render_budget(), max_width_px=1920, max_height_px=1080, max_pixel_seconds=1920 * 1080)
     resources = renderer.picture_resources(plan, {'aspect_ratio': after}, [plan], {'files': []}, budget)
     assert (resources['width_px'], resources['height_px']) == size
     assert not budget.exceeds_picture_limits(resources, resources['timeout_seconds'])
+
+
+def test_picture_resources_rejects_overlay_without_video_tracks():
+    from app.media.picture_preview import PicturePreviewRenderer
+
+    renderer = object.__new__(PicturePreviewRenderer)
+    clip = SimpleNamespace(person_render_id=None, compositing='overlay', layout=None)
+    plan = SimpleNamespace(aspect_ratio='9:16', clips=[clip], graphic_overlays=[], duration_seconds=1)
+    budget = replace(_render_budget(), max_width_px=1920, max_height_px=1080, max_pixel_seconds=1920 * 1080)
+    with pytest.raises(ValueError):
+        renderer.picture_resources(plan, {'aspect_ratio': '16:9'}, [plan], {'files': []}, budget)
 
 
 @pytest.mark.parametrize("running", [False, True])
