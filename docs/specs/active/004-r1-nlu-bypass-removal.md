@@ -388,10 +388,11 @@ PYTHON="$PWD/apps/api/.venv/bin/python" && cd /tmp/pilchard-baseline/apps/api &&
 
 **Tab 2 最终复审记录（2026-12-26）**　方案 A 选项 1 通过只读复审。送审版本的本地实跑记录为执行及接续 117/117、保护接口 32/32、定点授权 105/105、来源与目标 37/37、SDK 桥 123/123、CLI 84/84，Ruff、Web 契约与文档检查通过。复审结论不扩大上述证据范围。
 
+**复审后补记**　[PR #525 首轮](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/actions/runs/51903784879) 以 #524 的 Linux 报告和运行 `51734222337` 的 macOS 报告为对照，新增 13 项。按授权在 `task_business.py` 延后读取采用身份，保留取消工具入口授权、原作业绑定与选声回执核验，在 `script_draft_use_case.py` 认领或回放确认前检查委托。原 12 文件合跑 291 通过，新增节点中 11 项本地通过。手机模拟助手未登记本轮委托的两个参数化用例仍为 409，按主理人决定保留待处理，不改夹具、不放宽权限。扩展复跑另命中前述 41 项中的选声回执 `receipt failure`，与 #524 相同。以上补丁不计入此前 Tab 2 PASS。
+
 ### 备注（待合入归档时写入 lessons-inbox.md）
 
 - 后台取消异步撤权回调未验证。已有取消用例检查拒绝和作业状态，不能据此推断最终撤权回调已触达。
-
 - Tab 2 候选 1：授权覆盖回归——拆除 NLU 旁路时曾误删「类型化授权状态」校验，须核对精确来源输入已落盘的结构化理解与制作委托，严禁退回中文正则。
 - Tab 2 候选 2：`apps/api/app/assistant_goal_continuation.py:315-320` 的 `resume_creation_request.validate_instruction` 停止/继续正则仍为活路径（resume 流程），已划出至 004-r1b 残留清单。
 - Tab 2 候选 3：施工单证据栏口径失实——6 级证据链须按真实异常类型与真实测试文件数如实填写，不得写满「已清净」或把已删除文件算入运行数。

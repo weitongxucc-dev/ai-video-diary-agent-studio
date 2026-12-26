@@ -323,6 +323,12 @@ class TaskBusiness:
             check_version=check_version or operation=='continue_task_quality_check')
         invocation.owner_entered=True
         origin = {**origin, 'assistant_turn_id': binding['turn_id']}
+        if operation == 'cancel_creation_execution':
+            # Authorize the tool call before dispatch. The cancellation owner
+            # separately checks the original job and the latest job before runtime.
+            self._adoption_origin(origin, False, ws=task.workspace_id, task_id=task.id,
+                member_id=goal.get('member_id') or actor.user_id or actor.member_id,
+                turn_id=goal.get('current_turn_id'))
         if operation == 'run_semantic_trim':
             return self._run_semantic_trim(task, actor, goal, origin, arguments['payload'], guard, deadline_monotonic)
         value=self.execute(operation,arguments,actor,task,goal,origin,sealed,guard)
@@ -658,11 +664,12 @@ class TaskBusiness:
         if operation=='read_task_media_jobs':
             return self.media_jobs_list(task,actor,cursor=args.get('cursor'),limit=args.get('limit',20))
 
-        member_id = goal.get('member_id') or actor.user_id or actor.member_id
+        def adoption_member_id():
+            return (goal or {}).get('member_id') or actor.user_id or actor.member_id
 
         def reread_origin(draft_only):
             return self._adoption_origin(origin, draft_only, ws=ws, task_id=task_id,
-                member_id=member_id, turn_id=goal.get('current_turn_id'))
+                member_id=adoption_member_id(), turn_id=(goal or {}).get('current_turn_id'))
 
         if operation in {'select_narration_voice','read_narration_voice_request'}:
             member=actor.user_id or actor.member_id
@@ -670,8 +677,19 @@ class TaskBusiness:
                 return self.production.narration_voice_selection.get_creation_task_narration_voice_selection(ws,task_id,args['request_id'],member_id=member)
             from app.schemas import CreationTaskNarrationVoiceSelectionRequest
             payload=CreationTaskNarrationVoiceSelectionRequest.model_validate(args['payload'])
-            reread_origin(False)
-            return self.execution.select_narration_voice(runtime_for=self.runtime,actor=actor,write_guard=guard,
+            turn_id = (goal or {}).get('current_turn_id')
+            if turn_id:
+                reread_origin(False)
+
+            def voice_runtime():
+                # The owner replays a fingerprint-matched receipt without runtime.
+                # An unbound request must never proceed to a new selection.
+                runtime = self.runtime()
+                if not turn_id:
+                    raise TaskBusinessRejected('本轮没有当前有效的制作委托，不能选声。', kind='conflict')
+                return runtime
+
+            return self.execution.select_narration_voice(runtime_for=voice_runtime,actor=actor,write_guard=guard,
                 workspace_id=ws,task_id=task_id,member_id=member,
                 **{**payload.model_dump(exclude={'assistant_turn_id'}),'request_id':str(payload.request_id)})
         if operation in {'read_edit_control_context', 'preview_edit_selection', 'discard_edit_proposal'}:
@@ -903,7 +921,6 @@ class TaskBusiness:
                 if operation=='patch_script_sections':
                     payload=CreationTaskScriptSectionsPatchRequest.model_validate(args['payload'])
                     return case.patch(ws,task_id,args['script_id'],payload,**common)
-                reread_origin(False)
                 payload=CreationTaskScriptConfirmSavedRequest.model_validate({**args['payload'],'adoption_kind':'delegated_system'})
                 return case.confirm_saved(ws,task_id,args['script_id'],payload,**common)
             except ScriptWindowConflict as exc:
@@ -922,7 +939,7 @@ class TaskBusiness:
             payload=CreationTaskScriptConfirmRequest.model_validate(args['payload'])
             reread_origin(False)
             payload=payload.model_copy(update={'adoption_kind':'delegated_system'})
-            adopted,_script=self.script_case(actor).confirm(ws,task_id,args['script_id'],payload,member_id=member_id,
+            adopted,_script=self.script_case(actor).confirm(ws,task_id,args['script_id'],payload,member_id=adoption_member_id(),
                 origin=origin,write_guard=guard)
             return self.script_facts(ws,adopted)
         if operation=='generate_creation_task_topics':
@@ -931,7 +948,7 @@ class TaskBusiness:
             payload=CreationTaskTopicConfirmRequest.model_validate(args['payload'])
             reread_origin(False)
             task,_=self.production.topic_records.confirm_topic_candidate(ws,task_id,args['candidate_id'],title=payload.title,
-                adoption_kind='delegated_system',verified_owner_user_id=member_id,write_guard=guard)
+                adoption_kind='delegated_system',verified_owner_user_id=adoption_member_id(),write_guard=guard)
             return self.topic_facts(ws,task)
         if operation in {'start_creation_execution','resume_creation_execution','cancel_creation_execution'}:
             return self.execute_creation(operation,args,actor,task,goal,origin,guard)
@@ -1039,15 +1056,15 @@ class TaskBusiness:
 
     def execute_creation(self, operation,args,actor,task,goal,origin,guard):
         ws,task_id=task.workspace_id,task.id
-        member_id = goal.get('member_id') or actor.user_id or actor.member_id
-        self._adoption_origin(origin, False, ws=ws, task_id=task_id,
-            member_id=member_id, turn_id=goal.get('current_turn_id'))
         if operation=='cancel_creation_execution':
             sources=self.execution_sources(goal)
             if not sources or self.execution.execution.latest(ws,task_id).id!=sources[-1].job_id:
                 raise TaskBusinessRejected('当前可停止作业不是原目标绑定的作业')
             runtime=self.runtime()
             return self.execution.cancel(ws,task_id,actor,runtime,verify_media=False,write_guard=guard)
+        member_id = goal.get('member_id') or actor.user_id or actor.member_id
+        self._adoption_origin(origin, False, ws=ws, task_id=task_id,
+            member_id=member_id, turn_id=goal.get('current_turn_id'))
         source_receipt = adopted_source_delivery_receipt(self.production, self.conversations, goal)
         if source_receipt is not None:
             delivery_intent = source_receipt['delivery_intent']

@@ -404,6 +404,9 @@ class ScriptDraftUseCase:
                                       reread_origin=reread_origin,write_guard=write_guard),write_guard)
 
     def confirm_saved(self, workspace_id, task_id, script_id, payload, *, member_id, instruction_origin=None, reread_origin=None, write_guard=None):
+        # Check the current delegation before claiming or replaying a confirmation.
+        if instruction_origin is not None and (reread_origin is None or instruction_origin != reread_origin(False)):
+            raise ScriptDraftRejected(status_code=409, detail="本轮要求已变化，文案未确认。")
         return self._claimed_window_operation('confirm',workspace_id,task_id,script_id,payload,member_id,
             lambda:self._confirm_saved(workspace_id,task_id,script_id,payload,member_id=member_id,instruction_origin=instruction_origin,
                                        reread_origin=reread_origin,write_guard=write_guard),write_guard)
