@@ -8,9 +8,24 @@ import { commandArgs } from './frontmatter.mjs';
 export const hash = value => createHash('sha256').update(value).digest('hex');
 export const maxBuffer = 64 * 1024 * 1024;
 
-export function git(cwd, ...args) {
-  return execFileSync('git', args, { cwd, maxBuffer, encoding:'utf8', stdio:['ignore','pipe','pipe'],
+function gitOutput(cwd, args, limit) {
+  return execFileSync('git', args, { cwd, maxBuffer:limit, encoding:'utf8', stdio:['ignore','pipe','pipe'],
     env:{ ...process.env, GIT_OPTIONAL_LOCKS:'0', GIT_LITERAL_PATHSPECS:args[0] === 'add' ? '1' : '0' } });
+}
+
+export function git(cwd, ...args) {
+  return gitOutput(cwd,args,maxBuffer);
+}
+
+// Only display previews may use partial stdout. Fingerprints and writes always use git().
+export function gitPreview(cwd, bytes, ...args) {
+  const limit = 2 * bytes + 1; // Even after CRLF normalization the excerpt will show a notice.
+  try {
+    return gitOutput(cwd,args,limit);
+  } catch (error) {
+    if (error.code !== 'ENOBUFS' || Buffer.byteLength(error.stdout ?? '') < limit) throw error;
+    return error.stdout;
+  }
 }
 
 export function knownFailures(cwd, spec) {
@@ -53,11 +68,12 @@ export function protectedFiles(cwd) {
   return result;
 }
 
-function statusPaths(records, errors) {
+function statusPaths(records, errors, untracked) {
   const files = [];
   for (let i = 0; i < records.length; i++) {
     const code = records[i].slice(0,2);
     const path = records[i].slice(3);
+    if (code === '??') untracked.add(path);
     if (/U|AA|DD/.test(code)) errors.push({ path, reason:'unmerged' });
     files.push(path);
     // In -z porcelain, destination comes first and source is a separate NUL record.
@@ -66,7 +82,7 @@ function statusPaths(records, errors) {
   return files;
 }
 
-export function snapshot({cwd, spec, base, protectedBase}) {
+export function snapshot({cwd, spec, base, protectedBase}, previewUntracked) {
   const errors = [];
   const protectedNow = protectedFiles(cwd);
   if (protectedBase) {
@@ -76,7 +92,8 @@ export function snapshot({cwd, spec, base, protectedBase}) {
   }
   const status = paths(git(cwd,'status','--porcelain=v1','-uall','-z','--ignore-submodules=none'))
     .filter(line => !line.startsWith('?? .tmp/agent-loop/'));
-  const dirty = [...new Set(statusPaths(status,errors))].sort();
+  const untracked = new Set();
+  const dirty = [...new Set(statusPaths(status,errors,untracked))].sort();
   const changed = paths(git(cwd,'diff','--name-only','--no-renames','-z',base,'--'));
   const files = [...new Set([...dirty, ...changed])].sort();
   const head = git(cwd,'rev-parse','HEAD').trim();
@@ -98,11 +115,23 @@ export function snapshot({cwd, spec, base, protectedBase}) {
     if (reason) errors.push({path,reason});
     // Git diff excludes untracked contents, and status alone misses same-name rewrites.
     contents.update(JSON.stringify([path,stat?.mode,stat?.isSymbolicLink() ? readlinkSync(full) : null]));
-    if (stat?.isFile() && !reason) contents.update(hash(readFileSync(full)));
+    if (stat?.isFile() && !reason) {
+      const data = readFileSync(full);
+      contents.update(hash(data));
+      if (untracked.has(path)) previewUntracked?.(path,data);
+    }
   }
   const contentHash = contents.digest('hex');
   return { head, branch, dirty, files, errors, protectedNow, contentHash,
     fingerprint:digest.update(contentHash).digest('hex') };
+}
+
+export function requireSame(ctx, state, previewUntracked) {
+  const current = snapshot(ctx,previewUntracked);
+  if (current.errors.length || current.fingerprint !== state.approved) {
+    throw new Error('Worktree changed after verification: ' + JSON.stringify(current.errors));
+  }
+  return current;
 }
 
 function parseFailures(output) {
@@ -117,7 +146,7 @@ function parseFailures(output) {
     if (line === '---') tapDiagnostic = true;
     if (line === '...') tapDiagnostic = false;
     if (tapDiagnostic && /^\s+/.test(raw)) continue;
-    if (line === '✖ failing tests:') continue;
+    if (line === '✖ failing tests:' || /^✖\s+\d+\s+problems?\s+\(/.test(line)) continue;
 
     // Only top-level pytest markers are structural. Collection errors have no test ID.
     if (/^(?:FAILED|ERROR)(?:$|\s*:|\s+collecting\b|\s*$)/.test(raw) || /^INTERNALERROR\b/.test(raw)) {
@@ -155,18 +184,26 @@ export function failureIds(output) {
 
 export function verify(ctx) {
   const reports = [];
-  for (const command of ctx.spec.verify_commands) {
+  const commands = ctx.spec.verify_commands;
+  for (const [index,command] of commands.entries()) {
     const [program,...args] = commandArgs(command);
+    const label = `GATE ${index + 1}/${commands.length} ${command}`;
+    process.stderr.write(label + '\n');
+    const start = performance.now();
     const result = spawnSync(program,args,{cwd:ctx.cwd,encoding:'utf8',maxBuffer});
-    const output = result.stdout + '\n' + result.stderr;
-    const {ids, unresolved} = parseFailures(output);
-    const added = ids.filter(id => !ctx.known.includes(id));
-    const failed = !!result.error || !!result.signal || added.length > 0 ||
-      (result.status !== 0 && (!ids.length || unresolved.length > 0));
-    const report = {command, exit:result.status, ids, added, unresolved, failed};
-    if (failed) report.detail = result.error?.message || result.signal || output.slice(-2000);
+    const report = {command, exit:result.status, ids:[], added:[], unresolved:[], failed:false};
+    if (result.error || result.signal || result.status !== 0) {
+      const output = result.stdout + '\n' + result.stderr;
+      const {ids, unresolved} = parseFailures(output);
+      const added = ids.filter(id => !ctx.known.includes(id));
+      const failed = !!result.error || !!result.signal || added.length > 0 || !ids.length || unresolved.length > 0;
+      Object.assign(report,{ids, added, unresolved, failed});
+      if (failed) report.detail = result.error?.message || result.signal || output.slice(-2000);
+    }
+    const outcome = report.failed ? 'FAIL' : report.exit === 0 ? 'PASS' : 'KNOWN';
+    process.stderr.write(`${label} ${outcome} ${Math.round(performance.now() - start)}ms\n`);
     reports.push(report);
-    if (failed) break;
+    if (report.failed) break;
   }
   return reports;
 }

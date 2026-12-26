@@ -96,23 +96,23 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `node --test scripts/agent-loop.test.mjs` 全部通过（既有 52 项 + 新增 4 类单测，0 failed / 0 skipped）
+- [x] `node --test scripts/agent-loop.test.mjs` 全部通过（既有 52 项 + 新增 4 类共 17 项，0 failed / 0 skipped）
 - [ ] `node --test scripts/yaohe.test.mjs` 全部通过（84 passed）
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `node scripts/agent-loop.mjs --spec docs/specs/active/009-t2-agent-loop-v1-1.md --dry-run` 通过且不产生 `.tmp/`
-- [ ] `git diff --name-only origin/main -- apps/ AGENTS.md docs/README.md package.json pnpm-lock.yaml` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `node scripts/agent-loop.mjs --spec docs/specs/active/009-t2-agent-loop-v1-1.md --dry-run` 通过且不产生 `.tmp/`
+- [x] `git diff --name-only origin/main -- apps/ AGENTS.md docs/README.md package.json pnpm-lock.yaml` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。桩 CLI + 临时 Git 仓库仅证明编排机制与状态机接线，不得据此勾选真实运行持久化（`PERSISTED_EFFECT_CONFIRMED`）及以上层级。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+- [x] `STATIC_WIRING_CONFIRMED`：`gate.mjs` 按退出结果分流，`loop.mjs` 与 `state.mjs` 校验续跑授权，`runners.mjs` 从受检快照提取新文件预览，摘要含截断标记最多 24 KiB、600 行。
+- [x] `RUNTIME_CALL_CONFIRMED`：临时仓库和桩 CLI 记录显示升级时施工、验证、审查均未重跑，篡改与越权续跑被拒绝。已验证进度走 stderr、stdout 两段式 JSON 可解析，以及摘要截断与密钥排除。
+- [ ] `REAL_INTERACTION_CONFIRMED`：未调用真实施工或审查引擎，未核验实际费用。
+- [ ] `PERSISTED_EFFECT_CONFIRMED`：未改动真实断点，临时仓库的断点与提交回读仅验证状态机。
+- [ ] `REAL_OUTPUT_CONFIRMED`：未向真实远端推送或建 PR。
+- [ ] `END_TO_END_ACCEPTED`：曜核 CLI 回归受本机监听权限阻塞，真实跨引擎审查与远端发布未验证。
 
 ### 验证命令与结果
 
@@ -121,5 +121,9 @@ verify_commands:
   1. node --test scripts/agent-loop.test.mjs
   2. node --test scripts/yaohe.test.mjs
   3. corepack pnpm run check:docs
-结果：（施工后填写）
+第 1 轮，weitongxucc-dev/dugong，HEAD 与 origin/main 均为 1db6986325da5eb6dc9cb5974d1b495e69e1b61b
+  1. Node v22.23.2，69 passed / 0 failed / 0 skipped，含原限流禁提权与静态安全扫描。
+  2. 1 passed / 83 failed。沙箱拒绝测试服务监听 127.0.0.1（listen EPERM），沙箱外运行审批请求失败，待有监听权限的环境复验。
+  3. exit 0，链接、锚点、归档隔离、登记、体积和 .env 检查均通过。
+  预演 exit 0，JSON 列出 7 个授权文件，createPR 为 false，执行前后均无 .tmp/。
 ```
