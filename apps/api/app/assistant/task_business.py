@@ -12,7 +12,6 @@ from app.assistant.adopted_source_delivery import adopted_source_delivery_receip
 from app.assistant.task_business_errors import TaskBusinessRejected, TaskOperationRejected, TaskInvocation
 from app.assistant.knowledge_reference import KnowledgeReferenceUnavailable
 from app.assistant.script_generation_policy import SCRIPT_GENERATION_OPERATIONS, is_script_generation
-from app.creation.intent_use_case import CreationIntentUseCase
 from app.assistant.material_reads import MATERIAL_READ_OPERATIONS, read_goal_materials
 from app.assistant.material_tool_selection import material_tool_selection
 from app.assistant.visual_templates import VISUAL_TEMPLATE_OPERATIONS, visual_template_operation
@@ -658,12 +657,20 @@ class TaskBusiness:
             return self.request_result(task,actor,args['request_id'],args.get('phase','preview'))
         if operation=='read_task_media_jobs':
             return self.media_jobs_list(task,actor,cursor=args.get('cursor'),limit=args.get('limit',20))
+
+        member_id = goal.get('member_id') or actor.user_id or actor.member_id
+
+        def reread_origin(draft_only):
+            return self._adoption_origin(origin, draft_only, ws=ws, task_id=task_id,
+                member_id=member_id, turn_id=goal.get('current_turn_id'))
+
         if operation in {'select_narration_voice','read_narration_voice_request'}:
             member=actor.user_id or actor.member_id
             if operation=='read_narration_voice_request':
                 return self.production.narration_voice_selection.get_creation_task_narration_voice_selection(ws,task_id,args['request_id'],member_id=member)
             from app.schemas import CreationTaskNarrationVoiceSelectionRequest
             payload=CreationTaskNarrationVoiceSelectionRequest.model_validate(args['payload'])
+            reread_origin(False)
             return self.execution.select_narration_voice(runtime_for=self.runtime,actor=actor,write_guard=guard,
                 workspace_id=ws,task_id=task_id,member_id=member,
                 **{**payload.model_dump(exclude={'assistant_turn_id'}),'request_id':str(payload.request_id)})
@@ -869,6 +876,7 @@ class TaskBusiness:
             return read_goal_materials(self.production, self.authorizations, actor, task_id,
                 operation, args, material_facts=self.material_facts, sealed=sealed,
                 montage_edits=self.exact_case_for().metadata if operation == 'read_clip_candidates' else None)
+
         if operation in {'start_script_window','patch_script_sections','confirm_saved_script','read_script_window_request'}:
             from app.schemas import (CreationTaskScriptWindowStartRequest, CreationTaskScriptSectionsPatchRequest,
                                      CreationTaskScriptConfirmSavedRequest)
@@ -884,7 +892,9 @@ class TaskBusiness:
                         raise ValueError('include_input须为布尔值')
                     return case.window_request_result(ws,task_id,str(UUID(args['request_id'])),operation=args['operation'],
                         script_id=args.get('script_id'),include_input=args.get('include_input',False),**common)
-                common.update(instruction_origin=origin,reread_origin=lambda draft_only:self._adoption_origin(origin,draft_only),write_guard=guard)
+                common.update(instruction_origin=origin,
+                    reread_origin=reread_origin,
+                    write_guard=guard)
                 if operation=='start_script_window':
                     payload=CreationTaskScriptWindowStartRequest.model_validate(args['payload'])
                     if generation:
@@ -893,7 +903,7 @@ class TaskBusiness:
                 if operation=='patch_script_sections':
                     payload=CreationTaskScriptSectionsPatchRequest.model_validate(args['payload'])
                     return case.patch(ws,task_id,args['script_id'],payload,**common)
-                self._adoption_origin(origin,False)
+                reread_origin(False)
                 payload=CreationTaskScriptConfirmSavedRequest.model_validate({**args['payload'],'adoption_kind':'delegated_system'})
                 return case.confirm_saved(ws,task_id,args['script_id'],payload,**common)
             except ScriptWindowConflict as exc:
@@ -905,22 +915,23 @@ class TaskBusiness:
         if operation=='save_assistant_script_draft':
             payload=CreationTaskScriptDraftRequest.model_validate(args['payload'])
             return self.script_case(actor).save(ws,task_id,payload,instruction_origin=origin,
-                reread_origin=lambda draft_only:self._adoption_origin(origin,draft_only),write_guard=guard,
-                source_binding={"turn_id":goal["current_turn_id"],"input_id":goal.get("source_input_id"),"input_turn_id":goal.get("source_input_turn_id")})
+                reread_origin=reread_origin,
+                write_guard=guard,
+                source_binding={"turn_id":goal.get('current_turn_id'),"input_id":goal.get("source_input_id"),"input_turn_id":goal.get("source_input_turn_id")})
         if operation=='confirm_creation_task_script':
             payload=CreationTaskScriptConfirmRequest.model_validate(args['payload'])
-            self._adoption_origin(origin,False)
+            reread_origin(False)
             payload=payload.model_copy(update={'adoption_kind':'delegated_system'})
-            adopted,_script=self.script_case(actor).confirm(ws,task_id,args['script_id'],payload,member_id=goal['member_id'],
+            adopted,_script=self.script_case(actor).confirm(ws,task_id,args['script_id'],payload,member_id=member_id,
                 origin=origin,write_guard=guard)
             return self.script_facts(ws,adopted)
         if operation=='generate_creation_task_topics':
             return self.generate_topics(ws,task,guard)
         if operation=='confirm_creation_task_topic':
             payload=CreationTaskTopicConfirmRequest.model_validate(args['payload'])
-            self._adoption_origin(origin,False)
+            reread_origin(False)
             task,_=self.production.topic_records.confirm_topic_candidate(ws,task_id,args['candidate_id'],title=payload.title,
-                adoption_kind='delegated_system',verified_owner_user_id=goal['member_id'],write_guard=guard)
+                adoption_kind='delegated_system',verified_owner_user_id=member_id,write_guard=guard)
             return self.topic_facts(ws,task)
         if operation in {'start_creation_execution','resume_creation_execution','cancel_creation_execution'}:
             return self.execute_creation(operation,args,actor,task,goal,origin,guard)
@@ -1002,17 +1013,35 @@ class TaskBusiness:
             raise TaskOperationRejected({'reason':exc.detail},kind={403:'forbidden',404:'not_found',
                 409:'conflict',422:'invalid_input',503:'unavailable'}.get(exc.status_code,'conflict')) from exc
 
-    @staticmethod
-    def _adoption_origin(origin,draft_only):
+    def _adoption_origin(self, origin, draft_only, *, ws=None, task_id=None, member_id=None, turn_id=None):
+        from app.creation.intent_use_case import CreationIntentUseCase, read_current_request_intent
         if is_script_generation(origin) and not draft_only:
             raise TaskBusinessRejected('生成按钮不能升级为采用授权')
         if not draft_only:
-            CreationIntentUseCase.reject_discussion_only_input(origin['raw_command'])
+            if ws is None or task_id is None:
+                raise TaskBusinessRejected('本轮没有当前有效的制作委托，不能采用或覆盖。', kind='conflict')
+            try:
+                task = self.production.task_records.get_creation_task(ws, task_id)
+                plan = self.production.plan_records.get_creation_plan(ws, task.plan_id)
+            except KeyError as exc:
+                raise TaskBusinessRejected('原任务不存在，不能采用或覆盖。') from exc
+            with self.production._connect() as conn:
+                current_request_intent = read_current_request_intent(conn, workspace_id=ws,
+                    member_id=member_id, turn_id=turn_id, input_id=origin.get("input_id"))
+            plan_intent = CreationIntentUseCase.effective_plan_delegation(plan)
+            if not CreationIntentUseCase.current_turn_delegation(origin, plan_intent=plan_intent,
+                    current_request_intent=current_request_intent):
+                if ((origin.get('context') or {}).get('source_kind') == 'business_event'
+                        and not CreationIntentUseCase.production_delegation(plan_intent)):
+                    raise TaskBusinessRejected('原任务没有可继续使用的制作委托。')
+                raise TaskBusinessRejected('本轮没有当前有效的制作委托，不能采用或覆盖。', kind='conflict')
         return origin
 
     def execute_creation(self, operation,args,actor,task,goal,origin,guard):
         ws,task_id=task.workspace_id,task.id
-        self._adoption_origin(origin,False)
+        member_id = goal.get('member_id') or actor.user_id or actor.member_id
+        self._adoption_origin(origin, False, ws=ws, task_id=task_id,
+            member_id=member_id, turn_id=goal.get('current_turn_id'))
         if operation=='cancel_creation_execution':
             sources=self.execution_sources(goal)
             if not sources or self.execution.execution.latest(ws,task_id).id!=sources[-1].job_id:
@@ -1030,7 +1059,7 @@ class TaskBusiness:
         runtime=execution_runtime_before_submit(self.runtime)
         if args.get('assistant_turn_id') not in {None,goal.get('current_turn_id')}:
             raise ValueError('制作请求不能绑定其他助手回合')
-        source={"workspace_id":ws,"task_id":task_id,"member_id":goal['member_id'],
+        source={"workspace_id":ws,"task_id":task_id,"member_id":member_id,
             "assistant_turn_id":goal.get('current_turn_id'),"conversation_id":goal['conversation_id'],
             "expected_timeline_version_id":task.current_timeline_version_id,
             "expected_timeline_sequence":goal['target_snapshot'].get('timeline_sequence',0),
@@ -1047,7 +1076,7 @@ class TaskBusiness:
                 result=self.execution.resume(ws,task_id,actor,runtime,verify_media=False,write_guard=guard,execution_source=source)
             from fastapi.encoders import jsonable_encoder
             result=jsonable_encoder(result)
-            recorded=self.conversations.record_task_execution(source['assistant_turn_id'],ws,goal['member_id'],task_id,result,
+            recorded=self.conversations.record_task_execution(source['assistant_turn_id'],ws,member_id,task_id,result,
                 current_source=True,input_id=source.get('input_id'))
             if not recorded:
                 raise ValueError('原制作结果尚未回填到当前输入')

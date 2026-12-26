@@ -159,8 +159,8 @@ def test_home_response_and_live_replay_register_the_same_actual_tasks(client_sta
 
 
 
-def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(client_state, monkeypatch):
-    """Three bounded metadata scenarios, no SDK/model or production execution."""
+def test_home_saved_request_planning_continues_and_handles_second_unavailable(client_state, monkeypatch):
+    """Two bounded metadata scenarios, no SDK/model or production execution."""
     from app.assistant.failures import AssistantUnavailable
     c = client_state
     monkeypatch.setattr(main, "_workspace_settings_for", lambda _: Settings(deepseek_api_key="test-only"))
@@ -168,8 +168,8 @@ def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(clie
     monkeypatch.setattr(TaskTurnHTTPAdapter, "input_delivery", lambda *_: None)
     monkeypatch.setattr(main, "_wake_assistant_continuations", Mock())
     request = Request({"type": "http", "headers": [(key.lower().encode(), value.encode()) for key, value in c.alice.items()]})
-    for mode in ("continue", "save_only", "second_unavailable"):
-        message = "请制作1条玉米介绍视频，文案和剪辑由你完成。" + ("只先保存，不要规划方案。" if mode == "save_only" else "")
+    for mode in ("continue", "second_unavailable"):
+        message = "请制作1条玉米介绍视频，文案和剪辑由你完成。"
         chat = c.conversations.create("request-test", c.member.member_id, "home", "home", mode)
         c.conversations.save_draft(chat["id"], "request-test", c.member.member_id, message, 0)
         calls, original = [], []
@@ -198,7 +198,7 @@ def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(clie
         payload = WorkspaceAssistantPlanTurnRequest(conversation_id=chat["id"], message=message,
             client_request_id=uuid4(), expected_draft_version=1)
         response = main._home_plan_http_adapter().execute(request, payload, None)
-        assert len(calls) == (1 if mode == "save_only" else 2)
+        assert len(calls) == 2
         assert response.creation_request.id == original[0]["id"]
         saved = c.conversations.get_turn(str(response.turn_id))
         assert saved["status"] == "completed"
@@ -215,10 +215,10 @@ def test_home_saved_request_planning_keeps_save_only_and_second_unavailable(clie
         else:
             assert response.creation_request.current_window is None
             assert response.creation_request.status == "awaiting_plan"
-            assert ("制作目标已保存，当前这组方案尚未完成。" in response.reply) == (mode == "second_unavailable")
+            assert "制作目标已保存，当前这组方案尚未完成。" in response.reply
         replay = main._home_plan_http_adapter().execute(request, payload, None)
         assert replay.model_dump(mode="json") == response.model_dump(mode="json")
-        assert len(calls) == (1 if mode == "save_only" else 2)
+        assert len(calls) == 2
     assert c.repository.task_records.list_creation_tasks("request-test") == []
 
 

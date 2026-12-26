@@ -166,15 +166,12 @@ def creation_number(value: str) -> int:
 
 
 def explicit_creation_constraints(goal: str) -> tuple[int | None, int | None]:
-    from app.creation.intent_use_case import CreationIntentUseCase
     number = r"[0-9零〇一二两三四五六七八九十百千万]+"
     count = re.search(rf"({number})\s*(?:条|个|支)(?:短)?视频|(?:做|制作|生成|剪成)\s*({number})\s*(?:条|个|支)(?!镜头)", goal)
     duration = re.search(rf"(?:每条|每个|每支)(?:视频)?(?:为|做成|时长|要|控制在|长|约|大约|是|的|\s)*({number})\s*(分钟|秒钟|秒)", goal)
     if duration is None:
         duration = re.search(rf"(?:做成|制作|剪成)(?:一(?:个|条))?\s*({number})\s*(分钟|秒钟|秒)(?:的)?(?:短)?视频", goal)
     count_value = creation_number(next(value for value in count.groups() if value)) if count else None
-    if count_value is None and CreationIntentUseCase.is_bilingual_variant_goal(goal):
-        count_value = 2
     duration_value = creation_number(duration[1]) * (60 if duration[2] == "分钟" else 1) if duration else None
     return count_value, duration_value
 
@@ -252,14 +249,6 @@ class CreationRequestWorkflowUseCase:
         if re.search(r"(?:不限制|不限|不按|无需).{0,4}(?:今天|今日)", goal):
             scope = "workspace_library"
         relation = "single" if payload.target_count == 1 else payload.output_relation
-        if payload.assistant_turn_id is not None and payload.target_count > 1:
-            from app.creation.intent_use_case import CreationIntentUseCase
-            explicit_relation = ("series" if re.search(r"系列|分集", goal) else
-                "variants" if CreationIntentUseCase.is_bilingual_variant_goal(goal) or re.search(r"同(?:一|一个)?主题.{0,12}(?:版本|风格)|不同版本", goal) else
-                "different_topics" if re.search(r"不同主题|各自主题|多个主题", goal) else None)
-            if explicit_relation is not None and relation not in {None, explicit_relation}:
-                raise CreationRequestWorkflowRejected(status_code=409, detail="多条视频的关系与用户原句不一致，没有保存错误的方案。")
-            relation = explicit_relation
         values = dict(payload.requirements)
         values.update(goal=goal, target_count=1)
         if payload.intent is not None:
@@ -393,12 +382,6 @@ class CreationRequestWorkflowUseCase:
 
     def confirm(self, request_id: str, window_id: str, payload: ConfirmWindow):
         from app.creation.intent_use_case import CreationIntentUseCase
-        if payload.adoption_kind == "delegated_system" and payload.assistant_turn_id is not None:
-            _turn, message, _input = (yield ReadInput(payload.assistant_turn_id))
-            try:
-                CreationIntentUseCase.reject_discussion_only_input(message)
-            except ValueError as exc:
-                raise CreationRequestWorkflowRejected(status_code=409, detail=str(exc)) from exc
         current = (yield ReadOwnedRequest(request_id))
         window = current["current_window"]
         if current["requirements"].get("creation_intent", {}).get("kind") == "discussion":
@@ -437,7 +420,11 @@ class CreationRequestWorkflowUseCase:
                         request_id=request_id, window_id=window_id, plan_id=frozen["id"],
                         expected_input_fingerprint=frozen["preflight_fingerprint"], current_input_fingerprint=live.preflight_fingerprint)
         if payload.adoption_kind == "delegated_system" and payload.assistant_turn_id is not None:
-            (yield ReadInput(payload.assistant_turn_id))
+            current_state = (yield ReadInput(payload.assistant_turn_id))
+            request_key = current_state.active["input_id"] if current_state.active else current_state.turn["id"]
+            if str(request_key) != str(current["request_key"]):
+                raise conflict("creation_window_input_conflict", "当前输入已变化，不能沿旧输入采用旧窗口。",
+                    "读取当前制作目标，核对新要求后重新规划或采用当前窗口。", request_id=request_id, window_id=window_id)
         reader = yield ReadReader()
         owner, diagnostic = reader.user_id, reader.local_diagnostic
         try:

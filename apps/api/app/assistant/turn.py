@@ -23,8 +23,6 @@ from app.assistant.model_context import (
     enrich_prompt, final_output_continuation, memory_message, output_continuation_context, task_message, task_stage_guidance,
 )
 from app.assistant.section_revision_evidence import has_referenced_shot
-from app.assistant.subtitle_completion import standalone_subtitle_context
-from app.assistant.provider_catalog import LEGACY_CLOUD_PROVIDERS
 
 def run_turn(
     settings: Settings,
@@ -179,7 +177,6 @@ def run_turn(
 
     model_message = message
     task_context = None
-    subtitle_only = False
     memory_facts = None
     try:
         if caller_user_id:
@@ -201,14 +198,6 @@ def run_turn(
                 if control.is_stopped(turn_id):
                     control.forget(turn_id)
                     raise AssistantStopped("assistant turn stopped during task preflight")
-            # A verified, self-contained replacement needs no old work history.
-            # Follow-ups, attachments and continuations always use the full view.
-            if (settings.effective_llm_provider in LEGACY_CLOUD_PROVIDERS and turn_id and source_binding
-                    and source_binding.get("turn_id") == turn_id and source_binding.get("task_id") == task_id
-                    and not any((selected_refs, selected_references, pdfs, videos, inline_knowledge,
-                                 material_selection, knowledge_reference, profile_reference, creation_request,
-                                 continuation_policy, continuation_context, source_binding.get("input_id")))):
-                subtitle_only = standalone_subtitle_context(message, facts, task_version)
             bind_task_capabilities(env, facts)
             prompt += task_stage_guidance(facts)
             if not final_output:
@@ -229,7 +218,7 @@ def run_turn(
             "modelId": model, "modelProvider": settings.effective_llm_provider,
             "modelConnectionOrigin": settings.llm_connection_origin,
             **({"thinkingLevel": settings.llm_thinking_level} if settings.llm_thinking_level is not None else {}),
-            "taskContext": task_context, "subtitleOnly": subtitle_only, "systemPrompt": prompt, "extensionPath": str(extension),
+            "taskContext": task_context, "systemPrompt": prompt, "extensionPath": str(extension),
             "tools": tool_names.split(","), "message": model_message, "inputEnabled": input_handler is not None,
             "controlEnabled": True,
             "businessEnabled": business_handler is not None,

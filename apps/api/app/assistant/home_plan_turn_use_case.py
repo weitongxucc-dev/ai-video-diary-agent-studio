@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from app.assistant.projection import public_assistant_text
 
-import re
 from dataclasses import dataclass
 from typing import Callable
 from pydantic import ValidationError
@@ -147,8 +146,7 @@ class HomePlanTurnUseCase:
                 preview = None
             if isinstance(preview, dict) and preview.get("kind") == "creation_request":
                 saved_request = preview["request"]
-                save_only = re.search(r"只(?:先)?保存|仅保存|不(?:要|用)(?:准备|规划|出)(?:方案|计划)", message)
-                if saved_request["status"] == "awaiting_plan" and not saved_request["clarification_questions"] and not save_only:
+                if saved_request["status"] == "awaiting_plan" and not saved_request["clarification_questions"]:
                     latest = yield ReadOwnedRequest(saved_request["id"])
                     try:
                         next_reply, next_preview = yield ContinuePlanning(latest)

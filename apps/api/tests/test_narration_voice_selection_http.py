@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from threading import Event
 
@@ -27,6 +28,11 @@ def http_state(state, monkeypatch):
         (state.repo.task_records.get_creation_task('workspace', task_id), request.headers.get('X-Test-Member', 'owner')))
     conversations = ConversationRepository(state.repo.database_path)
     monkeypatch.setattr(main, 'conversation_repo', conversations)
+    plan = state.repo.plan_records.get_creation_plan('workspace', 'plan')
+    intent = {'kind': 'goal_delegation', 'source': {'kind': 'user_action',
+              'member_id': 'owner', 'request_id': 'voice-selection-fixture'}}
+    with state.repo._connect() as db:
+        state.repo.plan_records.write_plan_payload(db, 'workspace', replace(plan, creation_intent=intent))
     app = FastAPI()
     app.add_api_route('/api/creation-tasks/{task_id}/narration/voice', next(route.endpoint for route in main.app.routes if route.name == "select_creation_task_narration_voice"), methods=['POST'])
     app.add_api_route('/api/creation-tasks/{task_id}/narration/voice/requests/{request_id}',
@@ -57,22 +63,67 @@ def test_voice_http_replay_and_query_return_original_receipt_not_head(http_state
         headers={'X-Test-Member': 'another-member'}).status_code in {403, 404}
 
 
-@pytest.mark.parametrize('instruction', ['使用当前候选声音继续制作。', '只讨论，不要制作。', '只写文案，不要开始。'])
-def test_pi_voice_selection_uses_real_current_task_turn_and_rejects_draft_only(http_state, instruction):
+@pytest.mark.parametrize('instruction,kind', [
+    ('使用当前候选声音继续制作。', 'adoption'),
+    ('只讨论，不要制作。', 'query'),
+    ('声音怎么选？', 'clarification'),
+    ('只写文案，不要开始。', 'candidate'),
+    ('使用当前候选声音继续制作。', None),
+])
+@pytest.mark.parametrize('appended', [False, True])
+def test_pi_voice_selection_uses_real_current_task_turn_and_rejects_draft_only(http_state, instruction, kind, appended):
+    from test_narration_voice_selection_receipts import snapshot
+
     state = http_state
+    plan = state.repo.plan_records.get_creation_plan('workspace', 'plan')
+    assert plan.creation_intent['kind'] == 'goal_delegation'
     chat = state.conversations.create('workspace', 'owner', 'task', 'task')
-    saved = state.conversations.save_draft(chat['id'], 'workspace', 'owner', instruction, 0)
-    turn, _ = state.conversations.create_turn_idempotent(chat['id'], 'workspace', 'owner', instruction,
-        str(uuid4()), saved['draft_version'], request_context={'kind': 'task', 'task_id': 'task', 'stage': 'narration',
-            'target_snapshot': {'timeline_version_id': None, 'timeline_sequence': 0}})
-    original = body(state)
-    response = state.client.post('/api/creation-tasks/task/narration/voice', json={**original, 'assistant_turn_id': turn['id']})
-    allowed = instruction.startswith('使用')
-    assert response.status_code == (200 if allowed else 409), response.text
-    if allowed:
+    owner = (chat['id'], 'workspace', 'owner')
+    context = {'kind': 'task', 'task_id': 'task', 'stage': 'narration',
+               'target_snapshot': {'timeline_version_id': None, 'timeline_sequence': 0}}
+    message = '采用声音' if appended else instruction
+    saved = state.conversations.save_draft(*owner, message, 0)
+    turn, _ = state.conversations.create_turn_idempotent(*owner, message,
+        str(uuid4()), saved['draft_version'], request_context=context)
+    input_id = None
+    if appended:
+        state.repo.creation_requests.create_creation_request(
+            'workspace', request_key=turn['id'], input_fingerprint=turn['id'], goal=message,
+            target_count=1, output_relation=None, requirements={'creation_intent': plan.creation_intent},
+            material_scope={'kind': 'workspace_library'}, clarification_questions=[], verified_owner_user_id='owner')
+        state.conversations.record_input_understanding(*owner, turn['id'], None,
+            kind='adoption', summary=message, target_refs=[])
+        input_id = str(uuid4())
+        draft = state.conversations.save_draft(*owner, instruction, state.conversations.get(*owner)['draft_version'])
+        state.conversations.enqueue_input(*owner, target_turn_id=turn['id'], client_request_id=input_id,
+            message=instruction, mode='steer', expected_draft_version=draft['draft_version'],
+            expected_reference_version=0, request_context=context)
+        state.conversations.transition_input(*owner, input_id, 'consumed')
+    if kind is not None:
+        state.conversations.record_input_understanding(*owner, turn['id'], input_id,
+            kind=kind, summary=instruction, target_refs=[])
+    before = snapshot(state.repo)
+    response = state.client.post('/api/creation-tasks/task/narration/voice',
+        headers={'X-Assistant-Input-ID': input_id} if input_id else {},
+        json={**body(state), 'assistant_turn_id': turn['id']})
+    if kind == 'adoption':
+        assert response.status_code == 200, response.text
         assert response.json()['selected_voice']['profile_id'] == 'voice-1'
     else:
-        assert state.repo.plan_records.get_creation_plan('workspace', 'plan').selected_voice is None
+        assert response.status_code == 409, response.text
+        assert snapshot(state.repo) == before
+        from app.assistant.task_business_errors import TaskBusinessRejected
+        from app.creation_execution import CreationExecutionActor
+        task = state.repo.task_records.get_creation_task('workspace', 'task')
+        source = state.conversations.task_turn_source(turn['id'], 'workspace', 'owner', 'task')
+        with pytest.raises(TaskBusinessRejected) as rejected:
+            main._task_business().execute('select_narration_voice', {'payload': body(state)},
+                CreationExecutionActor('workspace', 'owner'), task, {'current_turn_id': turn['id']}, source, None, None)
+        assert rejected.value.kind == 'conflict'
+        assert snapshot(state.repo) == before
+        current = state.repo.plan_records.get_creation_plan('workspace', 'plan')
+        assert current.selected_voice is None and current.updated_at == plan.updated_at
+        assert current.adoption == plan.adoption and current.creation_intent == plan.creation_intent
 
 
 def test_pi_cannot_select_voice_with_another_tasks_turn(http_state):
@@ -133,6 +184,8 @@ def test_committed_voice_receipt_reaches_the_original_sse_before_the_model_finis
     saved_frames = []
 
     def model(_settings, *, turn_id, on_event, **_):
+        state.conversations.record_input_understanding(chat['id'], 'workspace', 'owner', turn_id, None,
+            kind='adoption', summary='为本作品选择指定声音', target_refs=[])
         post = {**voice, 'assistant_turn_id': turn_id}
         rejected = state.client.post(voice_path, json={**post, 'expected_task_updated_at': '2020-01-01T00:00:00Z'})
         assert rejected.status_code == 409, rejected.text

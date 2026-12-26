@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {createNativeTaskTools} from './native-tools.mjs';
-import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence, withUniqueTaskReads, subtitleEditView} from './context-policy.mjs';
+import {configureContextCompaction, withCurrentTaskContext, withUniqueMaterialEvidence, withUniqueTaskReads} from './context-policy.mjs';
 import {CORE_CREATION_METHODS, discoverPackagedCreationSkills, readPackagedCreationSkill} from './skills/read-packaged-skill.mjs';
 
 import { exactThinkingModel, PI_VERSION, piTransportModel } from "./pi-model-catalog.mjs";
@@ -38,7 +38,7 @@ export function creationSessionSettings(sdk, discoverEditTools = false) {
 }
 
 export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
-  subtitleOnly = false, message: originalInput, modelBudgetEnabled = false, contextBeforeEntryId,
+  modelBudgetEnabled = false, contextBeforeEntryId,
   modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
   const sdk = await loadCreationSdk(modulePath);
   const productModule = extensionPath ? await import(pathToFileURL(extensionPath).href) : null;
@@ -70,18 +70,11 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   const taskId = process.env.AI_VIDEO_DIARY_AGENT_TASK_ID;
   const homePlanning = taskId === "" && process.env.AI_VIDEO_DIARY_AGENT_STAGE === "";
   const modelContextExtension = agent => agent.on('context', event => {
-    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext, {keepTaskReads:subtitleOnly})
+    const scoped = currentTaskContext ? withCurrentTaskContext(event.messages, currentTaskContext)
       : taskId ? withUniqueTaskReads(event.messages, taskId) : event.messages;
-    // A subsequent subtitle-only view can discard earlier user turns.
     const messages = taskId || (homePlanning && !currentTaskContext)
-      ? withUniqueMaterialEvidence(scoped, {acrossInputs:!subtitleOnly}) : scoped;
+      ? withUniqueMaterialEvidence(scoped) : scoped;
     if (messages !== event.messages) return {messages};
-  });
-  // Pi folds prompt/tool deltas after the context handler inserts our snapshot.
-  const subtitleExtension = agent => agent.on('context_with_system', ({messages}) => {
-    if (taskId && currentTaskContext?.task_id === taskId && originalInput) {
-      return {messages:subtitleEditView(messages, originalInput, currentTaskContext)};
-    }
   });
   const taskDiscoveryGuidance = discoverTaskTools
     ? "Codemode 按本轮授权列出工具。先找名称，只返回名称列表："
@@ -116,7 +109,7 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
     additionalPromptTemplatePaths: [join(resources, "prompts")],
     extensionFactories: [...(productExtension ? [productExtension.extension] : []),
       ...compactCodemode, ...extensionFactories, ...cloudPrompt, modelContextExtension,
-      ...(subtitleOnly ? [subtitleExtension] : []), ...(discovery ? [scopeTools] : [])],
+      ...(discovery ? [scopeTools] : [])],
     systemPrompt: `${systemPrompt}
 ${await readFile(join(resources,"prompts/action-selection.md"),"utf8")}
 ${await readFile(join(resources,"prompts/review-result.md"),"utf8")}

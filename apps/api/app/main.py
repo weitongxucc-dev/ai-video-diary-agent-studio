@@ -3443,7 +3443,7 @@ def _assistant_creation_adoption_scope(task_id: str, request: Request, turn_id: 
 
 def _assistant_origin_with_member(task_id: str, request: Request, turn_id: str, *, draft_only: bool):
     """Conversation writes use the verified content member, not the device permit identity."""
-    from app.creation.intent_use_case import CreationIntentUseCase
+    from app.creation.intent_use_case import CreationIntentUseCase, read_current_request_intent
     workspace_id = current_workspace_id(request)
     owner = _content_identity_http_adapter().reader(request, workspace_id)[0]
     try:
@@ -3451,11 +3451,18 @@ def _assistant_origin_with_member(task_id: str, request: Request, turn_id: str, 
         if origin.get("input_id") != request.headers.get("x-assistant-input-id"):
             raise ValueError("采用动作不属于当前已消费输入，没有沿旧输入采用。")
         if not draft_only:
-            CreationIntentUseCase.reject_discussion_only_input(origin["raw_command"])
-            if re.search(r"(?:不要|先别|先不|暂不|不)(?:采用|覆盖原稿|替换原稿|覆盖已采用稿|替换已采用稿)", origin["raw_command"]):
-                raise ValueError("本轮未授权采用或替换，原稿保持不变；请明确采用修订后再替换。")
+            plan = production_repo.plan_records.get_creation_plan(workspace_id,
+                production_repo.task_records.get_creation_task(workspace_id, task_id).plan_id)
+            with production_repo._connect() as conn:
+                current_request_intent = read_current_request_intent(conn, workspace_id=workspace_id,
+                    member_id=owner, turn_id=turn_id, input_id=origin.get("input_id"))
+            if not CreationIntentUseCase.current_turn_delegation(origin, plan_intent=plan.creation_intent,
+                    current_request_intent=current_request_intent):
+                raise ValueError("本轮没有当前有效的制作委托，不能采用或覆盖。")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在或不属于当前成员") from exc
     return origin, owner
 
 

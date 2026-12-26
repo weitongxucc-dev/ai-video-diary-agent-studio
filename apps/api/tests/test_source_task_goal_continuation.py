@@ -631,7 +631,7 @@ def test_source_delivery_uses_the_original_frozen_decision(goal_case, expected_i
         monkeypatch.setattr(business, 'runtime', forbidden_runtime)
         with pytest.raises(TaskBusinessRejected, match='须等修改实际保存|原委托要求先保留作品'):
             business.execute_creation('start_creation_execution', {}, case.actor, case.task, goal,
-                {'raw_command': case.message}, None)
+                {'raw_command': case.message, 'context': {'source_kind': 'business_event'}}, None)
         assert case.repo.job_records.list_job_runs('local', case.task.id) == []
 
 

@@ -8,7 +8,6 @@ from app.creation.editing.metadata_use_case import EditPreviewRejected
 from app.creation.editing.sources import EditSourceVerifier
 from app.creation.editing.subtitle_use_case import is_subtitle_edit
 from app.creation.contracts import EditCommand
-from app.creation.intent_use_case import CreationIntentUseCase
 from app.creation.projection import project_task_summary
 from app.media.picture_preview import PicturePreviewRejected
 from app.source_policy import knowledge_item_readable as content_readable
@@ -55,7 +54,6 @@ class EditControlUseCase:
         if origin is not None and any(current.get(key) != origin.get(key)
                 for key in ('conversation_id', 'raw_command', 'input_id', 'input_turn_id')):
             raise EditPreviewRejected(409, '原编辑控制输入已变化，未提交操作')
-        CreationIntentUseCase.reject_discussion_only_input(current['raw_command'])
         return current
 
     def require_head(self, task, version_id, sequence, *, connection=None):

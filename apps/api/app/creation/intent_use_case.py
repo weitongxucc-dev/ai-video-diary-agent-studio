@@ -6,7 +6,22 @@ defaults, but revalidation must use each frozen Plan rather than the parent.
 from __future__ import annotations
 
 import hashlib
-import re
+import json
+
+
+def read_current_request_intent(conn, *, workspace_id, member_id, turn_id, input_id):
+    """Read the persisted creation_intent bound to the current (turn, input) window."""
+    request_key = input_id or turn_id
+    if not request_key:
+        return None
+    row = conn.execute(
+        "SELECT requirements_json FROM creation_requests WHERE workspace_id=? AND owner_user_id=? "
+        "AND request_key=?",
+        (workspace_id, member_id or "", request_key),
+    ).fetchone()
+    if row is None:
+        return None
+    return json.loads(row["requirements_json"]).get("creation_intent")
 
 
 class CreationIntentUseCase:
@@ -17,10 +32,6 @@ class CreationIntentUseCase:
     def require_duration_authority(mode, *, delegated):
         if mode == "approximate" and delegated:
             raise ValueError("对话尚未冻结可信的近似时长范围，请先由成员明确确认结构化时长约定。")
-
-    @staticmethod
-    def is_bilingual_variant_goal(goal: str) -> bool:
-        return bool(re.search(r"中(?:文)?(?:和|与|、|/)?英(?:文)?(?:版本)?各\s*(?:一|1)\s*条", goal))
 
     @staticmethod
     def delivery_inputs(requirements: dict, *, goal: str, name: str | None, overrides: dict) -> dict:
@@ -38,19 +49,12 @@ class CreationIntentUseCase:
         if original_message is not None and kind != "discussion":
             # The typed intent is persisted against the actual input. Do not
             # build another intent classifier from verb/word-distance guesses.
-            # Explicit discussion-only/stop wording still limits that scope.
-            CreationIntentUseCase.reject_discussion_only_input(original_message)
             if final and not final.get("reply_origin") and final["text"] not in original_message:
                 raise ValueError("定稿正文与实际用户输入不一致，没有固定模型改写的版本。")
         saved = {**intent, "source": source}
         if final:
             saved["final_script"] = {**final, "body_digest": hashlib.sha256(final["text"].encode()).hexdigest()}
         return saved
-
-    @staticmethod
-    def reject_discussion_only_input(message: str) -> None:
-        if re.search(r"先.{0,8}(?:讨论|聊聊|看看方案)|只(?:讨论|写文案|润色)|(?:不要|先不|先别|暂不)(?:开始|制作|生成|执行)(?=$|[，。！？；\s]|视频|成片)|\b(?:just|only)\s+(?:discuss|draft)\b|\b(?:do not|don't)\s+(?:start|(?:make|create|produce|render)\s+(?:a\s+|the\s+)?video)\b", message, re.IGNORECASE):
-            raise ValueError("本轮只授权讨论，没有采用或制作授权。")
 
     @staticmethod
     def adoption(intent: dict | None, *, kind: str, member_id: str | None, version: str) -> dict:
@@ -65,6 +69,45 @@ class CreationIntentUseCase:
         return {"kind": kind, "operator": "system" if kind == "delegated_system" else "member",
                 "member_id": member_id, "version": version,
                 "authorization_source": intent["source"] if intent else {"kind": "manual_action", "member_id": member_id}}
+
+    @staticmethod
+    def production_delegation(intent: dict | None) -> bool:
+        """Only a current, persisted production delegation may adopt, cover or execute."""
+        return bool(intent and intent.get("kind") in {"goal_delegation", "final_script"})
+
+    @staticmethod
+    def effective_plan_delegation(plan) -> dict | None:
+        """The frozen production delegation, whether from a creation intent or a delegated source adoption."""
+        if plan.creation_intent:
+            return plan.creation_intent
+        adoption = plan.adoption or {}
+        if adoption.get("kind") == "delegated_system":
+            return {"kind": "goal_delegation", "source": adoption.get("authorization_source")}
+        return None
+
+    @staticmethod
+    def current_turn_delegation(origin, *, plan_intent=None, current_request_intent=None) -> bool:
+        """Only the current, persisted human turn may adopt, cover or execute.
+
+        A stale plan delegation is no longer sufficient. The typed understanding
+        or creation intent bound to this exact (turn_id, input_id) window is
+        authoritative. A discussion or a missing record on the current turn
+        fails closed, except legal background continuation which re-reads the
+        frozen plan delegation.
+        """
+        origin = origin or {}
+        context = origin.get("context") or {}
+        understanding_kind = (origin.get("understanding") or {}).get("kind")
+        request_kind = (current_request_intent or {}).get("kind")
+        if understanding_kind in {"query", "clarification", "candidate"} or request_kind == "discussion":
+            return False
+        if understanding_kind in {"adoption", "effective_modification", "independent_goal"} or request_kind in {"goal_delegation", "final_script"}:
+            if plan_intent is None:
+                return True
+            return (plan_intent or {}).get("kind") != "discussion"
+        if context.get("source_kind") == "business_event":
+            return CreationIntentUseCase.production_delegation(plan_intent)
+        return False
 
     @staticmethod
     def use_provided_copy(plan, intent: dict | None):

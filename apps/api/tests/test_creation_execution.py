@@ -2881,6 +2881,12 @@ def _seed_background_business(tmp_path):
     repo,task_id,script_id,digest=_seed(tmp_path,workspace_id='local',voice=False)
     conversations=ConversationRepository(repo.database_path)
     member=_local_task_actor(repo,task_id).member_id
+    with repo._connect() as conn:
+        plan = json.loads(conn.execute("SELECT payload FROM creation_plans WHERE workspace_id='local' AND id='plan_local'").fetchone()[0])
+        plan['creation_intent'] = {'kind': 'goal_delegation', 'source': {'kind': 'user_action',
+            'member_id': member, 'request_id': 'background-delegation'}}
+        conn.execute("UPDATE creation_plans SET payload=? WHERE workspace_id='local' AND id='plan_local'",
+            (json.dumps(plan, ensure_ascii=False),))
     chat=conversations.create('local',member,'task',task_id)
     chat=conversations.save_draft(chat['id'],'local',member,'完成原视频并检查输出',chat['draft_version'])
     context={'kind':'task','task_id':task_id,'stage':'narration','selected_object_refs':[],

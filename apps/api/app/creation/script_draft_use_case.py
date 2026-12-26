@@ -654,7 +654,15 @@ class ScriptDraftUseCase:
                 # Revising an adopted body is itself adoption. A discussion-only
                 # agent request must never be converted into a manual adoption.
                 reread_origin(False)
-            delegated = bool(instruction_origin and plan.creation_intent and plan.creation_intent["kind"] == "goal_delegation")
+            from app.creation.intent_use_case import CreationIntentUseCase, read_current_request_intent
+            current_request_intent = None
+            if instruction_origin is not None:
+                with self.repository._connect() as conn:
+                    current_request_intent = read_current_request_intent(conn, workspace_id=workspace_id,
+                        member_id=reader[0], turn_id=str(payload.assistant_turn_id),
+                        input_id=instruction_origin.get("input_id"))
+            delegated = bool(instruction_origin and CreationIntentUseCase.current_turn_delegation(
+                instruction_origin, plan_intent=plan.creation_intent, current_request_intent=current_request_intent))
             try:
                 task, draft = self.scripts.confirm_creation_task_script(workspace_id, task_id, latest['id'],
                     title=payload.title, sections=sections, expected_updated_at=payload.expected_updated_at, write_guard=commit_guard,result_write=result_write,

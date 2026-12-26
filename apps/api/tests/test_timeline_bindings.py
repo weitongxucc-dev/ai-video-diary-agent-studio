@@ -136,24 +136,6 @@ def test_linked_command_allows_layers_that_only_touch_the_window(montage):
     (operation, fields), = matches('确认删除第2个镜头及该时段的声音和字幕')
     assert bind_timeline(operation, fields, montage) == {'clip_id': 'second'}
 
-
-def test_linked_scope_conflict_stays_in_pre_submit_local_admission(montage):
-    from types import SimpleNamespace
-    from app.assistant.local_edit import resolve_local_edit
-    from app.assistant.turn_admission_use_case import TurnRejected
-
-    montage['clips'].append({'id': 'overlapping', 'video_track_id': 'v2',
-                             'timeline_start_seconds': 4, 'timeline_end_seconds': 5})
-    version = SimpleNamespace(id='v1', sequence=1, task_id='task', workspace_id='workspace', snapshot={'montage': montage})
-    context = {'stage': 'montage', 'task_id': 'task', 'expected_timeline_version_id': 'v1', 'expected_timeline_sequence': 1,
-               'target_snapshot': {'timeline_version_id': 'v1', 'timeline_sequence': 1}}
-    with pytest.raises(TurnRejected) as caught:
-        resolve_local_edit('确认删除第2个镜头及该时段的声音和字幕', context, version,
-                           read_tracks=lambda: pytest.fail('scope rejection does not load subtitles'))
-    assert caught.value.status_code == 422
-    assert caught.value.detail['submission_effect'] == 'not_submitted'
-
-
 def test_unbound_playhead_and_audio_links_are_rejected_before_submission(montage):
     montage['clips'][0]['timeline_end_seconds'] = 2
     montage['clips'][1]['linked_audio_clip_ids'] = ['original']

@@ -25,6 +25,55 @@ def home_turn(case, message='保留原声制作'):
     return conversations, turn
 
 
+def record_discussion(case, key, message):
+    case.repo.creation_requests.create_creation_request(
+        'local', request_key=key, input_fingerprint=key,
+        goal=message, target_count=1, output_relation=None,
+        requirements={'creation_intent': {'kind': 'discussion', 'source': {'kind': 'conversation_input',
+            'member_id': case.actor.member_id, 'request_id': key}}},
+        material_scope={'kind': 'workspace_library'}, clarification_questions=[],
+        verified_owner_user_id=case.actor.member_id)
+
+
+@pytest.mark.parametrize('kind', ['query', 'clarification', 'candidate'])
+def test_home_understanding_blocks_direct_creation(source_case, kind):
+    case = source_case
+    conversations, turn = home_turn(case, '先看可选方案')
+    conversations.record_input_understanding(turn['conversation_id'], 'local', case.actor.member_id,
+        turn['id'], None, kind=kind, summary=turn['user_message'], target_refs=[])
+    with pytest.raises(SourceTaskConflict, match='本轮没有制作委托'):
+        SourceTaskBinding(conversations).prepare(turn['id'], None, case.actor,
+            case.command.request_id, command_payload(case))
+    assert not case.repo.task_records.list_creation_tasks('local')
+
+
+def test_home_append_only_uses_its_own_discussion_record_and_rechecks_at_write(source_case):
+    case = source_case
+    conversations, turn = home_turn(case, '先讨论原片')
+    owner = (turn['conversation_id'], 'local', case.actor.member_id)
+    record_discussion(case, turn['id'], turn['user_message'])
+    conversations.record_input_understanding(*owner, turn['id'], None, kind='query',
+        summary=turn['user_message'], target_refs=[])
+    message, input_id = '这段原片保留原声', str(uuid4())
+    draft = conversations.save_draft(*owner, message, conversations.get(*owner)['draft_version'])
+    conversations.enqueue_input(*owner, target_turn_id=turn['id'], client_request_id=input_id,
+        message=message, mode='steer', expected_draft_version=draft['draft_version'],
+        expected_reference_version=0, request_context={'kind': 'home', 'target_snapshot': {
+            'material_selection': {'scope': 'asset', 'asset_id': case.asset.id}}})
+    conversations.transition_input(*owner, input_id, 'consumed')
+    binding = SourceTaskBinding(conversations)
+    args = (turn['id'], input_id, case.actor, case.command.request_id, command_payload(case))
+    source, guard = binding.prepare(*args)
+    assert source['input_id'] == input_id
+    record_discussion(case, input_id, message)
+    with pytest.raises(SourceTaskConflict, match='本轮没有制作委托'):
+        binding.prepare(*args)
+    with pytest.raises(SourceTaskConflict, match='本轮没有制作委托'):
+        case.use_case.create(case.command, case.actor, source=source, write_guard=guard)
+    assert case.use_case.read(case.command.request_id, case.actor) is None
+    assert not case.repo.task_records.list_creation_tasks('local')
+
+
 def test_source_adoption_records_actual_home_input(source_case):
     case = source_case
     conversations, turn = home_turn(case)
@@ -45,7 +94,11 @@ def test_source_adoption_never_uses_stale_or_unbound_input(source_case, change):
     case = source_case
     conversations, turn = home_turn(case, '先讨论一下怎么剪，不要开始制作' if change == 'discussion' else '保留原声制作')
     binding = SourceTaskBinding(conversations)
-    if change in {'wrong_member', 'wrong_input', 'discussion'}:
+    if change == 'discussion':
+        record_discussion(case, turn['id'], turn['user_message'])
+        with pytest.raises(SourceTaskConflict, match='本轮没有制作委托'):
+            binding.prepare(turn['id'], None, case.actor, case.command.request_id, command_payload(case))
+    elif change in {'wrong_member', 'wrong_input'}:
         other = replace(case.actor, member_id='not-the-owner') if change == 'wrong_member' else case.actor
         with pytest.raises((SourceTaskConflict, CreationRequestWorkflowRejected)):
             binding.prepare(turn['id'], 'unknown-input' if change == 'wrong_input' else None, other, case.command.request_id, command_payload(case))

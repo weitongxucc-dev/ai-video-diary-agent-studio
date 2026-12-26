@@ -406,7 +406,16 @@ def test_discussion_cannot_be_adopted_or_start_a_task(client_state):
     assert c.client.get(base, headers=c.alice).json()["intent"]["kind"] == "discussion"
 
 
-def test_delegated_existing_topic_is_adopted_without_topic_generation(client_state, monkeypatch):
+@pytest.fixture
+def isolated_route_snapshot(monkeypatch):
+    route = {"provider_kind": "openai_compatible", "execution_location": "cloud", "model_id": "test-model",
+        "endpoint_identity": "https://models.invalid", "connection_version": "test-connection",
+        "availability": "unconfigured", "checked_at": "2026-10-18T00:00:00Z"}
+    monkeypatch.setattr(WorkspaceLlmRouteSnapshot, "snapshot", lambda adapter, workspace: route)
+    return route
+
+
+def test_delegated_existing_topic_is_adopted_without_topic_generation(client_state, isolated_route_snapshot):
     c = client_state
     _base, _data, url, confirmation = prepare_one(c, {"kind": "goal_delegation", "topic_title": "用户已有主题"})
     adopted = c.client.post(url, headers=c.alice, json=confirmation)
@@ -420,10 +429,7 @@ def test_delegated_existing_topic_is_adopted_without_topic_generation(client_sta
     assert len(topics) == 1 and topics[0].title == "用户已有主题"
     run = c.repository.topic_records.latest_topic_generation_run("request-test", task.id)
     assert run.route_snapshot == {"operation": "provided_topic", "provider": "none"}
-    route = {"provider_kind": "openai_compatible", "execution_location": "cloud", "model_id": "test-model",
-        "endpoint_identity": "https://models.invalid", "connection_version": "test-connection",
-        "availability": "unconfigured", "checked_at": "2026-10-18T00:00:00Z"}
-    monkeypatch.setattr(WorkspaceLlmRouteSnapshot, "snapshot", lambda adapter, workspace: route)
+    route = isolated_route_snapshot
     c.client.app.add_api_route("/api/creation-tasks/{task_id}/topics", next(route.endpoint for route in main.app.routes if route.name == "get_creation_task_topics"), methods=["GET"])
     response = c.client.get(f"/api/creation-tasks/{task.id}/topics", headers=c.alice)
     assert response.status_code == 200, response.text
@@ -531,15 +537,13 @@ def test_fixed_copy_duration_conflict_keeps_text_and_creates_no_task(client_stat
     assert c.client.get(base, headers=c.alice).json()["intent"]["final_script"]["text"] == text
 
 
-def test_actual_chinese_english_each_one_input_is_two_variants_not_one_bilingual_video(client_state):
+def test_bilingual_goal_respects_model_provided_count_and_relation(client_state):
     c = client_state
     message = "制作产品介绍，中文和英文各一条"
     chat = c.conversations.create("request-test", c.member.member_id, "home", "home", "双版本")
     c.conversations.save_draft(chat["id"], "request-test", c.member.member_id, message, 0)
     turn, _ = c.conversations.create_turn_idempotent(chat["id"], "request-test", c.member.member_id, message, str(uuid4()), 1)
-    wrong = create(c, target_count=1, assistant_turn_id=turn["id"], request_key=turn["id"])
-    assert wrong.status_code == 409
-    saved = create(c, target_count=2, output_relation=None, assistant_turn_id=turn["id"], request_key=turn["id"],
+    saved = create(c, target_count=2, output_relation="variants", assistant_turn_id=turn["id"], request_key=turn["id"],
         intent={"kind": "goal_delegation"})
     assert saved.status_code == 200, saved.text
     assert saved.json()["target_count"] == 2 and saved.json()["output_relation"] == "variants"
@@ -558,7 +562,7 @@ def test_consumed_input_gets_its_own_request_and_cannot_reuse_original_authority
     original_base = '/api/creation-requests/' + initial.json()['id']
     original_window = c.client.post(original_base + '/windows', headers=c.alice,
         json={'expected_revision': initial.json()['revision'], 'goals': [{'goal': '原输入的独立视频'}]}).json()
-    message, input_id = "先讨论新的产品介绍，不要制作", str(uuid4())
+    message, input_id = "改为制作另一条产品介绍视频", str(uuid4())
     c.conversations.save_draft(chat["id"], "request-test", c.member.member_id, message, 2)
     c.conversations.enqueue_input(chat["id"], "request-test", c.member.member_id, target_turn_id=turn["id"],
         client_request_id=input_id, message=message, mode="steer", expected_draft_version=3,
@@ -570,7 +574,7 @@ def test_consumed_input_gets_its_own_request_and_cannot_reuse_original_authority
     rejected = c.client.post(original_base + '/windows/' + window['id'] + '/confirm', headers=headers,
         json={'expected_revision': original_window['revision'], 'input_fingerprint': window['input_fingerprint'],
             'adoption_kind': 'delegated_system', 'assistant_turn_id': turn['id']})
-    assert rejected.status_code == 409 and '讨论' in rejected.text
+    assert rejected.status_code == 409
     body = {"request_key": input_id, "assistant_turn_id": turn["id"], "goal": "模型旧目标", "target_count": 1,
         "intent": {"kind": "discussion"}}
     current = c.client.post('/api/creation-requests', headers=headers, json=body)
@@ -582,20 +586,73 @@ def test_consumed_input_gets_its_own_request_and_cannot_reuse_original_authority
     assert recovered["id"] == current.json()["id"]
 
 
-def test_discussion_task_input_can_save_draft_but_cannot_adopt_production(client_state):
+@pytest.mark.parametrize("kind", [None, "query", "clarification", "candidate", "adoption"])
+@pytest.mark.parametrize("appended", [False, True])
+def test_task_input_can_save_draft_but_only_current_delegation_can_adopt(client_state, isolated_route_snapshot, kind, appended):
+    from dataclasses import asdict
     from starlette.requests import Request
+    from app.creation.script_contracts import CreationTaskScript, CreationTaskScriptSection, ScriptGenerationRun
+
     c = client_state
-    chat = c.conversations.create("request-test", c.member.member_id, "task", "bound-task", "只讨论")
-    message = "先讨论文案，不要制作"
-    c.conversations.save_draft(chat["id"], "request-test", c.member.member_id, message, 0)
-    turn, _ = c.conversations.create_turn_idempotent(chat["id"], "request-test", c.member.member_id, message,
-        str(uuid4()), 1, {"kind": "task", "task_id": "bound-task", "stage": "script"})
-    request = Request({"type": "http", "headers": [(key.lower().encode(), value.encode()) for key, value in c.alice.items()]})
-    origin = main._assistant_creation_adoption_scope("bound-task", request, turn["id"], draft_only=True)
+    workspace = "request-test"
+    _, _, url, confirmation = prepare_one(c, {"kind": "goal_delegation", "topic_title": "明确主题"})
+    adopted = c.client.post(url, headers=c.alice, json=confirmation).json()
+    task_id = adopted["current_window"]["entries"][0]["task_id"]
+    task = c.repository.task_records.get_creation_task(workspace, task_id)
+    plan = c.repository.plan_records.get_creation_plan(workspace, task.plan_id)
+    assert plan.creation_intent["kind"] == "goal_delegation"
+    records = c.repository.script_records
+    run = ScriptGenerationRun("draft-run", workspace, task_id, task.plan_id, task.selected_topic_id,
+        "running", isolated_route_snapshot, "fixture/v1", [])
+    records.start_script_generation(run)
+    task, _, script = records.complete_script_generation(run.id, CreationTaskScript(
+        "draft", workspace, task_id, run.id, task.selected_topic_id, "标题", "zh-CN",
+        [CreationTaskScriptSection("section", "段落", "保留的正文", "明确画面", [])]))
+    chat = c.conversations.create(workspace, c.member.member_id, "task", task_id, "本轮文案")
+    owner = (chat["id"], workspace, c.member.member_id)
+    context = {"kind": "task", "task_id": task_id, "stage": "script"}
+    message = "采用当前文案" if kind in {None, "adoption"} else "先讨论文案，不要制作"
+    first = "采用原稿" if appended else message
+    c.conversations.save_draft(*owner, first, 0)
+    turn, _ = c.conversations.create_turn_idempotent(*owner, first, str(uuid4()), 1, context)
+    headers, input_id = dict(c.alice), None
+    if appended:
+        c.repository.creation_requests.create_creation_request(
+            workspace, request_key=turn["id"], input_fingerprint=turn["id"], goal=first,
+            target_count=1, output_relation=None, requirements={"creation_intent": plan.creation_intent},
+            material_scope={"kind": "workspace_library"}, clarification_questions=[], verified_owner_user_id=c.member.member_id)
+        c.conversations.record_input_understanding(*owner, turn["id"], None,
+            kind="adoption", summary=first, target_refs=[])
+        input_id = str(uuid4())
+        draft = c.conversations.save_draft(*owner, message, c.conversations.get(*owner)["draft_version"])
+        c.conversations.enqueue_input(*owner, target_turn_id=turn["id"], client_request_id=input_id,
+            message=message, mode="steer", expected_draft_version=draft["draft_version"],
+            expected_reference_version=0, request_context=context)
+        c.conversations.transition_input(*owner, input_id, "consumed")
+        headers["X-Assistant-Input-ID"] = input_id
+    if kind is not None:
+        c.conversations.record_input_understanding(*owner, turn["id"], input_id,
+            kind=kind, summary=message, target_refs=[])
+    request = Request({"type": "http", "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()]})
+    origin = main._assistant_creation_adoption_scope(task_id, request, turn["id"], draft_only=True)
     assert origin["conversation_id"] == chat["id"] and origin["raw_command"] == message
-    with pytest.raises(main.HTTPException) as failure:
-        main._assistant_creation_adoption_scope("bound-task", request, turn["id"])
-    assert failure.value.status_code == 409 and "讨论" in str(failure.value.detail)
+    assert origin.get("input_id") == input_id
+    c.client.app.add_api_route("/api/creation-tasks/{task_id}/scripts/{script_id}/confirm",
+        next(route.endpoint for route in main.app.routes if route.name == "confirm_creation_task_script"), methods=["POST"])
+    response = c.client.post(f"/api/creation-tasks/{task_id}/scripts/{script.id}/confirm", headers=headers,
+        json={"title": script.title, "sections": [asdict(section) for section in script.sections],
+              "expected_updated_at": script.updated_at.isoformat(), "adoption_kind": "delegated_system",
+              "assistant_turn_id": turn["id"]})
+    current = records.get_creation_task_script(workspace, script.id)
+    if kind == "adoption":
+        assert response.status_code == 200, response.text
+        assert current.adoption["kind"] == "delegated_system" and current.sections == script.sections
+    else:
+        assert response.status_code == 409 and "委托" in response.text, response.text
+        assert current.sections == script.sections and current.updated_at == script.updated_at
+        assert current.adoption == script.adoption
+        assert c.repository.task_records.get_creation_task(workspace, task_id) == task
+        assert c.repository.plan_records.get_creation_plan(workspace, task.plan_id) == plan
 
 
 def test_original_turn_scope_and_exact_saved_request_recovery(client_state):
