@@ -16,6 +16,7 @@
 | 开发与审查纪律、协作与交付、模型与确定性程序的职责分工 | [AGENTS.md](../AGENTS.md)、[架构红线](../AGENTS.md#架构红线) |
 | 当前冻结与授权、接手入口 | [活动合同](../.project-control/active-contract.md)、[接手入口](../.project-control/takeover/README.md) |
 | 常规迭代施工单、微型 PRD 与经验沉淀 | [微型 PRD 模板](templates/prd-lite.md)、[施工单模板](specs/_template.md)、[在途施工单](specs/active/)、[经验停车区](lessons-inbox.md) |
+| 本地 Agent Loop 预演、执行与续跑 | [脚本入口](../scripts/agent-loop.mjs)、[施工单头部与用法](specs/_template.md#agent-loop-v1) |
 | 应用与工具使用 | [桌面](../apps/desktop/README.md)、[桌面发布](../apps/desktop/RELEASE.md)、[手机](../apps/mobile/README.md)、[CLI](cli.md) |
 
 当前任务跟踪、审查与运行证据查 GitHub Issue、PR、Actions 和 Release。短期范围变更只原位更新活动合同或对应施工单；旧记录经 Git 或对应 Issue 追溯。
