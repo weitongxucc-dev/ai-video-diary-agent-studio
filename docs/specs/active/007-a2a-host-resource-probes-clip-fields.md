@@ -1,0 +1,87 @@
+---
+spec_id: 007-a2a-host-resource-probes-clip-fields
+baseline_ref: origin/main
+executor_engine: codex
+qa_engine: claude
+max_rounds: 2
+max_gate_retries: 2
+allowed_files:
+  - apps/api/tests/test_host_resource_probes.py
+  - docs/specs/active/007-a2a-host-resource-probes-clip-fields.md
+forbidden_files:
+  - apps/api/app/
+  - apps/web/
+  - apps/desktop/
+  - apps/mobile/
+  - AGENTS.md
+  - GEMINI.md
+  - docs/archive/
+verify_commands:
+  - uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py
+  - uvx ruff==0.15.7 check apps/api
+  - corepack pnpm run check:docs
+---
+
+# 施工单 007（A2a）— 修复 `test_host_resource_probes.py` 3 项画布预览夹具缺字段失败（Agent Loop v1 首单试水）
+
+> 本单作为 `Agent Loop v1`（`scripts/agent-loop.mjs`）的第一张真实业务自循环试水单，聚焦清零 GitHub Actions `Backend native macOS` 中 `test_host_resource_probes.py` 的 3 项确定性基线红叉；定向测试文件本身即可做到 **0 历史噪音**，无需配置 `baseline_known_failures_file`。
+
+## 目标
+
+- 要达成的用户/工程结果：
+  1. 修复 `apps/api/tests/test_host_resource_probes.py:354-360` 中 `test_canvas_pair_declares_one_actual_largest_cpu_frame` 的 3 组参数化失败（`9:16-16:9`、`16:9-9:16`、`1:1-16:9`），使整份 `test_host_resource_probes.py` 恢复 0 失败全绿，直接削减云端 `Backend native macOS` 5 处失败中的 3 处；
+  2. **绝不放宽生产校验**：保持 `apps/api/app/media/video_track_picture.py::needs_composition` 对 `MontageClip.compositing` / `layout` 的严格属性读取不变（不加猜测式 `getattr` 兼容），只将测试内过期 `SimpleNamespace(person_render_id=None)` 夹具对齐到真实 `MontageClip` 的默认字段（`compositing='replace', layout=None`）；
+  3. 在同一测试文件中补充 1 条双向回归断言：确认缺少 `video_tracks` 却标记 `compositing='overlay'`（或非全画幅 `layout`）的片段仍被 `picture_resources` / `track_picture_spans` 严格拒绝（`ValueError`），验证“拦得住且不误拦”。
+- 基线分支与提交：`main` @ `315cd83c`（docs: 归档 006-T1（PR #526）并沉淀基线解析与证据纪律）
+- Worktree / 负责引擎：`codex`（施工）；`claude`（硬只读跨引擎代码 QA）；纯后端单测修复，无需视觉走查。
+
+## 关联 Issue
+
+- 第 1 波收口建账项 #1（`docs/lessons-inbox.md`）：A2 重型 CI 专项拆出的首张轻量切块（`Backend native macOS` `test_host_resource_probes.py` 3 处 `AttributeError: 'types.SimpleNamespace' object has no attribute 'compositing'`）。
+
+## 拆单前只读摸底结论
+
+- 2026-12-26 在 `main` 实跑三组候选单测对比结果：
+  - `test_host_resource_probes.py`：仅 3 项失败且全部同根因——第 355 行 `SimpleNamespace(person_render_id=None)` 缺少 `video_track_picture.py:29` 读取的 `compositing` / `layout` 字段；零环境抖动、零红灯交互争议、直接对应云端 `Backend native macOS` 3 处红叉，且无需 `baseline_known_failures_file`。
+  - 另两组候选（`test_companion_commands_http.py` 实测 3 项失败含家庭空闲历史检查；`test_assistant_goal_source_delivery.py` 3 项涉及并发/追加生命周期）留待后续 A2 子单处理。
+
+## 允许修改的文件目录
+
+- `apps/api/tests/test_host_resource_probes.py`（仅对齐第 355 行过期夹具字段并补 1 条双向拦截回归断言，不削弱任何既有断言）
+- `docs/specs/active/007-a2a-host-resource-probes-clip-fields.md`（完工后回填证据栏）
+
+## 明确不做什么
+
+- **严禁修改 `apps/api/app/` 下任何生产代码**（尤其是 `apps/api/app/media/video_track_picture.py` 与 `picture_preview.py`，禁止用 `getattr` 掩盖过期测试夹具）。
+- 严禁修改 `apps/web/`、`apps/desktop/`、`apps/mobile/`、`AGENTS.md`、`GEMINI.md` 或任何其他测试文件。
+- 不顺手处理 `test_companion_commands_http.py`、`test_assistant_goal_source_delivery.py` 或其他 A2 失败项。
+- 未经主理人拍板不合并 `main`、不主动推送远端。
+
+## 验收勾选清单
+
+- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py` 全绿（0 failed，含原 3 组 `test_canvas_pair_declares_one_actual_largest_cpu_frame` 与新增双向断言）
+- [ ] `uvx ruff==0.15.7 check apps/api` 输出 `All checks passed!`
+- [ ] `corepack pnpm run check:docs` 通过
+- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/web/ AGENTS.md` 输出为空
+- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+
+## 完工证据栏（按 6 级证据链如实填写）
+
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。
+
+- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
+- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
+- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据：
+- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
+- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+
+### 验证命令与结果
+
+```text
+命令：
+  1. uv run --directory apps/api --locked python -m pytest -q tests/test_host_resource_probes.py
+  2. uvx ruff==0.15.7 check apps/api
+  3. corepack pnpm run check:docs
+结果：（施工后填写）
+```
