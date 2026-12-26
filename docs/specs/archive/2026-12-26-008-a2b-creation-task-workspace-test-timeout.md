@@ -33,6 +33,7 @@ verify_commands:
 
 # 施工单 008（A2b）— 拆分治理 `CreationTaskWorkspace.test.tsx` 3 个高频 5s 超时字幕与草稿用例
 
+> **已完成归档**：2026-12-26 通过 PR #528 合入 `main`（合并提交 `03e360ca` / 代码提交 `04ac3863`，跨引擎 Claude 只读 QA `PASS`；云端 `CI/Frontend` Run `51963801911` 首跑即 355+8 全绿零 5s 超时、单重跑后正式全绿，9 项检查 `5 failing, 4 successful`）。
 > 本单作为前端稳定性治理的第一刀，聚焦消除 `CI/Frontend` 在 PR #527 连续两次触发 `5000ms` 超时的 3 个超重集成用例（`:4321`、`:5050`、`:5713`）。所有命令已在 `main` 根目录无 shell 实测通过，无需 `baseline_known_failures_file`。
 
 ## 目标
@@ -94,11 +95,11 @@ verify_commands:
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。证据须与上方验收勾选同步，如存在沙箱受限与宿主机门禁差异须明确分层记录。
 
 - [x] `STATIC_WIRING_CONFIRMED`：以 `a468602f0fbc9daa76bc69bdda0219c4c787a964` 比对原文件，排除导入、抽取的夹具与 DOM 辅助函数、指定 3 个用例后，其余内容逐字节一致。两个测试入口共享夹具，新增文件独立声明模拟依赖。指定生产目录和 Vitest 配置相对 `origin/main` 的差异为空。
-- [x] `RUNTIME_CALL_CONFIRMED`：在 jsdom 中挂载工作台，实际触发字幕保存、切换成员、重开与查询，检查原请求、重复提交、错误提示及会话记录。专业模式检查草稿和还原。快速裁剪通过键盘 Enter 触发 TrimClip，检查 UUID、未知结果锁定、409 核销及撤销后裁剪起点与撤销记录。接口由测试模拟。
+- [x] `RUNTIME_CALL_CONFIRMED`：在 jsdom 中挂载工作台，实际触发字幕保存、切换成员、重开与查询，检查原请求、重复提交、错误提示及会话记录。专业模式检查草稿和还原。快速裁剪通过键盘 Enter 触发 TrimClip，检查 UUID、未知结果锁定、409 核销及撤销后裁剪起点与撤销记录。接口由测试模拟。跨引擎 Claude 只读 QA 输出 `PASS`；云端 `CI/Frontend` Run `51963801911` 首跑即验证 `CreationTaskWorkspace.test.tsx`（355 条）与 `CreationTaskWorkspaceSubtitleDraft.test.tsx`（8 条）100% 通过、零 5000ms 超时，单重跑后 `CI/Frontend` 正式转绿（12m34s）。
 - [ ] `REAL_INTERACTION_CONFIRMED`：未验证。仅执行 jsdom 测试，未操作真实浏览器或桌面应用。
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：未验证。检查了 jsdom 内 sessionStorage 跨组件重开保留与清除，未验证真实存储或服务端版本。
 - [ ] `REAL_OUTPUT_CONFIRMED`：未验证。本单不涉及真实媒体生成、播放或导出。
-- [ ] `END_TO_END_ACCEPTED`：未验证。仅覆盖本地前端测试与静态检查，未运行远端 CI 或产品端到端验收。
+- [ ] `END_TO_END_ACCEPTED`：未验证：已完成本地门禁复验、跨引擎只读 QA（`PASS`）及云端 `CI/Frontend` 全绿验证，未覆盖真实浏览器/桌面应用端到端验收。
 
 ### 验证命令与结果
 
@@ -136,4 +137,11 @@ corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTa
  ✓ subtitle save recovery > keeps the saved state across a failed read on reopen and clears only after refresh 603ms
  ✓ quick clip drafts > retains independent clip drafts through selection and preparation view changes 1257ms
  ✓ quick clip drafts > locks an unverified Enter trim until a recorded rejection allows undo 1239ms
+
+归档补录 — 主控独立复验、跨引擎 QA 与云端 CI 结果（PR #528，合并提交 03e360ca / 代码提交 04ac3863）：
+  - 主控在 naga 独立复跑新文件 8/8 通过（最慢 1,238ms），tsc --noEmit / test:web-contract / check:docs 全部 exit 0；
+  - 跨引擎 Claude 只读 QA 输出：PASS；
+  - 云端 CI（Run 51963801911）：
+    - 首跑 Frontend（Job 160662851055）：CreationTaskWorkspace.test.tsx（355 条）与 CreationTaskWorkspaceSubtitleDraft.test.tsx（8 条）100% 通过、零 5000ms 超时（2656/2657 passed，仅 1 条无关既有焦点抖动 SegmentCandidateConfirmation.test.tsx:82 toHaveFocus()）；
+    - 单重跑 Frontend 后转绿（12m34s）；最终 9 项检查 5 failing, 4 successful（Frontend、Backend lint、Desktop syntax、Docs check 全部绿灯，仅余 5 项既有后端历史红叉）。
 ```
