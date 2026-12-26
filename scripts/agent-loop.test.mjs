@@ -89,6 +89,8 @@ if (role === 'create') {
   if (CASE === 'repair' && n) writeFileSync('rogue','old');
   if (CASE === 'env-example') writeFileSync('src/.env.example','allowed');
   writeFileSync('src/main', 'new:' + n);
+  if (CASE === 'long-line') writeFileSync('src/main', '变更'.repeat(10000) + 'hidden-tail');
+  if (CASE === 'many-lines') writeFileSync('src/main', 'x\n'.repeat(900) + 'hidden-tail');
   writeFileSync('src/new 中文 [1]', 'new');
   if (['apps/x', 'AGENTS.md', 'rogue', 'untitled.excalidraw', 'src/.env.secret', 'src/GEMINI.md'].includes(CASE)) writeFileSync(CASE, 'bad');
   if (CASE === 'rename') {
@@ -129,7 +131,7 @@ function fixture(t, scenario = '', header = spec) {
   const git = (...args) => execFileSync('git', args, { cwd, env, encoding:'utf8', stdio:['ignore','pipe','pipe'] }).trim();
   for (const dir of ['src', 'apps']) mkdirSync(join(cwd, dir), { recursive:true });
   const put = (name, data) => writeFileSync(join(cwd, name), data);
-  put('.gitignore', '.tmp/\n.env\n.env.*\n!.env.example\n');
+  put('.gitignore', (scenario === 'visible-state' ? '' : '.tmp/\n') + '.env\n.env.*\n!.env.example\n');
   put('spec.md', header);
   put('known.json', JSON.stringify({failed_ids:['tests/x.py::test_a', 'old test']}));
   if (scenario === 'mixed-summary') {
@@ -141,6 +143,12 @@ function fixture(t, scenario = '', header = spec) {
     appendFileSync(process.env.LOG, JSON.stringify({role:'verify'})+'\\n');
     if (mode === 'verify-write') appendFileSync('src/main','changed');
     if (mode === 'unknown') process.exit(2);
+    if (mode === 'warnings') console.log('✖ 5 problems (0 errors, 5 warnings)');
+    if (mode === 'success-log') console.log('not ok 1 - quoted log\\n# fail 2');
+    if (mode === 'lint-error') {
+      console.error('✖ 2 problems (1 error, 1 warning)');
+      process.exitCode = 1;
+    }
     if (mode === 'mixed-summary') {
       console.log('FAILED tests/x.py::test_a - assertion');
       console.error(process.env.EXTRA_SUMMARY);
@@ -473,6 +481,130 @@ test('dry-run checks scope and plans commands with no calls or state', t => {
   assert.ok(!existsSync(join(f.cwd,'.tmp')));
   assert.ok(!existsSync(f.env.LOG));
 });
+
+for (const mode of ['warnings','success-log','lint-error']) {
+  test('gate respects process status and excludes lint totals: ' + mode, t => {
+    const f = fixture(t,mode);
+    const failed = mode === 'lint-error';
+    const result = f.run();
+    const state = f.check(result,failed ? 'PAUSE_HUMAN' : 'QA_PASSED',!failed);
+    const [report] = state.reports;
+    assert.equal(report.exit,failed ? 1 : 0);
+    assert.equal(report.failed,failed);
+    assert.deepEqual(report.ids,[]);
+    assert.deepEqual(report.added,[]);
+    assert.deepEqual(report.unresolved,[]);
+    assert.equal(f.calls('qa').length,failed ? 0 : 1);
+    if (failed) {
+      assert.match(report.detail,/2 problems/);
+      assert.match(result.stderr,/GATE 1\/1.*FAIL.*\d+ms/);
+    } else assert.equal(f.calls('exec').length,1);
+  });
+}
+
+test('progress stays on stderr and stdout contains exactly the owner report and JSON', t => {
+  const f = fixture(t,'retry',spec.replace('node verify.mjs','node verify.mjs\n  - node --version'));
+  const result = f.run();
+  f.check(result,'QA_PASSED',true);
+  const {stderr,stdout} = result;
+  assert.match(stderr,/round 1\/2[\s\S]*round 2\/2/);
+  assert.match(stderr,/EXEC \(codex\).*\d+ms/);
+  assert.match(stderr,/GATE 1\/2.*node verify\.mjs.*PASS.*\d+ms/);
+  assert.match(stderr,/GATE 2\/2.*node --version.*PASS.*\d+ms/);
+  assert.match(stderr,/QA \(claude\).*BLOCK.*\d+ms[\s\S]*QA \(claude\).*PASS.*\d+ms/);
+  assert.match(stdout,/^【给主理人的 3 句话】\n(?:[^\n]+\n){3}【AI 间技术交接块】\n\{/);
+  assert.equal(JSON.parse(stdout.split('【AI 间技术交接块】\n')[1]).status,'QA_PASSED');
+});
+
+test('approved checkpoint publishes once on explicit upgrade without rerunning work', t => {
+  const f = fixture(t,'notes');
+  const before = f.check(f.run(),'QA_PASSED',true);
+  assert.equal(before.publish,false);
+  const result = f.run('--resume','--create-pr');
+  const after = f.check(result,'READY_FOR_HUMAN_MERGE',true);
+  assert.equal(after.publish,true);
+  assert.equal(before.identity,after.identity);
+  assert.match(result.stderr,/COMMIT[\s\S]*PUSH[\s\S]*CREATE[\s\S]*CHECKS/);
+  assert.equal(f.git('rev-parse','HEAD'),f.git('rev-parse','origin/feature'));
+  assert.equal(f.git('rev-list','--count','HEAD'),'2');
+  f.check(f.run('--resume','--create-pr'),'READY_FOR_HUMAN_MERGE',true);
+  assert.match(f.run('--resume').stderr,/Checkpoint mismatch/);
+  for (const role of ['exec','verify','qa','create','checks']) assert.equal(f.calls(role).length,1,role);
+});
+
+for (const change of ['spec','base','tracked','untracked','review','main','master']) {
+  test('upgrade refuses changed approval inputs: ' + change, t => {
+    const f = fixture(t);
+    if (change === 'main' || change === 'master') f.git('branch','-m',change);
+    const state = f.check(f.run(),'QA_PASSED',true);
+    if (change === 'spec') f.put('spec.md',spec.replace('max_rounds: 2','max_rounds: 1'));
+    if (change === 'base') {
+      const other = f.git('commit-tree','HEAD^{tree}','-m','other base');
+      f.git('update-ref','refs/remotes/origin/main',other);
+    }
+    if (change === 'tracked') f.put('src/main','unreviewed');
+    if (change === 'untracked') f.put('src/new 中文 [1]','unreviewed');
+    if (change === 'review') {
+      state.review.verdict = 'BLOCK';
+      state.review.issues = ['unresolved'];
+      writeFileSync(f.statePath,JSON.stringify(state));
+    }
+    const saved = read(f.statePath);
+    const result = f.run('--resume','--create-pr');
+    assert.equal(result.status,1);
+    assert.match(result.stderr,change === 'spec' || change === 'base' ? /Checkpoint mismatch/ :
+      change === 'review' ? /Missing PR approval/ : change === 'main' || change === 'master' ?
+        /Feature branch required/ : /Worktree changed/);
+    assert.equal(read(f.statePath),saved);
+    assert.equal(f.git('rev-parse','HEAD'),state.head);
+    assert.equal(f.calls('create').length,0);
+  });
+}
+
+for (const mode of ['block','pending']) {
+  test('publication flag remains locked while stopped: ' + mode, t => {
+    const f = fixture(t,mode);
+    const pending = mode === 'pending';
+    f.check(pending ? f.run('--create-pr') : f.run(),pending ? 'CHECKS_PENDING' : 'PAUSE_HUMAN');
+    const saved = read(f.statePath);
+    const result = pending ? f.run('--resume') : f.run('--resume','--create-pr');
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/Checkpoint mismatch/);
+    assert.equal(read(f.statePath),saved);
+  });
+}
+
+test('only QA gets tracked changes and approved untracked previews, excluding secrets and state', t => {
+  const f = fixture(t,'visible-state');
+  f.put('src/.env','private-value');
+  f.put('src/.env.local','private-local');
+  f.put('src/preview.txt','approved body');
+  f.put('src/big.txt','a'.repeat(50000) + 'untracked-tail');
+  f.put('src/binary',Buffer.from('\0binary-data'));
+  f.check(f.run(),'QA_PASSED',true);
+  assert.match(f.git('status','--short','--untracked-files=all'),/\.tmp\/agent-loop/);
+  assert.doesNotMatch(f.calls('exec')[0].prompt,/git status --short/);
+  const {prompt} = f.calls('qa')[0];
+  assert.match(prompt,/git status --short --untracked-files=all[\s\S]* M src\/main/);
+  assert.match(prompt,/git diff --stat --no-ext-diff[\s\S]*src\/main\s+\|/);
+  assert.match(prompt,/diff --git a\/src\/main b\/src\/main[\s\S]*-old[\s\S]*\+new:0/);
+  assert.match(prompt,/src\/preview\.txt\napproved body/);
+  assert.match(prompt,/\[truncated: /);
+  assert.doesNotMatch(prompt,/private-value|private-local|\.env|\.tmp\/agent-loop|untracked-tail|binary-data/);
+});
+
+for (const mode of ['long-line','many-lines']) {
+  test('QA summary caps UTF-8 bytes and lines including truncation notice: ' + mode, t => {
+    const f = fixture(t,mode);
+    f.check(f.run(),'QA_PASSED',true);
+    const {prompt} = f.calls('qa')[0];
+    const summary = prompt.slice(prompt.indexOf(spec) + spec.length + 1);
+    assert.match(summary,/diff --git[\s\S]*\[truncated: /);
+    assert.doesNotMatch(summary,/hidden-tail|\ufffd/);
+    assert.ok(Buffer.byteLength(summary) <= 24 * 1024);
+    assert.ok(summary.split('\n').length <= 600);
+  });
+}
 
 test('no merge or bulk staging commands in any loop source, terminal notification fallback', () => {
   const dir = join(scripts,'agent-loop');

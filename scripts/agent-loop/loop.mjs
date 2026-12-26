@@ -1,4 +1,4 @@
-import { git, snapshot, verify } from './gate.mjs';
+import { git, requireSame, snapshot, verify } from './gate.mjs';
 import { call, RateLimit, reviewOf, runEngine } from './runners.mjs';
 import { notify } from './notify.mjs';
 
@@ -19,20 +19,16 @@ function report(ctx, state) {
   return ok ? 0 : 1;
 }
 
-function requireSame(ctx, state) {
-  const current = snapshot(ctx);
-  if (current.errors.length || current.fingerprint !== state.approved) {
-    throw new Error('Worktree changed after verification: ' + JSON.stringify(current.errors));
-  }
-  return current;
+function requireApproval(ctx, state, branch) {
+  if (!ctx.options['create-pr'] || reviewOf(state.review).verdict === 'BLOCK') throw new Error('Missing PR approval');
+  if (!branch || ['main','master'].includes(branch)) throw new Error('Feature branch required');
 }
 
 async function publish(ctx, state) {
   const {cwd, options, spec} = ctx;
-  if (!options['create-pr'] || reviewOf(state.review).verdict === 'BLOCK') throw new Error('Missing PR approval');
   const current = requireSame(ctx,state);
   const branch = current.branch;
-  if (!branch || ['main','master'].includes(branch)) throw new Error('Feature branch required');
+  requireApproval(ctx,state,branch);
   const gh = options['gh-bin'];
   switch (state.phase) {
     case 'COMMIT': {
@@ -106,7 +102,6 @@ function gate(ctx, state) {
 }
 
 async function review(ctx, state) {
-  requireSame(ctx,state);
   let result;
   try {
     result = await runEngine(ctx,state,true);
@@ -121,17 +116,46 @@ async function review(ctx, state) {
     if (state.round >= ctx.spec.max_rounds) throw new Error('QA round budget exhausted');
     state.round++;
     state.phase = 'EXEC';
-  } else if (ctx.options['create-pr']) {
+  } else if (state.publish) {
     state.phase = 'COMMIT';
   } else {
     state.status = 'QA_PASSED';
   }
 }
 
+async function runPhase(ctx, state) {
+  const phase = state.phase;
+  if (phase === 'GATE') return gate(ctx,state);
+  const label = phase === 'EXEC' ? `EXEC (${ctx.spec.executor_engine})` :
+    phase === 'QA' ? `QA (${ctx.spec.qa_engine})` : phase;
+  process.stderr.write(label + ' start\n');
+  const start = performance.now();
+  const priorReview = state.review;
+  let outcome = 'STOP';
+  try {
+    if (phase === 'EXEC') {
+      await runEngine(ctx,state,false);
+      state.phase = 'GATE';
+    } else if (phase === 'QA') {
+      await review(ctx,state);
+    } else {
+      await publish(ctx,state);
+    }
+    outcome = phase === 'CHECKS' ? state.status : 'done';
+  } finally {
+    if (phase === 'QA' && state.review !== priorReview) outcome = state.review.verdict;
+    process.stderr.write(`${label} ${outcome} ${Math.round(performance.now() - start)}ms\n`);
+  }
+}
+
 export async function loop(ctx, state, save) {
   if (success.has(state.status)) {
-    requireSame(ctx,state);
-    return report(ctx,state);
+    const current = requireSame(ctx,state);
+    if (state.status !== 'QA_PASSED' || state.publish || !ctx.options['create-pr']) return report(ctx,state);
+    requireApproval(ctx,state,current.branch);
+    state.publish = true;
+    state.status = 'RUNNING';
+    state.phase = 'COMMIT';
   }
   if (state.status === 'PAUSE_HUMAN') return report(ctx,state);
   try {
@@ -145,18 +169,15 @@ export async function loop(ctx, state, save) {
     state.status = 'RUNNING';
     delete state.error;
     delete state.pausedAt;
+    let round;
     while (state.status === 'RUNNING') {
+      if (state.round !== round) {
+        round = state.round;
+        process.stderr.write(`round ${round}/${ctx.spec.max_rounds}\n`);
+      }
       if (writes.has(state.phase)) state.pending = state.phase;
       save();
-      switch (state.phase) {
-        case 'EXEC':
-          await runEngine(ctx,state,false);
-          state.phase = 'GATE';
-          break;
-        case 'GATE': gate(ctx,state); break;
-        case 'QA': await review(ctx,state); break;
-        default: await publish(ctx,state);
-      }
+      await runPhase(ctx,state);
       delete state.pending;
     }
   } catch (err) {

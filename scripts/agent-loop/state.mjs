@@ -42,14 +42,17 @@ export async function withState(ctx, run) {
   }
   writeFileSync(lock,String(process.pid),{flag:'wx'});
   try {
-    const identity = hash(JSON.stringify({cwd,specPath,spec,base,known,protected:ctx.protectedBase,
-      publish:!!options['create-pr']}));
+    const identity = hash(JSON.stringify({cwd,specPath,spec,base,known,protected:ctx.protectedBase}));
+    const publish = !!options['create-pr'];
     const state = options.resume ? JSON.parse(readFileSync(file,'utf8')) : {
-      identity, status:'RUNNING', phase:'EXEC', round:1, retries:0, lessons:[], feedback:[],
+      identity, publish, status:'RUNNING', phase:'EXEC', round:1, retries:0, lessons:[], feedback:[],
       branch:ctx.initial.branch, head:ctx.initial.head,
     };
     if (!options.resume && existsSync(file)) throw new Error('Checkpoint exists. Use --resume');
-    if (state.identity !== identity) throw new Error('Checkpoint mismatch: verify spec, baseline and --create-pr');
+    const upgrade = state.status === 'QA_PASSED' && state.publish === false && publish;
+    if (state.identity !== identity || (state.publish !== publish && !upgrade)) {
+      throw new Error('Checkpoint mismatch: verify spec, baseline and --create-pr');
+    }
     if (!Number.isInteger(state.round) || state.round < 1 || state.round > spec.max_rounds ||
         !Number.isInteger(state.retries) || state.retries < 0 || state.retries > spec.max_gate_retries) {
       throw new Error('Invalid checkpoint counters');
