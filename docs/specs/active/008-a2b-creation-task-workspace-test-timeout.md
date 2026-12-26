@@ -81,24 +81,24 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `CreationTaskWorkspaceSubtitleDraft.test.tsx` 中全部 `it()` 在本机单测耗时均 `< 1,500ms`（在证据栏粘贴 `--reporter=verbose` 实测各用例耗时）
-- [ ] `CreationTaskWorkspaceSubtitleDraft.test.tsx`（≥ 7 passed）与 `CreationTaskWorkspace.test.tsx`（355 passed）合计 ≥ 362 passed、0 failed、0 skipped
-- [ ] `corepack pnpm --dir apps/web exec eslint src/components/__tests__/CreationTaskWorkspaceSubtitleDraft.test.tsx src/components/__tests__/creation-task-workspace.fixtures.ts src/components/__tests__/CreationTaskWorkspace.test.tsx` 退出码 0（新增文件 0 error / 0 warning）
-- [ ] `corepack pnpm --dir apps/web exec tsc --noEmit` 退出码 0
-- [ ] `corepack pnpm run test:web-contract` 与 `corepack pnpm run check:docs` 退出码 0
-- [ ] `git diff --name-only origin/main -- apps/web/vitest.config.mts apps/web/src/app/ apps/web/src/lib/ apps/web/src/hooks/ apps/web/src/components/CreationTaskWorkspace.tsx apps/web/src/components/creation-task/` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `CreationTaskWorkspaceSubtitleDraft.test.tsx` 中全部 `it()` 在本机单测耗时均 `< 1,500ms`（在证据栏粘贴 `--reporter=verbose` 实测各用例耗时）
+- [x] `CreationTaskWorkspaceSubtitleDraft.test.tsx`（≥ 7 passed）与 `CreationTaskWorkspace.test.tsx`（355 passed）合计 ≥ 362 passed、0 failed、0 skipped
+- [x] `corepack pnpm --dir apps/web exec eslint src/components/__tests__/CreationTaskWorkspaceSubtitleDraft.test.tsx src/components/__tests__/creation-task-workspace.fixtures.ts src/components/__tests__/CreationTaskWorkspace.test.tsx` 退出码 0（新增文件 0 error / 0 warning）
+- [x] `corepack pnpm --dir apps/web exec tsc --noEmit` 退出码 0
+- [x] `corepack pnpm run test:web-contract` 与 `corepack pnpm run check:docs` 退出码 0
+- [x] `git diff --name-only origin/main -- apps/web/vitest.config.mts apps/web/src/app/ apps/web/src/lib/ apps/web/src/hooks/ apps/web/src/components/CreationTaskWorkspace.tsx apps/web/src/components/creation-task/` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。证据须与上方验收勾选同步，如存在沙箱受限与宿主机门禁差异须明确分层记录。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（说明：本单为 jsdom 单测重构，不涉及真实浏览器交互）：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+- [x] `STATIC_WIRING_CONFIRMED`：以 `a468602f0fbc9daa76bc69bdda0219c4c787a964` 比对原文件，排除导入、抽取的夹具与 DOM 辅助函数、指定 3 个用例后，其余内容逐字节一致。两个测试入口共享夹具，新增文件独立声明模拟依赖。指定生产目录和 Vitest 配置相对 `origin/main` 的差异为空。
+- [x] `RUNTIME_CALL_CONFIRMED`：在 jsdom 中挂载工作台，实际触发字幕保存、切换成员、重开与查询，检查原请求、重复提交、错误提示及会话记录。专业模式检查草稿和还原。快速裁剪通过键盘 Enter 触发 TrimClip，检查 UUID、未知结果锁定、409 核销及撤销后裁剪起点与撤销记录。接口由测试模拟。
+- [ ] `REAL_INTERACTION_CONFIRMED`：未验证。仅执行 jsdom 测试，未操作真实浏览器或桌面应用。
+- [ ] `PERSISTED_EFFECT_CONFIRMED`：未验证。检查了 jsdom 内 sessionStorage 跨组件重开保留与清除，未验证真实存储或服务端版本。
+- [ ] `REAL_OUTPUT_CONFIRMED`：未验证。本单不涉及真实媒体生成、播放或导出。
+- [ ] `END_TO_END_ACCEPTED`：未验证。仅覆盖本地前端测试与静态检查，未运行远端 CI 或产品端到端验收。
 
 ### 验证命令与结果
 
@@ -109,5 +109,31 @@ verify_commands:
   3. corepack pnpm --dir apps/web exec tsc --noEmit
   4. corepack pnpm run test:web-contract
   5. corepack pnpm run check:docs
-结果：（施工后填写）
+结果（第 1 轮，weitongxucc-dev/naga，HEAD 与 origin/main 均为 a468602f）：
+  1. exit 0，2 files，363 passed (363)，0 failed / 0 skipped，270.47s。
+     原文件 355 项。新文件 7 个场景中，成员隔离和任务隔离分别运行，共 8 项。
+     Vitest 输出 PostCSS 的 from 提示及 jsdom 未实现媒体 pause/load 的提示。
+  2. exit 0，新增两文件 0 error / 0 warning，原文件保留 5 条既有 warning。
+  3. exit 0，无类型错误。
+  4. exit 0，workflow contract checks passed。
+  5. exit 0，文档校验通过。
+
+第 1 轮自动门禁仍阻塞在第 2 条。以上是各命令单独执行的结果，门禁本次未继续执行第 3～5 条。
+  用 ESLint lintText 读取 a468602f 的原文件，复现 0 errors / 5 warnings。5 处告警所在行内容均未变，
+  基线行号到当前行号分别为 9→9、226→231、7875→7493（两处）、8747→8365。
+  scripts/agent-loop/gate.mjs:129 将 ESLint 汇总行 “✖ 5 problems (0 errors, 5 warnings)”
+  解析为 Node 测试失败，:164 因新增失败标识判失败，即使 ESLint 退出码为 0。
+  同一份基线诊断分别用 stylish 和 JSON 输出，failureIds 前者返回上述标识，后者返回空数组，两者均保留 5 条警告。
+  待主控另行处理门禁解析。本单未改旧用例、门禁脚本、验证命令或断点。
+
+新文件单独计时（Vitest 4.1.10，8 passed，最慢 1,257ms）：
+corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTaskWorkspaceSubtitleDraft.test.tsx --reporter=verbose
+ ✓ professional subtitle drafts > keeps unsaved text when switching to simple mode and back 643ms
+ ✓ professional subtitle drafts > blocks switching cues until the unsaved subtitle is restored 840ms
+ ✓ subtitle save recovery > keeps a lost subtitle write isolated from 'another task' on reopen 1058ms
+ ✓ subtitle save recovery > keeps a lost subtitle write isolated from 'another member' on reopen 993ms
+ ✓ subtitle save recovery > locks the returning member's subtitle through unknown, missing and saved but unrefreshed receipts 1058ms
+ ✓ subtitle save recovery > keeps the saved state across a failed read on reopen and clears only after refresh 603ms
+ ✓ quick clip drafts > retains independent clip drafts through selection and preparation view changes 1257ms
+ ✓ quick clip drafts > locks an unverified Enter trim until a recorded rejection allows undo 1239ms
 ```
