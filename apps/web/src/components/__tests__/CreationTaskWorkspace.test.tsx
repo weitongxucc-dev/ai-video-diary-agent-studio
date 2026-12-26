@@ -1,5 +1,5 @@
 import { webcrypto } from "node:crypto";
-import { Children, isValidElement, useState, type ReactElement } from "react";
+import { Children, isValidElement, useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { chooseSelectValue, inspectSelectOptions } from "./select-interaction";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -22,6 +22,11 @@ import { ScriptEditor, ConfirmedScriptView } from "../creation-task/ScriptStage"
 import * as creationTaskApi from "@/lib/api/creation-tasks";
 import * as animationTemplateApi from "@/lib/video-template-api";
 import * as candidateApi from "@/lib/api/timeline-candidates";
+import {
+  baseTask, clickAndSettle, getWorkspaceViewControl, openStoryboardClip,
+  queryWorkspaceViewControl, renderTaskSubject, subtitleCoverWorkspace, workspace,
+} from "./creation-task-workspace.fixtures";
+
 const listConnections = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/llm-connections", () => ({listLlmConnections: listConnections}));
 const previewReadRestores: (() => void)[] = [];
@@ -321,47 +326,6 @@ vi.mock("@/lib/api", async importOriginal => ({ ...(await importOriginal<typeof 
   getCreationTaskTimelineVersion: mocks.getTimelineVersion,
 }));
 
-const baseTask: CreationTask = {
-  visibility: "private",
-  id: "task-1",
-  workspace_id: "local",
-  plan_id: "plan-1",
-  name: "本地真成片",
-  scenario: "制作一条中文口播视频",
-  stage: "narration",
-  stage_status: "failed",
-  status: "failed",
-  progress: 40,
-  recovery_point: "script_confirmed",
-  selected_topic_id: "topic-1",
-  confirmed_script_id: "script-1",
-  narration_cache_key: null,
-  montage_plan_id: null,
-  current_timeline_version_id: null,
-  timeline_sequence: 0,
-  can_undo: false,
-  output_ready: false,
-  stage_reason: "voice_identity_missing",
-  stage_impact: "当前创作任务未生成配音，未调用声音模型。",
-  stage_repair_action: "重新预检并选择已授权的中文声音版本。",
-  stage_retryable: true,
-  created_at: "2026-08-30T00:00:00Z",
-  updated_at: "2026-08-30T00:00:00Z",
-};
-
-
-// Primary editing views stay visible; preparation/recovery is a real menu action.
-function queryWorkspaceViewControl(name: string | RegExp) {
-  const tab = screen.queryByRole("tab", { name });
-  if (tab) return tab;
-  if (!screen.queryByRole("menu", { name: "制作进度与恢复" })) fireEvent.click(screen.getByRole("button", { name: "制作进度" }));
-  return screen.queryByRole("menuitem", { name });
-}
-function getWorkspaceViewControl(name: string | RegExp) {
-  const control = queryWorkspaceViewControl(name);
-  if (!control) throw new Error(`Work view is unavailable: ${name}`);
-  return control;
-}
 describe("persisted final video quality checks", () => {
   beforeEach(() => vi.stubGlobal("crypto", webcrypto));
   const completed = { check_state: "done", result_status: "issues_found", stale: false,
@@ -808,138 +772,11 @@ function CreationTaskWorkspace(props: Parameters<typeof ActualCreationTaskWorksp
   return mocks.withReferenceProvider ? <AssistantConversationProvider><ActualCreationTaskWorkspace {...props} /></AssistantConversationProvider> : <ActualCreationTaskWorkspace {...props} />;
 }
 
-// Historical business cases explicitly navigate to the view they exercise.
-// These business scenarios inspect the optional detailed shot list explicitly.
-function openStoryboardClip(index: number) {
-  const expand = screen.queryByLabelText("展开镜头列表");
-  if (expand) fireEvent.click(expand);
-  return within(screen.getByLabelText("镜头故事板")).getByRole("button", { name: `选择镜头 ${index}` });
-}
-
 function assistantContextResponse(url: string): Promise<Response> | null {
   if (!url.startsWith("/api/assistant/")) return null;
   return Promise.resolve(new Response(url.endsWith("/compactions") ? "null" : JSON.stringify({
     usage: null, busy: false, can_compact: false, compaction: null,
   })));
-}
-
-function renderTaskSubject(element: ReactElement<Parameters<typeof ActualCreationTaskWorkspace>[0]>) {
-  const view = render(element);
-  const workspace = element.props.initialWorkspace;
-  const stage = workspace.task.stage === "review" && workspace.montage?.output_url
-    && workspace.subtitle_tracks.some(track => track.status === "valid") && workspace.cover_asset?.status !== "valid"
-    ? "subtitle_cover" : workspace.task.stage;
-  const title = { prepare: "资料准备", topic: "选题", script: "文案", narration: "配音", person: "人物与口型", montage: "视频剪辑", subtitle: "字幕与封面", subtitle_cover: "字幕与封面", review: "检查与输出", publish: "发布与数据" }[stage];
-  const control = queryWorkspaceViewControl(new RegExp(`^${title}：`));
-  if (control) fireEvent.click(control);
-  return view;
-}
-
-async function clickAndSettle(control: HTMLElement) {
-  await act(async () => { fireEvent.click(control); });
-}
-
-function workspace(task: CreationTask, montage: WorkspaceState["montage"] = null): WorkspaceState {
-  return {
-    task,
-    plan: {
-      updated_at:task.updated_at,
-      goal: task.scenario,
-      name: task.name,
-      target_count: 1,
-      language: "zh-CN",
-      aspect_ratio: "9:16",
-      duration_target_seconds: 30,
-      knowledge_references: [],
-      source_references: [],
-      selected_voice: null,
-      pronunciation_references: [],
-      approved_asset_count: 1,
-      approved_clip_count: 1,
-      material_rule_summary: "只用已审核素材",
-      material_matches: [{ asset_ref: "asset:asset-1", segment_ref: "segment:segment-1", score: 0.9, reasons: ["已审核"] }],
-      model_snapshot: [],
-      confirmation_points: [],
-      blockers: [],
-      confirmable: true,
-      preflight_fingerprint: "f".repeat(64),
-    },
-    selected_topic: null,
-    topic_evidence: [],
-    scripts: [],
-    available_voices: [],
-    narration: null,
-    person_renders: [],
-    person_render_capability: {
-      available: true,
-      model_id: "musetalk-local",
-      message: "本地人物口型模型可用。",
-      repair_action: null,
-    },
-    montage,
-    subtitle_tracks: [],
-    cover_asset: null,
-    subtitle_translation_capability: {
-      available: false,
-      model_id: null,
-      message: "当前未配置英文翻译模型。",
-      repair_action: "在设置中连接文字模型。",
-    },
-    cover_frame_capability: {
-      available: true,
-      model_id: "ffmpeg+Pillow",
-      message: "可从当前成片选帧生成封面。",
-      repair_action: null,
-    },
-    image_generation_capability: {
-      available: false,
-      model_id: null,
-      message: "尚未配置图片模型。",
-      repair_action: "配置图片模型后再使用 AI 生图。",
-    },
-  };
-}
-
-function subtitleCoverWorkspace() {
-  const task = {
-    ...baseTask,
-    stage: "review" as const,
-    stage_status: "waiting_for_user" as const,
-    status: "waiting_for_user" as const,
-    progress: 90,
-    current_timeline_version_id: "timeline-version-6",
-    timeline_sequence: 6,
-    can_undo: true,
-    output_ready: true,
-    stage_reason: null,
-    stage_impact: null,
-    stage_repair_action: null,
-  };
-  const result = workspace(task, {
-    id: "montage-1", task_id: task.id, script_id: "script-1", script_title: "成片",
-    status: "rendered", cues: [], clips: [], duration_seconds: 12,
-    low_confidence_clip_count: 0, narration_reference: "narration://artifact/audio-1",
-    output_url: `/api/creation-tasks/${task.id}/output`, subtitle_url: null,
-    message: "成片已就绪", created_at: task.created_at, updated_at: task.updated_at,
-  });
-  result.subtitle_tracks = [{
-    id: "subtitle-track-zh", workspace_id: "local", task_id: task.id, timeline_version_id: "timeline-version-6",
-    language: "zh-CN", source_language: null,
-    style: {
-      name: "default", font_family: "PingFang SC", font_size: 40,
-      primary_color: "#FFFFFF", emphasis_color: "#F0B35F", position: "bottom",
-      bilingual_order: "source_then_translation",
-    },
-    cues: [{
-      id: "subtitle-cue-1", source_cue_id: null, text: "真实运行不是口号",
-      start_seconds: 0, end_seconds: 3.2, speaker: "主讲人", line_breaks: [], emphasis: [],
-    }],
-    generation_method: "timeline", model_id: null, status: "valid",
-    artifact_ref: "artifact:subtitle:zh:v6", transform_id: "transform:subtitle:v6",
-    failure_reason: null, impact: null, repair_action: null,
-    created_at: task.created_at, updated_at: task.updated_at,
-  }];
-  return result;
 }
 
 function exactPreview(task: CreationTask, operationType: "AdjustVisualEffects" | "EditAudioTimeline" | "EditCompoundTimeline" | "EditGraphicOverlay" | "SetClipTransition" | "ChangeCanvas" | "SplitSubtitleCue" | "MergeSubtitleCue" | "DeleteSubtitleCue" | "ReplaceSubtitleText" | "UpdateSubtitleCue" | "ConfigureSubtitleTrack" | "GenerateCoverFromFrame" | "ReplaceClip" | "InsertClip" | "ChangeCrop" | "TrimClip" | "ReorderClip" | "SetClipLock" | "ConfirmClip") {
@@ -4318,91 +4155,6 @@ describe("CreationTaskWorkspace", () => {
     expect(sessionStorage.getItem(storageKey)).toBe(stored);
   });
 
-  it("retains a lost subtitle write across reopening and only queries its original request", async () => {
-    const initial = subtitleCoverWorkspace();
-    let rejectPost!: (cause: Error) => void;
-    mocks.exactEdit.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPost = reject; }));
-    mocks.readEditRequest.mockImplementation(async (taskId: string, requestId: string) => ({
-      task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture", status: "unknown",
-      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: null, result: null,
-    }));
-    const first = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    fireEvent.change(screen.getByLabelText("字幕 1 文本"), { target: { value: "原请求字幕" } });
-    fireEvent.blur(screen.getByLabelText("字幕 1 文本"));
-    await clickAndSettle(screen.getByRole("button", { name: "保存字幕草稿" }));
-    expect(mocks.exactEdit).toHaveBeenCalledOnce();
-    const original = mocks.exactEdit.mock.calls[0][1];
-    expect(original).toMatchObject({ text: "原请求字幕", track_id: "subtitle-track-zh",
-      expected_timeline_version_id: "timeline-version-6", expected_timeline_sequence: 6 });
-    expect(JSON.parse(sessionStorage.getItem(`subtitle-save:${initial.task.workspace_id}:task-1:member-1`)!)).toMatchObject({memberId:"member-1",input:original});
-    mocks.memberId = "member-other";
-    await act(async () => { first.rerender(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />); });
-    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
-    await act(async () => { rejectPost(new Error("response lost")); });
-    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
-    expect(screen.queryByText(/response lost/)).not.toBeInTheDocument();
-    expect(JSON.parse(sessionStorage.getItem(`subtitle-save:${initial.task.workspace_id}:task-1:member-1`)!).submissionError.message).toBe("response lost");
-    expect(mocks.readEditRequest).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("字幕 1 文本")).toBeEnabled();
-    first.unmount();
-    const other = subtitleCoverWorkspace(); other.task = { ...other.task, id: "task-other" };
-    const second = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={other} />);
-    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
-    second.unmount();
-    mocks.memberId = "member-other";
-    const foreign = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    await act(async () => {});
-    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("字幕 1 文本")).toBeEnabled();
-    expect(sessionStorage.getItem(`subtitle-save:${initial.task.workspace_id}:task-1:member-1`)).not.toBeNull();
-    foreign.unmount();
-    mocks.memberId = "member-1";
-    const reopened = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    await waitFor(() => expect(screen.getByLabelText("字幕 1 文本")).toBeDisabled());
-    const queryReceipt = screen.getByRole("button", { name: "查询原保存结果" });
-    await clickAndSettle(queryReceipt);
-    expect(mocks.readEditRequest).toHaveBeenCalledOnce();
-    expect(queryReceipt).toBeEnabled();
-    mocks.readEditRequest.mockRejectedValueOnce(new CreationPlanApiError(404, null, "receipt not found"));
-    await clickAndSettle(queryReceipt);
-    expect(screen.getByRole("alert")).toHaveTextContent(/暂时无法查询.*保存结果/);
-    expect(document.body).not.toHaveTextContent(/response lost|receipt not found/);
-    expect(queryReceipt).toBeEnabled();
-    expect(screen.getByLabelText("字幕 1 文本")).toBeDisabled();
-    const saved = subtitleCoverWorkspace();
-    saved.task = { ...saved.task, current_timeline_version_id: "timeline-version-7", timeline_sequence: 7 };
-    saved.subtitle_tracks = [{...saved.subtitle_tracks[0],timeline_version_id:"timeline-version-7",
-      cues:[{...saved.subtitle_tracks[0].cues[0],text:"原请求字幕"}]}];
-    mocks.getWorkspace.mockRejectedValueOnce(new CreationPlanApiError(500, null, "Internal Server Error")).mockResolvedValue(saved);
-    mocks.readEditRequest.mockResolvedValue({ task_id:"task-1",request_id:original.request_id,phase:"apply",status:"recorded",
-      input_digest:"fixture",submitted_input:original,result_status_code:200,result:{operation:{id:"saved-subtitle",
-        operation_type: "UpdateSubtitleCue", status: "applied", task_id: initial.task.id, workspace_id: initial.task.workspace_id,
-        base_version_id: original.expected_timeline_version_id, result_version_id: saved.task.current_timeline_version_id }} });
-    await clickAndSettle(queryReceipt);
-    expect(document.body).toHaveTextContent(/已保存.*尚未刷新/);
-    expect(document.body).not.toHaveTextContent(/Internal Server Error|500|结果待核对|是否已保存还不能确定/);
-    expect(queryReceipt).toBeEnabled();
-    expect(screen.getByLabelText("字幕 1 文本")).toBeDisabled();
-    expect(mocks.exactEdit).toHaveBeenCalledOnce();
-    reopened.unmount();
-    const afterFailure = renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    const retry = await screen.findByRole("button", { name: "查询原保存结果" });
-    expect(document.body).toHaveTextContent(/已保存.*尚未刷新/);
-    expect(document.body).not.toHaveTextContent(/结果待核对/);
-    mocks.readEditRequest.mockRejectedValueOnce(new Error("read unavailable"));
-    await clickAndSettle(retry);
-    expect(document.body).toHaveTextContent(/已保存.*尚未刷新/);
-    expect(document.body).not.toHaveTextContent(/read unavailable|结果待核对|保存结果尚未核实/);
-    expect(retry).toBeEnabled();
-    await clickAndSettle(retry);
-    expect(screen.queryByRole("button", { name: "查询原保存结果" })).not.toBeInTheDocument();
-    expect(mocks.readEditRequest).toHaveBeenLastCalledWith("task-1",original.request_id);
-    expect(mocks.exactEdit).toHaveBeenCalledOnce();
-    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("原请求字幕");
-    expect(sessionStorage.getItem(`subtitle-save:${initial.task.workspace_id}:task-1:member-1`)).toBeNull();
-    afterFailure.unmount();
-  });
-
   it("allows correction after a recorded subtitle validation rejection", async () => {
     const initial = subtitleCoverWorkspace();
     const detail = { error: "subtitle_cue_rejected", reason: "字幕区间必须位于成片内", submission_effect: "not_submitted" };
@@ -5047,46 +4799,6 @@ describe("CreationTaskWorkspace", () => {
     expect(mocks.confirmEdit).not.toHaveBeenCalled();
   });
 
-  it("edits the selected subtitle in professional mode without saving on mode switch", async () => {
-    const initial = subtitleCoverWorkspace();
-    const zh = initial.subtitle_tracks[0];
-    zh.cues.push({ ...zh.cues[0], id: "another", text: "下一条字幕", start_seconds: 3.2, end_seconds: 4 });
-    initial.montage!.clips = [{
-      id: "clip-1", cue_id: "cue-1", asset_id: "asset-1", segment_id: "segment-1",
-      source_reference: "workspace://clip.mp4", source_start_seconds: 0, source_end_seconds: 4,
-      timeline_start_seconds: 0, timeline_end_seconds: 4, match_score: .9,
-      match_reasons: [], needs_confirmation: false, role: "b_roll", locked: false, manually_selected: false,
-    }];
-    mocks.getWorkspace.mockResolvedValue(initial);
-    render(<WorkspacePageContext.Provider value={{
-      id: "/tasks/task-1", href: "/tasks/task-1", active: true, updateShell: vi.fn(), viewState: new Map(),
-    }}><CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} /></WorkspacePageContext.Provider>);
-    await clickAndSettle(getWorkspaceViewControl(/^视频剪辑：/));
-    await clickAndSettle(screen.getByRole("button", { name: "专业模式" }));
-    await clickAndSettle(screen.getByRole("button", { name: "定位字幕：真实运行不是口号" }));
-    const text = screen.getByLabelText("字幕 1 文本");
-    fireEvent.change(text, { target: { value: "保留修改中的字幕" } });
-    const simple = screen.getByRole("button", { name: "极简模式" });
-    fireEvent.blur(text, { relatedTarget: simple });
-    await clickAndSettle(simple);
-    expect(mocks.exactEdit).not.toHaveBeenCalled();
-    await clickAndSettle(screen.getByRole("button", { name: "专业模式" }));
-    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("保留修改中的字幕");
-    await clickAndSettle(screen.getByRole("button", { name: "定位字幕：下一条字幕" }));
-    expect(screen.getByLabelText("字幕 1 文本")).toHaveValue("保留修改中的字幕");
-    expect(screen.getByRole("status", { name: "修改尚未应用" })).toBeVisible();
-    await clickAndSettle(screen.getByRole("button", { name: "编辑字幕" }));
-    expect(screen.getByRole("button", { name: "还原本句" })).toBeVisible();
-    fireEvent.change(screen.getByLabelText("字幕 1 文本"), { target: { value: "真实运行不是口号" } });
-    expect(screen.queryByRole("button", { name: "还原本句" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("字幕 1 出现时间"), { target: { value: "" } });
-    await clickAndSettle(screen.getByRole("button", { name: "还原本句" }));
-    expect(screen.getByLabelText("字幕 1 出现时间")).toHaveValue(initial.subtitle_tracks[0].cues[0].start_seconds);
-    await clickAndSettle(screen.getByRole("button", { name: "定位字幕：下一条字幕" }));
-    expect(screen.getByLabelText("字幕 2 文本")).toHaveValue("下一条字幕");
-    expect(mocks.exactEdit).not.toHaveBeenCalled();
-  });
-
   it("keeps the reviewed English subtitle selected when saving creates new track IDs", async () => {
     const initial = subtitleCoverWorkspace();
     const zh = initial.subtitle_tracks[0];
@@ -5709,100 +5421,6 @@ describe("CreationTaskWorkspace", () => {
       expect(mocks.exactEdit).toHaveBeenCalledOnce();
     },
   );
-
-  it("keeps each clip's quick draft through selection and a failed direct apply", async () => {
-    mocks.showQuickInspector = true;
-    const task = {
-      ...baseTask, stage: "montage" as const, stage_status: "waiting_for_user" as const,
-      status: "waiting_for_user" as const, current_timeline_version_id: "timeline-version-2", timeline_sequence: 2,
-      can_undo: true,
-    };
-    const clip = {
-      id: "clip-1", cue_id: "cue-1", asset_id: "asset-1", segment_id: "segment-1",
-      source_reference: "workspace://clip.mp4", source_start_seconds: 1, source_end_seconds: 4,
-      timeline_start_seconds: 0, timeline_end_seconds: 3, match_score: .9,
-      match_reasons: ["已审核"], needs_confirmation: false, role: "b_roll" as const,
-      locked: false, manually_selected: false,
-    };
-    const montage = {
-      id: "montage-1", task_id: task.id, script_id: "script-1", script_title: "故事板",
-      status: "ready" as const, cues: [],
-      video_tracks: [{id:"v1",name:"视频 1",visible:true,locked:false}],
-      clips: [clip, { ...clip, id: "clip-2", timeline_start_seconds: 3, timeline_end_seconds: 6 }],
-      duration_seconds: 6, low_confidence_clip_count: 0,
-      narration_reference: "narration://artifact/audio-1", output_url: null, subtitle_url: null,
-      message: "可以渲染", created_at: task.created_at, updated_at: task.updated_at,
-    };
-    const initial = workspace(task, montage);
-    mocks.getWorkspace.mockResolvedValue(initial);
-    mocks.exactEdit.mockRejectedValue(new Error("草稿暂不可用"));
-    mocks.readEditRequest.mockImplementation(async (taskId, requestId) => ({
-      task_id: taskId, request_id: requestId, phase: "apply", input_digest: "fixture-digest", status: "unknown",
-      submitted_input: mocks.exactEdit.mock.calls.find(([, input]) => input.request_id === requestId)?.[1],
-      result_status_code: null, result: null,
-    }));
-
-    renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    fireEvent.click(openStoryboardClip(1));
-    const quick = screen.getByRole("region", { name: "镜头 01 快速编辑" });
-    const quickStart = within(quick).getByLabelText("镜头 1 快速裁剪起点");
-    const user = userEvent.setup();
-    await user.click(quickStart);
-    fireEvent.change(quickStart, { target: { value: "1.5" } });
-    expect(screen.getByText("未应用")).toBeInTheDocument();
-    expect(screen.queryByText(/版本 2$/)).not.toBeVisible();
-    await user.click(openStoryboardClip(2));
-    expect(mocks.exactEdit).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("镜头 2 快速裁剪起点")).toHaveValue(1);
-    expect(screen.getByRole("button", {name:"添加视频轨"})).toBeDisabled();
-    expect(screen.getByRole("button", {name:/^定位镜头 2/})).toHaveAttribute("data-editable", "false");
-    await user.click(openStoryboardClip(1));
-    const returned = screen.getByLabelText("镜头 1 快速裁剪起点");
-    expect(returned).toHaveValue(1.5);
-    await user.click(returned);
-    await user.click(getWorkspaceViewControl(/^资料准备：/));
-    expect(document.querySelector("[data-active-view=prepare]")).toBeInTheDocument();
-    expect(mocks.exactEdit).not.toHaveBeenCalled();
-    await user.click(getWorkspaceViewControl(/^视频剪辑：/));
-    await user.click(openStoryboardClip(1));
-    const restored = screen.getByLabelText("镜头 1 快速裁剪起点");
-    expect(restored).toHaveValue(1.5);
-    await user.type(restored, "{Enter}");
-    await waitFor(() => expect(mocks.exactEdit).toHaveBeenCalledWith(task.id, {
-      operation_type: "TrimClip", clip_id: "clip-1", source_start_seconds: 1.5,
-      request_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i), expected_timeline_version_id: task.current_timeline_version_id, expected_timeline_sequence: 2,
-    }));
-    expect(mocks.exactEdit).toHaveBeenCalledOnce();
-    expect(mocks.exactPreview).not.toHaveBeenCalled();
-    expect(await screen.findByRole("alert")).toHaveTextContent(/保存结果尚未核实/);
-    expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
-    fireEvent.click(openStoryboardClip(2));
-    expect(screen.getByLabelText("镜头 2 快速裁剪起点")).toHaveValue(1);
-    fireEvent.click(openStoryboardClip(1));
-    expect(screen.getByLabelText("镜头 1 快速裁剪起点")).toHaveValue(1.5);
-    expect(screen.getByLabelText("镜头 1 裁剪起点")).toHaveValue(1.5);
-    await waitFor(() => expect(screen.getByLabelText("镜头 1 快速裁剪起点")).toHaveValue(1.5));
-    const restoredQuick = within(screen.getByRole("region", { name: "镜头 01 快速编辑" }));
-    fireEvent.click(restoredQuick.getByRole("button", { name: "换素材" }));
-    fireEvent.click(restoredQuick.getByRole("button", { name: "打开镜头详情" }));
-    expect(mocks.openQuickDetails).toHaveBeenCalledOnce();
-    mocks.readEditRequest.mockImplementationOnce(async (taskId, requestId) => ({
-      task_id: taskId, request_id: requestId, phase: "apply", status: "recorded",
-      submitted_input: mocks.exactEdit.mock.calls[0][1], result_status_code: 409,
-      result: { detail: { error: "source_revision_recovery_required", submission_effect: "not_submitted" } },
-    }));
-    await clickAndSettle(screen.getByRole("button", { name: "查询原保存结果" }));
-    expect(mocks.exactEdit).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: "撤销" })).toBeEnabled();
-    mocks.undoTimeline.mockResolvedValue({});
-    mocks.getWorkspace.mockResolvedValue(workspace(
-      { ...task, current_timeline_version_id: "timeline-version-1", timeline_sequence: 1 },
-      { ...montage, clips: [{ ...clip, source_start_seconds: 2 }, montage.clips[1]] },
-    ));
-    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
-    await waitFor(() => expect(screen.getByLabelText("镜头 1 裁剪起点")).toHaveValue(2));
-    expect(mocks.undoTimeline).toHaveBeenCalledOnce();
-  });
 
   it("opens both previews for the inspector’s changed second shot without saving the draft", async () => {
     const task = {
