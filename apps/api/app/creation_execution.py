@@ -2841,7 +2841,8 @@ class CreationJobUnitExecutor:
                     or (final_output_refs is not None and final_output_refs != snapshot_output_refs)
                     or output != f"{version_id}:{ref}"):
                 raise ValueError("成片检查点与当前版本产物不一致")
-            if final_output_refs is None:
+            if (final_output_refs is None and isinstance(snapshot.get("montage"), dict)
+                    and isinstance(snapshot.get("transform_run_id"), str)):
                 from app.creation.render_generation import published_render_request
 
                 # Single-pass outputs belong to the inner render, even on publication retry.
