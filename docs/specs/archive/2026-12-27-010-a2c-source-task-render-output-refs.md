@@ -27,6 +27,8 @@ verify_commands:
 
 # 施工单 010（A2c）— 修复标准全片渲染提交检查点漏写 `job_runs.output_refs_json`（冲刺 `CI/Backend native macOS` 首个全绿）
 
+> **状态：已合入并归档（PR #530，合并提交 `13d276e1`，合并时间 `2026-12-26T18:10:26Z`）** — 分支 `weitongxucc-dev/010-a2c-output-refs`，代码提交 `85f033fc`（主修复）与 `02a831ad`（第 1 轮 CI 自愈防护）。Tab 2 `claude` 首审 `PASS WITH NOTES`（0 阻断返工）、增量复审 `PASS`；云端 Run `51985821705` 中 `CI/Backend native macOS` 首次实现 **0/369 全绿**（`2/368 → 0/369`），`CI/Frontend`（8m27s）一次直通，后端 5 分片合计 `148 → 146`（`-2 / +0` 新增失败）。
+
 > 本单修复 GitHub Actions `CI/Backend native macOS` 最后 2 项失败（`tests/test_source_task_render.py::test_source_video_renders_requested_sound_without_script_or_narration[evidence-True]` 与 `[evidence_both-True]`），推动苹果端检查首次实现 **0 failed 全绿**。定向校验命令均零历史噪音，无需 `baseline_known_failures_file`。
 
 ## 目标
@@ -35,7 +37,7 @@ verify_commands:
   1. **修复生产根因（`apps/api/app/creation_execution.py:2809-2878`）**：
      - 在 `CreationJobUnitExecutor._checkpoint()` 中，当 `status == "succeeded" and stage == "render"` 时，同一事务内已读取并校验 `version_row["snapshot_json"]` 的 `output_refs`；
      - 现行代码在 `:2864` 仅当调用方显式传入 `final_output_refs` 时才调用 `finish_job_run(..., output_refs=final_output_refs, connection=conn)` 落盘 `job_runs.output_refs_json`。分段合片路径（`:3934-3940`）传入了该参数，而标准全片 CPU 渲染路径（`:4169-4170`，含 `published_retry`）漏传，导致外层 `creation_task_execution` 作业的 `job_runs.output_refs_json` 永久保持 `'[]'`；
-     - **唯一推荐修法**：在 `_checkpoint()` 的 `status == "succeeded" and stage == "render"` 校验块中，提取当前已校验的 `snapshot_output_refs = json.loads(version_row["snapshot_json"]).get("output_refs", [])`；若调用方显式传入 `final_output_refs` 则校验其与 `snapshot_output_refs` 一致（不一致抛 `ValueError`），否则默认取 `snapshot_output_refs`，确保**所有** `stage="render", status="succeeded"` 入口（含标准全片渲染、`published_retry` 与分段合片）均通过 `finish_job_run(..., output_refs=resolved_output_refs, connection=conn)` 原子落盘 `job_runs.output_refs_json`。非 `render` 阶段（如 `:3398` `montage_plan`）行为保持不变。
+     - **唯一推荐修法（施工中经主控批准调整为保留真实 `producer_job_id` 的受限更新，见 `msg_283bc252f965`）**：原计划在 `_checkpoint()` 的 `status == "succeeded" and stage == "render"` 中统一调用 `finish_job_run(..., output_refs=resolved_output_refs, connection=conn)`；实际运行发现全片成片与字幕由内层 `creation_task_montage_render` 作业登记，`creation/job_records.py:317` 拒绝以外层 `job_id` 写入。因此改为：分段合片仍沿用 `finish_job_run` 并校验与快照一致；全片与已发布重试在同一事务内通过 `published_render_request`（仅当 `snapshot.get("montage")` 为 `dict` 且 `snapshot.get("transform_run_id")` 为 `str`）绑定原请求、内层作业与转换记录，并用 `registered_job_output_refs(..., inner_job_id)` 核验内层产物后，按 `(workspace_id, id, status='running')` 原子更新外层 `job_runs` 的成功状态、进度与 `output_refs_json`。非 `render` 阶段（如 `:3398` `montage_plan`）行为保持不变。
   2. **严禁放宽消费端护栏**：严禁修改 `apps/api/app/conversation_repository.py`（`_source_delivery_settlement` 对 `job_runs.output_refs_json`、`timeline_versions.snapshot_json.output_refs` 与 `artifact_records` 的三方一致校验必须原样保留）。
   3. **补齐双向回归断言（`apps/api/tests/test_source_task_render.py`）**：
      - 原 13 项用例（含 `[evidence-True]` 与 `[evidence_both-True]`）全部通过，并在原用例中补充断言确认 `finished.output_refs` 包含当前成片 `logical_ref`；
@@ -91,7 +93,7 @@ verify_commands:
 - [ ] `REAL_INTERACTION_CONFIRMED` — 未验证桌面或移动端真人交互。测试从后端业务入口发起，设备准备和部分依赖由测试环境控制。
 - [x] `PERSISTED_EFFECT_CONFIRMED` — 测试库回读外层作业引用与版本快照一致，含成片逻辑引用。重开会话仓库后正例为 `production_completed`。反例仅清空外层引用，保留版本、产物与投影事件，结算返回 0，回读为 `waiting_unknown / read_original_request_result`。
 - [x] `REAL_OUTPUT_CONFIRMED` — 测试素材经 FFmpeg 实际生成成片，核对文件 SHA-256、ffprobe 音视频流和时长、解码音频及画面取样。清空外层引用的反例也通过媒体检查。未验证桌面播放器或用户导出。
-- [ ] `END_TO_END_ACCEPTED` — 未跑安装包端到端验收及远端 GitHub Actions 全套 macOS 检查，待主控宿主机复核与独立 QA。
+- [ ] `END_TO_END_ACCEPTED` — 远端 GitHub Actions `CI/Backend native macOS` 已首次实现 `0/369` 全绿，但尚未跑桌面/移动端真人交互及无开发环境安装包端到端验收。
 
 ### 验证命令与结果
 
@@ -107,4 +109,27 @@ verify_commands:
   3. [check-docs] 检查通过
   4. 32 passed, 215 deselected in 204.78s。按 -k 筛选渲染、队列和分段合片相关用例，未跑这两个文件的全部用例。
   5. 验收清单所列受保护路径 git diff 为空，git diff --check 通过。仅三个授权文件有改动，未提交或推送。
+
+第 1 轮 CI 自愈返工（提交 `02a831ad`）与宿主机门禁复核：
+  - PR #530 首跑（Run `51982927051`，HEAD `85f033fc`）在 `Backend (4/4)` 暴露 1 项真实回归：`tests.test_render_pressure_recovery::test_post_publication_pressure_keeps_driver_and_reuses_output`（测试夹具 `test_render_pressure_recovery.py:115` 写入 `creation_render_request_id` 但无 `montage` / `transform_run_id`，触发 `render_generation.py:206` `KeyError: 'montage'`）。
+  - 在 `apps/api/app/creation_execution.py:2844-2845`（`+2/-1`）补充 `isinstance(snapshot.get("montage"), dict) and isinstance(snapshot.get("transform_run_id"), str)` 守卫后再调用 `published_render_request`。
+  - 宿主机门禁实测（HEAD `02a831ad`）：
+    1. `uv run --directory apps/api --locked python -m pytest -q tests/test_render_pressure_recovery.py` → `8 passed in 1.90s`（exit 0）
+    2. `uv run --directory apps/api --locked python -m pytest -q tests/test_source_task_render.py tests/test_source_task_goal_continuation.py` → `57 passed in 34.68s`（exit 0）
+    3. `uv --directory apps/api tool run ruff==0.15.7 check .` → `All checks passed!`（exit 0）
+    4. `corepack pnpm run check:docs` → 通过（exit 0）
+
+跨引擎 QA 裁决（Tab 2 `claude`）：
+  - 首审（`85f033fc`）：`PASS WITH NOTES`（0 阻断返工；2 条非阻断备注：同步施工单目标段与已批 SQL 调整口径、后续可将内联 `UPDATE` 收敛为 `JobRunRecordStore` 窄方法）。
+  - 增量复审（`02a831ad`）：`PASS`（0 返工）。
+
+云端 CI Run `51985821705`（HEAD `02a831ad`）对比基线 PR #527（Run `51949747112`）JUnit 差分：
+  - `CI/Backend native macOS`：`2/368 → 0/369`（`-2 / +0`，首次全绿；原 2 项 `evidence-True` / `evidence_both-True` 已消除）
+  - `CI/Frontend`：通过（8m27s，一次直通）
+  - `CI/Backend lint` / `CI/Desktop syntax` / `CI/Docs check`：通过
+  - `backend-tests-1`：`3/413 → 3/413`（`+0`）
+  - `backend-tests-2`：`2/719 → 2/719`（`+0`）
+  - `backend-tests-3`：`73/3020 → 73/3020`（`+0`）
+  - `backend-tests-4`：`68/3132 → 68/3132`（`+0`）
+  - 后端合计：`148 → 146`（`-2`，7,653 项中 `+0` 新增失败）
 ```
