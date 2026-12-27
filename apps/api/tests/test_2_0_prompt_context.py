@@ -65,7 +65,7 @@ def test_deepseek_topic_prompt_includes_content_template_context(tmp_path):
         )
 
     generator = DeepSeekTopicGenerator(
-        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault)),
+        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault), llm_goal_budget=None),
         ObsidianVault(vault),
         transport=httpx.MockTransport(handler),
     )
@@ -128,7 +128,7 @@ def test_deepseek_topic_prompt_includes_preference_memory(tmp_path):
         )
 
     generator = DeepSeekTopicGenerator(
-        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault)),
+        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault), llm_goal_budget=None),
         ObsidianVault(vault),
         transport=httpx.MockTransport(handler),
     )
@@ -214,7 +214,7 @@ def test_deepseek_script_prompt_includes_template_rules_and_keeps_hook_separate(
         )
 
     generator = DeepSeekScriptGenerator(
-        Settings(deepseek_api_key="secret"),
+        Settings(deepseek_api_key="secret", llm_goal_budget=None),
         transport=httpx.MockTransport(handler),
     )
     topic = TopicCandidate(
@@ -306,7 +306,7 @@ def test_deepseek_script_prompt_includes_preference_memory():
         )
 
     generator = DeepSeekScriptGenerator(
-        Settings(deepseek_api_key="secret"),
+        Settings(deepseek_api_key="secret", llm_goal_budget=None),
         transport=httpx.MockTransport(handler),
     )
     topic = TopicCandidate(
@@ -362,7 +362,7 @@ def test_deepseek_section_prompt_includes_template_and_neighbor_context():
         )
 
     generator = DeepSeekScriptGenerator(
-        Settings(deepseek_api_key="secret"),
+        Settings(deepseek_api_key="secret", llm_goal_budget=None),
         transport=httpx.MockTransport(handler),
     )
     topic = TopicCandidate(

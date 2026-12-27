@@ -245,7 +245,7 @@ def test_public_turn_binds_real_preflight_before_process_and_preserves_selected_
 
     monkeypatch.setattr(host, "_run_pi_streaming", controlled_runner)
     events = []
-    answer, preview = host.run_task_turn(Settings(llm_connection_origin="extra"), workspace_id="workspace", task_id="task_fixture",
+    answer, preview = host.run_task_turn(Settings(llm_connection_origin="extra", llm_goal_budget=None), workspace_id="workspace", task_id="task_fixture",
         conversation_id="conversation", message="original instruction", stage="montage", selected_refs=[], playhead_ms=None,
         local_member_token="synthetic-member", caller_user_id="member", on_event=events.append,
         task_version={"timeline_version_id": None, "timeline_sequence": 0})

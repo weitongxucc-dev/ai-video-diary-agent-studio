@@ -206,7 +206,7 @@ def test_deepseek_prompt_balances_obsidian_product_hunt_and_watcha_sources(tmp_p
         )
 
     DeepSeekTopicGenerator(
-        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault)),
+        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault), llm_goal_budget=None),
         ObsidianVault(vault),
         external_source_provider=lambda: product_hunt_sources + watcha_sources,
         transport=httpx.MockTransport(handler),

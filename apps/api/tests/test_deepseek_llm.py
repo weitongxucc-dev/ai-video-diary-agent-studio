@@ -69,7 +69,7 @@ def test_deepseek_script_generator_requests_json_chat_completion():
         )
 
     generator = DeepSeekScriptGenerator(
-        Settings(deepseek_api_key="secret", deepseek_model="deepseek-v4-flash"),
+        Settings(deepseek_api_key="secret", deepseek_model="deepseek-v4-flash", llm_goal_budget=None),
         transport=httpx.MockTransport(handler),
     )
     topic = TopicCandidate(
@@ -174,7 +174,7 @@ def test_deepseek_script_generator_regenerates_one_section():
         )
 
     generator = DeepSeekScriptGenerator(
-        Settings(deepseek_api_key="secret", deepseek_model="deepseek-v4-flash"),
+        Settings(deepseek_api_key="secret", deepseek_model="deepseek-v4-flash", llm_goal_budget=None),
         transport=httpx.MockTransport(handler),
     )
     topic = TopicCandidate(

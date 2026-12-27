@@ -101,7 +101,7 @@ def controlled_pi_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(pi_module, "_agent_root", lambda _settings, _workspace: tmp_path / "agent")
     records = []
     monkeypatch.setattr(pi_module, "_record_service", lambda *args, **kwargs: records.append(kwargs))
-    return Settings(model_root_path=str(tmp_path)), records
+    return Settings(model_root_path=str(tmp_path), llm_goal_budget=None), records
 
 
 def test_acknowledged_stop_preserves_partial_markdown_when_stream_io_raises_oserror(controlled_pi_runtime, monkeypatch, tmp_path):
@@ -875,7 +875,7 @@ def test_task_stage_is_context_and_shared_tools_keep_session_scope(monkeypatch, 
     fake_pi = install_sdk_fixture(tmp_path)
     monkeypatch.setenv("AI_VIDEO_DIARY_PI_EXECUTABLE", str(fake_pi))
     settings = Settings(model_root_path=str(tmp_path / "models"), llm_api_key="private-test-key",
-                        llm_api_key_provider="minimax")
+                        llm_api_key_provider="minimax", llm_goal_budget=None, llm_model="MiniMax-M2.5")
     commands = []
 
     def fake_stream(cmd, **kwargs):
@@ -921,7 +921,7 @@ def test_turn_passes_verified_member_token_to_the_tool_runtime(monkeypatch, tmp_
     fake_pi = install_sdk_fixture(tmp_path)
     monkeypatch.setenv("AI_VIDEO_DIARY_PI_EXECUTABLE", str(fake_pi))
     settings = Settings(model_root_path=str(tmp_path / "models"), llm_api_key="private-test-key",
-                        llm_api_key_provider="minimax")
+                        llm_api_key_provider="minimax", llm_goal_budget=None, llm_model="MiniMax-M2.5")
     envs = []
 
     def fake_stream(cmd, **kwargs):
@@ -951,7 +951,7 @@ def test_trusted_callers_do_not_share_the_pi_session(monkeypatch, tmp_path):
     fake_pi = install_sdk_fixture(tmp_path)
     monkeypatch.setenv("AI_VIDEO_DIARY_PI_EXECUTABLE", str(fake_pi))
     settings = Settings(model_root_path=str(tmp_path / "models"), llm_api_key="private-test-key",
-                        llm_api_key_provider="minimax")
+                        llm_api_key_provider="minimax", llm_goal_budget=None, llm_model="MiniMax-M2.5")
     sessions = []
 
     def fake_stream(cmd, **kwargs):
@@ -979,7 +979,7 @@ def test_pi_turn_uses_isolated_disk_and_keeps_secret_out_of_arguments(monkeypatc
     model_root = tmp_path / "models"
     model_root.mkdir()
     settings = Settings(model_root_path=str(model_root), llm_api_key="private-test-key",
-                        llm_api_key_provider="minimax")
+                        llm_api_key_provider="minimax", llm_goal_budget=None, llm_model="MiniMax-M3")
     fake_pi = install_sdk_fixture(tmp_path)
     monkeypatch.setenv("AI_VIDEO_DIARY_PI_EXECUTABLE", str(fake_pi))
     captured = {}
@@ -1201,7 +1201,7 @@ def test_pi_reasoning_split_does_not_change_other_models(monkeypatch, tmp_path, 
     monkeypatch.setattr(pi_module, "_run_pi_streaming", capture_stream)
     settings = Settings(model_root_path=str(tmp_path / "models"), llm_provider=provider,
                         llm_api_key="synthetic-key", llm_api_key_provider=provider,
-                        llm_base_url="https://example.com/v1", llm_model=model)
+                        llm_base_url="https://example.com/v1", llm_model=model, llm_goal_budget=None)
     with pytest.raises(RuntimeError, match="offline request boundary"):
         run_plan_turn(settings, workspace_id="offline", conversation_id="offline", message="测试")
     assert captured["providers"]["ai-video-diary"]["models"] == [{"id": model}]
@@ -1211,7 +1211,7 @@ def test_pi_turn_requires_external_text_model(monkeypatch, tmp_path):
     (tmp_path / "models").mkdir()
     fake_pi = install_sdk_fixture(tmp_path)
     monkeypatch.setenv("AI_VIDEO_DIARY_PI_EXECUTABLE", str(fake_pi))
-    settings = Settings(model_root_path=str(tmp_path / "models"), llm_provider="minimax")
+    settings = Settings(model_root_path=str(tmp_path / "models"), llm_provider="minimax", llm_goal_budget=None)
     with pytest.raises(AssistantUnavailable, match="API Key"):
         run_task_turn(settings, workspace_id="w", task_id="t", message="你好",
                       stage="montage", selected_refs=[], playhead_ms=None)
@@ -1304,7 +1304,7 @@ def test_new_plan_conversations_do_not_share_pi_session(monkeypatch, tmp_path):
     fake_pi = install_sdk_fixture(tmp_path)
     monkeypatch.setenv("AI_VIDEO_DIARY_PI_EXECUTABLE", str(fake_pi))
     settings = Settings(model_root_path=str(tmp_path / "models"), llm_api_key="private-test-key",
-                        llm_api_key_provider="minimax")
+                        llm_api_key_provider="minimax", llm_goal_budget=None)
     sessions = []
 
     def fake_stream(cmd, **kwargs):
