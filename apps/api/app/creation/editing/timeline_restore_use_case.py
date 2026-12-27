@@ -25,7 +25,7 @@ from app.creation.editing.picture import EditConflict
 from app.creation.projection import edit_operation_for_version, undo_target_versions, redo_target_versions
 from app.creation.transactions import clone_subtitle_track, clone_cover_asset, changed_stage_sections
 from app.models import utc_now
-from app.montage import CreationTaskMontagePlan, creation_task_montage_plan_from_payload
+from app.montage import CreationTaskMontagePlan, creation_task_montage_plan_from_payload, creation_task_montage_plan_to_payload
 from app.audio_timeline import AudioTimeline, effective_audio_timeline
 
 if TYPE_CHECKING:
@@ -723,7 +723,9 @@ class TimelineRestoreUseCase:
                 if clip.person_render_id:
                     cue = next(item for item in plan.cues if item.id == clip.cue_id)
                     person_sources[(clip.person_render_id, cue.id)] = (clip, cue, self.person_source_facts(task, clip, cue))
-        still_changed = changed_stage_sections(desired_version.snapshot, restored, tracks[2], merged_tracks)
+        restored_plan = creation_task_montage_plan_from_payload(restored)
+        restored_payload = creation_task_montage_plan_to_payload(restored_plan)
+        still_changed = changed_stage_sections(desired_version.snapshot, restored_payload, tracks[2], merged_tracks)
         original_sections = changed_stage_sections(expected_version.snapshot, desired, tracks[1], tracks[2])
         validity = {section_id: desired_version.snapshot.get('stage_segment_invalidations',{}).get(section_id)
             for section_id, publication in desired_version.snapshot.get('stage_segments',{}).items()
@@ -733,7 +735,7 @@ class TimelineRestoreUseCase:
             'stage_adoption_restore': validity, 'current_version_id': current_version.id,
             'audio_sources': audio_sources}
         return PreparedTimelineRestore(command, changed_version, target_version, current_plan,
-            creation_task_montage_plan_from_payload(restored), None, None, True, operation_type, action_label,
+            restored_plan, None, None, True, operation_type, action_label,
             local_tracks=merged_tracks, local_sources=controls)
 
     @classmethod

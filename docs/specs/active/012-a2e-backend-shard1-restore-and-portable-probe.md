@@ -88,27 +88,43 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_picture_fragment_assembly.py` 全绿（0 failed，含新增非 darwin 分支自检）
-- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_creation_execution.py -k restore` 全绿（0 failed，含原 `:4203` 用例及新增 `compositing`/`layout` 双向失效用例）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/host_resource_probes.py apps/api/app/conversation_repository.py apps/api/app/assistant/ apps/web/ apps/desktop/ apps/mobile/ scripts/run-backend-tests.py AGENTS.md` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_picture_fragment_assembly.py` 全绿（0 failed，含新增非 darwin 分支自检）
+- [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_creation_execution.py -k restore` 全绿（0 failed，含原 `:4203` 用例及新增 `compositing`/`layout` 双向失效用例）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/host_resource_probes.py apps/api/app/conversation_repository.py apps/api/app/assistant/ apps/web/ apps/desktop/ apps/mobile/ scripts/run-backend-tests.py AGENTS.md` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径（同时客观保留施工方沙箱受限记录）。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯后端与测试修复，未做桌面/手机真人交互）：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (1/4)` `0/413` 及全量分片差分确认）：
+Codex 施工工作树 `weitongxucc-dev/012-a2e-shard1-restore`，基线 `origin/main` 与 HEAD 均为 `ec401811`，未提交。自检环境为 macOS arm64，未遇到系统探针或端口受限。Claude 首轮只读审查发现新增默认键会破坏历史依赖比对，主控据此将上文的 `setdefault` 方案修订为剥离默认键。
+
+- [x] `STATIC_WIRING_CONFIRMED` 镜头依赖剥离默认 `compositing='replace'` / `layout=None`，与 `omit_default_composition` 及历史持久化依赖快照保持完全一致。局部撤销用恢复计划序列化后的快照比对并返回同一计划。便携探针仅用于非 Darwin 多源测试，继承 I/O 窗口和进程、内存限制，移除 Darwin 专属 CPU 策略。
+- [x] `RUNTIME_CALL_CONFIRMED` 返工前新增兼容断言共 3 项失败。剥离默认 `replace` / `None` 后，旧镜头与显式默认值镜头的依赖严格相等，均不含这两个键，与 `omit_default_composition` 和历史持久化格式一致。`overlay` 和非空布局分别原样保留，均只使第二段失效。前轮模拟 Linux 的准入测试已验证放行及资源声明副本。
+- [ ] `REAL_INTERACTION_CONFIRMED` 未验证桌面或手机真人交互。
+- [x] `PERSISTED_EFFECT_CONFIRMED` 从测试数据库回读段落修订事件，确认保存的镜头依赖不含默认键。后续版本显式写入默认值并裁剪其他段落后，目标段依赖与旧格式事件严格相等，撤销、重做及同一请求重放通过，后续裁剪保留。原调色撤销用例也确认第二段恢复采用。使用测试生成的旧格式事件，未操作用户历史库。
+- [x] `REAL_OUTPUT_CONFIRMED` 多源测试的两种尾帧场景均通过真实 FFmpeg 渲染、PacketCopyAssembly 拼接和解码后 30 帧及像素断言，保留镜头数限制、错用许可拒绝、所有者核验及源文件变化拒绝。仅覆盖测试素材，未验收用户成片播放。
+- [ ] `END_TO_END_ACCEPTED` 未验证真实 Linux 环境、云端 Backend (1/4) 全分片及全仓 CI 差分，不能据此认定云端零失败。
 
 ### 验证命令与结果
 
 ```text
-命令：待施工完成后填写
-结果：待施工完成后填写
+uv run --directory apps/api --locked python -m pytest -q tests/test_picture_fragment_assembly.py
+29 passed in 31.10s（沿用主控提供的前轮宿主机结果，本轮未改此测试文件，未重跑）
+
+uv run --directory apps/api --locked python -m pytest -q tests/test_creation_execution.py -k restore
+19 passed, 225 deselected in 173.90s（本轮 Codex 自检）
+
+uv --directory apps/api tool run ruff==0.15.7 check .
+All checks passed!
+
+corepack pnpm run check:docs
+检查通过
+
+git diff --name-only origin/main -- apps/api/app/host_resource_probes.py apps/api/app/conversation_repository.py apps/api/app/assistant/ apps/web/ apps/desktop/ apps/mobile/ scripts/run-backend-tests.py AGENTS.md
+无输出
 ```
+
+前轮 Codex 自检画面分片 `29 passed in 34.87s`。前轮另在 macOS 上通过临时 pytest 钩子仅将测试模块的 `sys.platform` 设为 `linux`，重跑 `test_multisource_granted_fragment_recovery[False|True]`，便携分支实渲 `2 passed in 3.43s`。上述测试有 FastAPI `on_event` 弃用警告。

@@ -4140,6 +4140,35 @@ def test_existing_montage_cannot_skip_newly_published_sections(tmp_path, monkeyp
     case.scheduler.close()
 
 
+@pytest.mark.parametrize('change', [
+    {'compositing': 'overlay'},
+    {'layout': {'x': .5, 'y': 0, 'width': .5, 'height': .5, 'opacity': 1}},
+], ids=['compositing', 'layout'])
+def test_section_restore_invalidates_when_compositing_or_layout_changes(change):
+    from app.creation.section_timeline import section_timeline_dependencies
+    from app.creation.transactions import stage_invalidations_for_edit
+
+    legacy = {
+        'duration_seconds': 2,
+        'cues': [{'id': 'a', 'source_section_id': 'section_1'}, {'id': 'b', 'source_section_id': 'section_2'}],
+        'clips': [
+            {'cue_id': 'a', 'timeline_start_seconds': 0, 'timeline_end_seconds': 1},
+            {'cue_id': 'b', 'timeline_start_seconds': 1, 'timeline_end_seconds': 2},
+        ],
+    }
+    snapshot = {'montage': legacy, 'stage_segments': {'section_1': 'saved1', 'section_2': 'saved2'}}
+    restored = {**legacy, 'clips': [dict(clip, compositing='replace', layout=None) for clip in legacy['clips']]}
+    saved = section_timeline_dependencies(legacy, 'section_2')
+    assert 'compositing' not in saved['clips'][0] and 'layout' not in saved['clips'][0]
+    assert section_timeline_dependencies(restored, 'section_2') == saved
+    assert stage_invalidations_for_edit(snapshot, restored, [], [], 'undo') == {}
+
+    restored['clips'][1].update(change)
+    assert section_timeline_dependencies(restored, 'section_2')['clips'] == [{**saved['clips'][0], **change}]
+    assert stage_invalidations_for_edit(snapshot, restored, [], [], 'undo') == {
+        'section_2': {'publication_id': 'saved2', 'operation_id': 'undo', 'reason': 'section_render_inputs_changed'}}
+
+
 def test_named_section_restore_keeps_later_user_edit_and_replays_original_request(tmp_path,monkeypatch):
     from app.creation.editing.metadata_use_case import MetadataEditUseCase,metadata_edit_command
     from app.creation.editing.timeline_restore_use_case import TimelineRestoreUseCase,TimelineRestoreCommand
@@ -7830,12 +7859,19 @@ def test_section_change_publish_restore_preserves_later_facts_without_full_input
     task,version,operation = _publish_paid_section_change(case)
     assert len(version.snapshot['narration_segments'])==5
     assert case.repo.narration_records.get_narration_segment('local',case.task_id,'audio_3')==case.replacement
+    # The persisted revision predates explicit composition defaults in decoded clips.
+    event = case.repo.execution_records.get_task_event('local', f'event_{operation.id}_dependencies')
+    saved = event.payload['dependencies']['timeline']
+    assert saved['clips'] and all('compositing' not in clip and 'layout' not in clip for clip in saved['clips'])
     snapshot = json.loads(json.dumps(version.snapshot))
+    for clip in snapshot['montage']['clips']:
+        clip.update(compositing='replace', layout=None)
     snapshot['montage']['clips'][-1]['crop_y']=.31
     later = TimelineVersion('change_later','local',case.task_id,version.id,version.sequence+1,snapshot,None)
     case.repo.timeline_records.create_timeline_version(later,expected_current_version_id=version.id)
     for track in case.repo.subtitle_records.list_subtitle_tracks('local',case.task_id,timeline_version_id=version.id):
         case.repo.subtitle_records.create_subtitle_track(replace(track,id=track.id+'_later',timeline_version_id=later.id))
+    assert case.repo.section_inputs.section_dependency_snapshot('local', case.task_id, 'section_3')['timeline'] == saved
     restore = TimelineRestoreUseCase(case.repo,case.edits)
     for redo,expected in [(False,case.before),(True,case.replacement)]:
         task=case.repo.task_records.get_creation_task('local',case.task_id)
