@@ -34,8 +34,8 @@ verify_commands:
 
 - 要达成的用户/工程结果（3 类根因与精确纯测试修法）：
   1. **`apps/api/tests/test_render_generation_reopen.py`（11 项，`Backend (3/4)`）**：
-     - **根因**：`e3deca88` / `94948863` 在 `CreationJobOwnerVerifier._render_facts`（`apps/api/app/creation_execution.py:1215-1240`）新增 `DIRECT_EXPORT` 前置判定，要求配置 `cpu_render_limits`，在未超单次成片上限时优先走直出、超限时回落 `picture_fragments`；而 `reopened` 夹具（`test_render_generation_reopen.py:37`）仍未传入 `cpu_render_limits`，导致全部 11 项在 `creation_execution.py:1224` 抛 `ValueError('当前设备尚未准备成片所需资源')`。同时 `source_case` 将 `subprocess.Popen` 设为 `forbidden`（`test_source_task_use_case.py:29`），而 `cpu_render_facts(..., probe_direct_encoder=True)` 在 macOS 下会调用 `app.creation_execution.probe_export_hardware` 拉起 `ffmpeg` 子进程。
-     - **修法**：仅修改 `reopened` 夹具（增加 `monkeypatch` 参数）：① 调用 `monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)`，确保纯元数据重开测试不拉起外部媒体探测进程（保留原 `subprocess.Popen` 守卫不动）；② 从 `app.creation_execution` 导入 `CpuRenderLimits`，构造 `CreationJobOwnerVerifier` 时传入 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, 1, 60)`，使 `self.cpu_render_limits` 非空且在 macOS/Linux 上均因 `declared["max_output_bytes"] > budget.max_output_bytes` 稳定判定超过单次直出上限而回落至 `picture_fragments` 分段重开路径。保持 `PictureFragmentAssembly.budget` 与全部 11 条业务/事务/回滚断言零改动；`test_scripted_reopen_rejects_duration_drift_before_device_planning` 与 `test_admission_failure_without_timeline_uses_execution_retry` 不动。
+     - **根因**：`e3deca88` / `94948863` 在 `CreationJobOwnerVerifier._render_facts`（`apps/api/app/creation_execution.py:1215-1240`）新增 `DIRECT_EXPORT` 前置判定，要求配置 `cpu_render_limits`，在未超单次成片上限时优先走直出、超限时回落 `picture_fragments`；而 `reopened` 夹具（`test_render_generation_reopen.py:37`）仍未传入 `cpu_render_limits`，导致全部 11 项在 `creation_execution.py:1224` 抛 `ValueError('当前设备尚未准备成片所需资源')`。同时 `source_case` 将 `subprocess.Popen` 设为 `forbidden`（`test_source_task_use_case.py:29`），而 `cpu_render_facts(..., probe_direct_encoder=True)` 在 macOS 下会调用 `app.creation_execution.probe_export_hardware` 拉起 `ffmpeg` 子进程。**次生缺失（实施中暴露并经主控批准补齐）**：越过上述门槛后，`creation_execution.py:1230` 的直出预检会先调用 `cpu_render_facts`，而 `creation_execution.py:695-697` 在 `montage.audio_timeline is not None and not video_only` 时要求 `audio_mix_facts` 非空；`reopened` 夹具构造的 `CreationJobOwnerVerifier` 同样未传该参数，导致 11 项继续在 `creation_execution.py:696` 抛 `PermissionError('音轨成片缺少当前成员或已许可来源解析器')`（生产入口 `apps/api/app/main.py:6712` 始终接线 `audio_mix_facts`，同属旧测试夹具未同步生产契约）。
+     - **修法**：仅修改 `reopened` 夹具（增加 `monkeypatch` 参数）：① 调用 `monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)`，确保纯元数据重开测试不拉起外部媒体探测进程（保留原 `subprocess.Popen` 守卫不动）；② 从 `app.creation_execution` 导入 `CpuRenderLimits`，构造 `CreationJobOwnerVerifier` 时传入 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, 1, 60)`，使 `self.cpu_render_limits` 非空且在 macOS/Linux 上均因 `declared["max_output_bytes"] > budget.max_output_bytes` 稳定判定超过单次直出上限而回落至 `picture_fragments` 分段重开路径；③ 同一夹具构造 `CreationJobOwnerVerifier` 时补充 `audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}}`（与仓内 `apps/api/tests/test_source_task_goal_continuation.py:240` 同款声明夹具写法，仅满足直出预检的必填依赖，不涉及真实音频解码）。保持 `PictureFragmentAssembly.budget` 与全部 11 条业务/事务/回滚断言零改动；`test_scripted_reopen_rejects_duration_drift_before_device_planning` 与 `test_admission_failure_without_timeline_uses_execution_retry` 不动。
   2. **`apps/api/tests/test_packaging_modules.py`（1 项）+ `apps/api/tests/test_worker_resource_closure.py`（5 项，`Backend (3/4)`）**：
      - **根因 A（5 项）**：`001-r2` 在 `apps/api/pyinstaller.spec:29,42` 新增 `_REPO_ROOT = _SPEC_DIR.parent.parent` 与 `(str(_REPO_ROOT / "scripts" / "fixtures" / "pi-model-snapshot-1.10.0.json"), "scripts/fixtures")`，而 `test_packaging_modules.py:41` 的 `declared_data_inputs()` 执行 `eval` 时仅提供 `{"_SPEC_DIR": api_root}` 触发 `NameError: name '_REPO_ROOT' is not defined`，且第 50-56 行使用 `relative_to(Path(__file__).parents[1])` 未包含该仓库根资源项。
      - **修法 A**：在 `test_packaging_modules.py:41` 的 `eval` 命名空间补充 `"_REPO_ROOT": api_root.parent.parent`；在第 50-56 行改为相对仓库根 `repo_root = Path(__file__).parents[3]` 比对全部 6 项 `_ASSET_DIRS`（新增 `(Path("scripts/fixtures/pi-model-snapshot-1.10.0.json"), Path("scripts/fixtures"))`，其余 5 项同步补 `apps/api/` 前缀），保留既有逐文件字节/SHA-256 与缺失失败断言不削弱。
@@ -76,18 +76,18 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_render_generation_reopen.py tests/test_packaging_modules.py tests/test_worker_resource_closure.py tests/test_visual_effects.py` 全绿（`45 passed, 0 failed`）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/api/pyinstaller.spec apps/desktop/ apps/web/ apps/mobile/ AGENTS.md` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_render_generation_reopen.py tests/test_packaging_modules.py tests/test_worker_resource_closure.py tests/test_visual_effects.py` 全绿（`45 passed, 0 failed`）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/ apps/api/pyinstaller.spec apps/desktop/ apps/web/ apps/mobile/ AGENTS.md` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
+- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：`test_render_generation_reopen.py` 的 `reopened` 夹具新增 `monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)`，导入 `CpuRenderLimits` 并向 `CreationJobOwnerVerifier` 传入 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, 1, 60)`（1_000_001 > `CpuRenderBudget.max_output_bytes` 1_000_000，命中 `app/host_resource_probes.py:149`）及 `audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}}`（满足 `creation_execution.py:695-697` 的直出预检必填依赖）；`test_packaging_modules.py` 的 `declared_data_inputs()` eval 命名空间补充 `_REPO_ROOT`，并按仓库根 `Path(__file__).parents[3]` 比对全部 6 项 `_ASSET_DIRS`（含 `scripts/fixtures/pi-model-snapshot-1.10.0.json`）；`test_worker_resource_closure.py` 合成 `candidate-inputs` 补齐 `apps/desktop/dist/node/node` 与 `apps/desktop/dist/pi/pi`；`test_visual_effects.py` 4 处传给 `MontageRenderer.build_command` 的局部 `SimpleNamespace` 片段夹具补充 `compositing="replace", layout=None`（对齐 `app/media/video_track_picture.py:29` 的 `needs_composition`）。零生产代码改动、零断言/守卫削弱，受保护路径 diff 为空。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：改动前本机实测 `21 failed, 24 passed in 8.37s`；按施工单（含主控批准补充的 `audio_mix_facts` 夹具行）对齐后，`pytest` 4 文件 `45 passed, 0 failed in 6.90s`（`time` 总耗时 10.198s），`ruff==0.15.7 check .` 输出 `All checks passed!`，`check:docs` 输出 `[check-docs] 检查通过 ✓`；`git diff --name-only origin/main -- <受保护路径>` 为空，`git status --short` 仅含 4 个测试文件与本施工单。均为离线单测与静态契约校验，不是端到端验收。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试夹具对齐，无生产持久化变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
@@ -96,5 +96,25 @@ verify_commands:
 ### 验证命令与结果
 
 ```text
-待执行
+$ uv run --directory apps/api --locked python -m pytest -q tests/test_render_generation_reopen.py tests/test_packaging_modules.py tests/test_worker_resource_closure.py tests/test_visual_effects.py
+.............................................                            [100%]
+45 passed in 6.90s
+
+$ uv --directory apps/api tool run ruff==0.15.7 check .
+All checks passed!
+
+$ corepack pnpm run check:docs
+> ai-video-diary-agent-studio@ check:docs /Volumes/Dujiangyan-VM/Orca/main/014-a2g-fixtures
+> node scripts/check-docs.mjs
+
+[check-docs] 检查通过 ✓
+  活动 Markdown: 70 个（归档区 6 个已排除校验）
+  相对链接/锚点: 292 条链接全部存在；131 处章节/显式锚点全部可解析
+  归档隔离: 通过（无活动文档链接 docs/archive/）
+  docs/README.md 登记: 通过
+  体积阈值: 通过（AGENTS.md 119/120 行；docs/README.md 45/80 行；单份权威文档最大 docs/cli.md 281/400 行）
+  .env 入库检查: 通过（2367 个已跟踪文件中无真实 .env）
+
+$ git diff --name-only origin/main -- apps/api/app/ apps/api/pyinstaller.spec apps/desktop/ apps/web/ apps/mobile/ AGENTS.md
+（空）
 ```

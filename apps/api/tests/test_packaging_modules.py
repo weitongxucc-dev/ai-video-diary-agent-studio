@@ -38,7 +38,8 @@ def declared_data_inputs():
     tree = ast.parse(spec.read_text())
     declaration = next(node for node in tree.body if isinstance(node, ast.AnnAssign)
         and isinstance(node.target, ast.Name) and node.target.id == "_ASSET_DIRS")
-    resources = eval(compile(ast.Expression(declaration.value), str(spec), "eval"), {"_SPEC_DIR": api_root})
+    resources = eval(compile(ast.Expression(declaration.value), str(spec), "eval"),
+        {"_SPEC_DIR": api_root, "_REPO_ROOT": api_root.parent.parent})
     analysis = next(node for node in tree.body if isinstance(node, ast.Assign)
         and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "Analysis")
     data_argument = next(keyword.value for keyword in analysis.value.keywords if keyword.arg == "datas")
@@ -48,12 +49,14 @@ def declared_data_inputs():
 
 def test_media_script_bare_sources_have_exact_frozen_layout_and_bytes(tmp_path):
     inputs = declared_data_inputs()
-    assert [(source.relative_to(Path(__file__).parents[1]), destination) for source, destination in inputs] == [
-        (Path('app/template_assets'), Path('app/template_assets')),
-        (Path('app/resource_assets'), Path('app/resource_assets')),
-        (Path('agent_runtime/skills'), Path('agent_runtime/skills')),
-        (Path("app/media_script.py"), Path("app")),
-        (Path("model_workers/media_script_worker.py"), Path("model_workers")),
+    repo_root = Path(__file__).parents[3]
+    assert [(source.relative_to(repo_root), destination) for source, destination in inputs] == [
+        (Path('apps/api/app/template_assets'), Path('app/template_assets')),
+        (Path('apps/api/app/resource_assets'), Path('app/resource_assets')),
+        (Path('apps/api/agent_runtime/skills'), Path('agent_runtime/skills')),
+        (Path("apps/api/app/media_script.py"), Path("app")),
+        (Path("apps/api/model_workers/media_script_worker.py"), Path("model_workers")),
+        (Path("scripts/fixtures/pi-model-snapshot-1.10.0.json"), Path("scripts/fixtures")),
     ]
     frozen = tmp_path / "_MEIPASS"
     for source, relative in inputs:
