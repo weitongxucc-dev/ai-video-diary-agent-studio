@@ -30,6 +30,8 @@ verify_commands:
 
 # 施工单 011（A2d）— 清零 `Backend (2/4)` 与同源 `IntegrityError` 回滚测试（冲刺 `6/9` 全绿）
 
+> **状态：已合入并归档（PR #531，合并提交 `ca6130d3`，合并时间 `2026-12-27T05:18:15Z`）** — 分支 `weitongxucc-dev/011-a2d-shard2-rollback`，代码提交 `223a4cec`（7 个测试文件 + 施工单，零生产代码改动）。Tab 2 `codex` 首审 `BLOCK`（仅退回施工单证据口径，7 个 `.py` 测试文件零返工）→ 第 1 轮修正后增量复审 `PASS`；云端 Run `52059928927` 达到 **`6/9` 绿灯**，`CI/Backend (2/4)` 首次实现 **0/719 全绿**（`2/719 → 0/719`），`CI/Backend native macOS` 保持 `0/369`，`CI/Frontend`（12m14s）一次直通，后端 5 分片合计 `146/7653 → 139/7653`（`-7 / +0` 新增失败）。
+
 > 本单仅对齐 7 条因既有合法生产升级而过期的测试断言，**零生产代码改动**：一举将 `CI/Backend (2/4)`（719 项）推至 **0 failed 全绿（全仓 `6/9` 绿）**，并顺手清零 `Backend (3/4)`（-4）与 `Backend (4/4)`（-1）中同源的 5 条仓储层回滚断言，使 Linux 后端总失败从 `146 → 139`（`-7 / +0`）。定向校验命令零历史噪音，无需 `baseline_known_failures_file`。
 
 ## 目标
@@ -112,7 +114,7 @@ verify_commands:
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：未验证：本单为纯测试对齐，未做桌面/手机真人交互。
 - [x] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：`test_twenty_two_cut_delivery.py` 经 `version.snapshot['audio_delivery']['picture_fragment_manifest_event_id']` 回读 `task_events` 中持久化的 `picture_fragment_manifest`，并按 `render:picture-fragment:v1:{embedded_unit_id}` 回读持久化 `device_work_requests.resources_json`，核对 `subtitle_sidecar_bytes == len(sidecar_bytes)`、`picture_video_output_bytes + subtitle_sidecar_bytes == max_output_bytes`、`subtitle_sidecar_sha256 == sha256(sidecar_bytes)`（`sidecar_bytes` 为下载落盘 `.srt` 的实读字节）；6 条触发器回滚用例均验证事务回滚后无孤儿行与状态不变，其中 `test_reply_script_transfer.py:188-201` 与 `test_script_library.py:408-416` 另验证 `DROP TRIGGER` 后原请求重放/幂等，`test_topic_evidence_provenance.py:208-230` 另验证 `DROP TRIGGER` 后重试及后续撤权拒绝；`test_creation_task_script_grounding.py:3090-3106`、`test_narration_voice_selection_receipts.py:147-154`、`test_production_foundation.py:4783-4794` 仅验证回滚与状态不变，无 `DROP TRIGGER`/失败后重试断言。
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：未验证：仅在测试夹具内校验 `.srt` 落盘字节与 SHA，未执行真实成片导出/播放探针（纯测试对齐单，待云端 CI 与主控判定）。
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (2/4)` 0/719 及全量分片差分确认）：未验证：本机定向校验已通过，待云端 CI `Backend (2/4)` 0/719 及全量分片差分确认。
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：远端云端 CI `CI/Backend (2/4)` 已首次实现 `0/719` 全绿且后端合计 `146 → 139`（`-7 / +0`）；桌面/移动端真实交互及无开发环境安装包端到端验收仍未执行。
 
 ### 验证命令与结果
 
@@ -125,4 +127,18 @@ verify_commands:
 结果：施工方（claude）自检与主控宿主机硬门禁复核均通过（活动 Markdown 67 个；相对链接 292 条、锚点 131 处全部可解析；归档隔离/README 登记/体积阈值/.env 入库检查均通过）
 命令：git status --short && git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md
 结果：受保护路径输出为空（退出码 0）；工作树仅修改 7 个允许测试文件与施工单本身，未 commit、未 push
+
+跨引擎 QA 裁决（Tab 2 `codex`）：
+  - 首审（`msg_facc77a53429`）：`BLOCK`（7 个 `.py` 测试文件零返工；仅退回本施工单 L100/L111/L113/L121 证据口径过度概括与耗时未区分）。
+  - 第 1 轮增量复审（`msg_58fb20b2bdb5`）：`PASS`（两项退回均已消除，0 返工）。
+
+云端 CI Run `52059928927`（HEAD `223a4cec`）对比基线 PR #530（Run `51985821705`）JUnit 差分：
+  - `CI/Backend (2/4)`：`2/719 → 0/719`（`-2 / +0`，首次全绿）
+  - `CI/Backend native macOS`：`0/369 → 0/369`（`+0`，保持全绿）
+  - `CI/Frontend`：通过（12m14s，一次直通）
+  - `CI/Backend lint` / `CI/Desktop syntax` / `CI/Docs check`：通过
+  - `backend-tests-1`：`3/413 → 3/413`（`+0`）
+  - `backend-tests-3`：`73/3020 → 69/3020`（`-4 / +0`）
+  - `backend-tests-4`：`68/3132 → 67/3132`（`-1 / +0`）
+  - 后端合计：`146/7653 → 139/7653`（`delta=-7`，`+0` 新增失败）
 ```
