@@ -113,6 +113,7 @@ def test_deepseek_topic_generator_uses_real_obsidian_notes_and_json_completion(t
             deepseek_api_key="secret",
             deepseek_model="deepseek-v4-flash",
             obsidian_vault_path=str(vault),
+            llm_goal_budget=None,
         ),
         ObsidianVault(vault),
         transport=httpx.MockTransport(handler),
@@ -176,7 +177,7 @@ def test_deepseek_topic_generator_accepts_product_hunt_source_refs(tmp_path):
         )
 
     generator = DeepSeekTopicGenerator(
-        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault)),
+        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault), llm_goal_budget=None),
         ObsidianVault(vault),
         external_source_provider=lambda: [
             TopicSourceItem(
@@ -279,7 +280,7 @@ def test_deepseek_topic_generator_repairs_invalid_source_ref_by_note_similarity(
         )
 
     topics = DeepSeekTopicGenerator(
-        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault)),
+        Settings(deepseek_api_key="secret", obsidian_vault_path=str(vault), llm_goal_budget=None),
         ObsidianVault(vault),
         transport=httpx.MockTransport(handler),
     ).generate(day_number=1)

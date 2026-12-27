@@ -85,7 +85,7 @@ def test_each_model_turn_receives_current_memory_as_data_and_keeps_original_inst
         return sdk_completed(_command, 0, json.dumps(result) + "\n" + json.dumps({"type": "agent_settled"}), "")
 
     monkeypatch.setattr(pi, "_run_pi_streaming", run)
-    settings = Settings(model_root_path=str(tmp_path), database_path=str(tmp_path / "db.sqlite"))
+    settings = Settings(model_root_path=str(tmp_path), database_path=str(tmp_path / "db.sqlite"), llm_goal_budget=None)
     pi.run_plan_turn(settings, workspace_id="isolated", conversation_id="one", caller_user_id="alice", message="这次用长句")
     memory.update(revision=2, style_preferences={})
     pi.run_plan_turn(settings, workspace_id="isolated", conversation_id="two", caller_user_id="alice", message="我保存了哪些偏好")

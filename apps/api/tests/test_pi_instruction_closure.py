@@ -207,11 +207,11 @@ def test_actual_packaged_extension_node_read_is_before_pi_and_fail_closed(tmp_pa
                   turn_id=str(uuid4()),on_event=events.append)
     if read_result != "ok":
         with pytest.raises(pi.AssistantUnavailable, match="发送前读取当前任务失败"):
-            pi._run_turn(Settings(), **values)
+            pi._run_turn(Settings(llm_goal_budget=None), **values)
         assert launches == [] and records == []
         assert events[-1]["ok"] is False
     else:
-        assert pi._run_turn(Settings(), **values)[0] == "已核对当前任务。"
+        assert pi._run_turn(Settings(llm_goal_budget=None), **values)[0] == "已核对当前任务。"
         assert len(launches) == 1 and events[-1]["ok"] is True
         assert state["calls"] == [(path, "trusted-member") for path in (
             "/api/creation-tasks/task-real", "/api/creation-tasks/task-real/execution",
@@ -245,7 +245,7 @@ def test_task_switch_updates_current_model_input_without_rewriting_bound_instruc
     monkeypatch.setattr(pi, "_run_pi_streaming", launch)
     monkeypatch.setattr(pi.subprocess, "run", launch)
     for task_id, facts in facts_by_task.items():
-        pi._run_turn(Settings(), workspace_id="qa", task_id=task_id, message=ORIGINAL,
+        pi._run_turn(Settings(llm_goal_budget=None), workspace_id="qa", task_id=task_id, message=ORIGINAL,
                      stage=facts["selected_stage"], selected_refs=facts["selected_refs"], playhead_ms=facts["playhead_ms"],
                      authorization=None, cookie=None, local_member_token=None, caller_user_id="owner", prompt="受控专项",
                      tool_names="read_current_task,preview_typed_edit", preview_kind="edit_preview", session_key="conversation:shared",

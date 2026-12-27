@@ -156,7 +156,7 @@ def test_script_generator_keeps_configured_keyless_routes(provider, monkeypatch)
     from app.config import Settings
 
     configured = Settings(llm_provider=provider, llm_base_url="http://127.0.0.1:9/v1",
-        llm_model="local-review", llm_api_key=None, deepseek_api_key=None)
+        llm_model="local-review", llm_api_key=None, deepseek_api_key=None, llm_goal_budget=None)
     calls = []
     marker = object()
     def construct(**kwargs):

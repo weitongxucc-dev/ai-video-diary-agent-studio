@@ -416,7 +416,7 @@ def test_non_streaming_and_streaming_share_the_phase_runner(tmp_path, monkeypatc
             "owner":"pi-coding-agent-sdk", "status":"settled", "answer":"读取完成。", "tool_results":[]}) + "\n", "")
     monkeypatch.setattr(host, "_run_pi_streaming", phase_runner)
     def run():
-        return host.run_task_turn(Settings(model_root_path=str(tmp_path / "models"), llm_api_key="synthetic", llm_api_key_provider="minimax"),
+        return host.run_task_turn(Settings(model_root_path=str(tmp_path / "models"), llm_api_key="synthetic", llm_api_key_provider="minimax", llm_goal_budget=None, llm_model="MiniMax-M2.5"),
             workspace_id="ws", task_id="task", stage="montage", selected_refs=[], playhead_ms=None,
             message="读取当前任务", on_event=(lambda event: None) if with_events else None)
     if timeout_phase:
