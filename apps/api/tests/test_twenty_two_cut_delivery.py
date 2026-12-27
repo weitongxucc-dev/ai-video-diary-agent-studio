@@ -1,6 +1,7 @@
 """One new size representative: complete 22-cut delivery and formal output/QC acceptance."""
 from dataclasses import replace
 from fractions import Fraction
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -132,7 +133,7 @@ def test_twenty_two_short_cuts_finish_original_job_and_reach_download_and_qc(tmp
         assert case.scheduler._get(grant.request_id).state == 'done', case.repo.job_records.get_job_run('local', job.id).failure_reason
         if case.repo.job_records.get_job_run('local', job.id).status == 'succeeded':
             break
-    assert counts == {'picture-fragment': 22, 'subtitle-sidecar': 1, 'packet-copy': 1,
+    assert counts == {'picture-fragment': 22, 'packet-copy': 1,
         'audio-assembly': 2, 'audio-encode': 1, 'final-mux': 1}
     assert len(callback_receipts) == 1
     assert case.generated == original_tts
@@ -144,9 +145,21 @@ def test_twenty_two_short_cuts_finish_original_job_and_reach_download_and_qc(tmp
     with case.repo._connect() as reader:
         receipts = [json.loads(row[0]) for row in reader.execute("SELECT payload_json FROM task_events WHERE job_id=? AND event_type='task_execution_unit_settled'", (job.id,))]
         leaf_count = reader.execute("SELECT count(*) FROM artifact_records WHERE producer_job_id=? AND kind='picture_fragment'", (job.id,)).fetchone()[0]
-    assert leaf_count == 22 and len(receipts) == 28
+    assert leaf_count == 22 and len(receipts) == 27
+    version = case.repo.timeline_records.get_timeline_version('local', callback_receipts[0][1])
+    picture = case.repo.execution_records.get_task_event('local',
+        version.snapshot['audio_delivery']['picture_fragment_manifest_event_id']).payload
+    embedded_unit_id = picture['sidecar']['embedded_unit_id']
+    sidecar_bytes = callback_receipts[0][-1].read_bytes()
+    with case.repo._connect() as reader:
+        producer = next(json.loads(row['resources_json']) for row in reader.execute(
+            'SELECT resources_json FROM device_work_requests WHERE unit_key=?',
+            (f'render:picture-fragment:v1:{embedded_unit_id}',)))
+    assert producer['subtitle_sidecar_bytes'] == len(sidecar_bytes)
+    assert producer['picture_video_output_bytes'] + producer['subtitle_sidecar_bytes'] == producer['max_output_bytes']
+    assert producer['subtitle_sidecar_sha256'] == hashlib.sha256(sidecar_bytes).hexdigest()
     assert usage['generated_bytes']-baseline['generated_bytes'] == sum(row['output_bytes'] for row in receipts)
-    assert usage['unit_count']-baseline['unit_count'] == 28
+    assert usage['unit_count']-baseline['unit_count'] == 27
     assert usage['reserved_bytes'] == 0 and usage['unknown_unit_count'] == 0
     # The original QC request is accepted; this representative deliberately does
     # not run the independent QC worker or claim a native quality conclusion.

@@ -185,10 +185,8 @@ def test_plan_confirmation_from_reply_is_atomic_idempotent_and_bound(tmp_path: P
         connection.execute("""CREATE TRIGGER reject_plan_confirmation_event BEFORE INSERT ON task_events
             WHEN NEW.event_type = 'assistant_reply_plan_confirmed'
             BEGIN SELECT RAISE(ABORT, 'isolated plan confirmation event refusal'); END""")
-    with pytest.raises(ValueError, match="任务事件 ID 已存在") as refused:
+    with pytest.raises(sqlite3.IntegrityError, match="isolated plan confirmation event refusal"):
         confirm_plan_from_reply(repo)
-    assert isinstance(refused.value.__cause__, sqlite3.IntegrityError)
-    assert str(refused.value.__cause__) == "isolated plan confirmation event refusal"
     with repo._connect() as connection:
         for table in ("creation_plans", "creation_tasks", "task_events"):
             assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0

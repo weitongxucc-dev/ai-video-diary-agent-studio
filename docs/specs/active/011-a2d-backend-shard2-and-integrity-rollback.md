@@ -95,28 +95,34 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_twenty_two_cut_delivery.py tests/test_creation_task_script_grounding.py tests/test_narration_voice_selection_receipts.py tests/test_reply_script_transfer.py tests/test_topic_evidence_provenance.py tests/test_script_library.py::test_library_use_case_reuse_rolls_back_receipt_failure_and_retries_original_request tests/test_production_foundation.py::test_execution_records_borrow_pending_job_and_rollback_artifact_event_tail` 全绿（0 failed）
-- [ ] `test_twenty_two_cut_delivery.py` 已补齐 `embedded_unit_id` 及 `device_work_requests` 字节/SHA 校验，未削弱原有下载、字幕内容、血缘与 QC 断言
-- [ ] 6 条 `IntegrityError` 回滚测试均保留完整回滚、零孤儿行、`DROP TRIGGER` 与重试/幂等断言
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_twenty_two_cut_delivery.py tests/test_creation_task_script_grounding.py tests/test_narration_voice_selection_receipts.py tests/test_reply_script_transfer.py tests/test_topic_evidence_provenance.py tests/test_script_library.py::test_library_use_case_reuse_rolls_back_receipt_failure_and_retries_original_request tests/test_production_foundation.py::test_execution_records_borrow_pending_job_and_rollback_artifact_event_tail` 全绿（0 failed）
+- [x] `test_twenty_two_cut_delivery.py` 已补齐 `embedded_unit_id` 及 `device_work_requests` 字节/SHA 校验，未削弱原有下载、字幕内容、血缘与 QC 断言
+- [x] 6 条 `IntegrityError` 回滚测试均完整保留 `sqlite3.IntegrityError` 触发后的事务回滚与零孤儿行断言；其中 `test_reply_script_transfer.py:188-201` 与 `test_script_library.py:408-416` 另保留 `DROP TRIGGER` 后原请求重放/幂等断言，`test_topic_evidence_provenance.py:208-230` 另保留 `DROP TRIGGER` 后重试及后续撤权拒绝断言；`test_creation_task_script_grounding.py:3090-3106`、`test_narration_voice_selection_receipts.py:147-154`、`test_production_foundation.py:4783-4794` 仅验证回滚与状态不变，本身不含 `DROP TRIGGER`/失败后重试断言
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径（同时客观保留施工方沙箱受限记录）。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (2/4)` 0/719 及全量分片差分确认）：
+- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：只读核对 `apps/api/app/creation/picture_fragment_assembly.py:212-215`（将 `embedded_unit_id` 写入清单 `sidecar`）、`apps/api/app/creation/subtitle_delivery_sidecar.py:39-47,61,83`（按内嵌单元核验字节/SHA）、`apps/api/app/creation/execution_records.py:228-238`（非竞态存储/触发器拒绝原样重抛 `sqlite3.IntegrityError`）；`git diff --stat` 仅本次允许的 7 个测试文件有改动（另含本施工单回填）。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：施工方（`claude`）自检：施工单定向 pytest → `308 passed in 35.86s`（退出码 0）；主控宿主机硬门禁复核：同一命令 `308 passed in 32.39s`（退出码 0）、`ruff==0.15.7` 输出 `All checks passed!`、`check:docs` 通过。其中 `test_twenty_two_cut_delivery.py` 实跑完成 22 切分交付并回读持久化清单与 `device_work_requests`；6 条触发器回滚用例均在真实 SQLite 触发器拒绝路径上命中 `sqlite3.IntegrityError` 并验证事务回滚与零孤儿行，其中 `test_reply_script_transfer.py:188-201` 与 `test_script_library.py:408-416` 另验证 `DROP TRIGGER` 后原请求重放/幂等，`test_topic_evidence_provenance.py:208-230` 另验证 `DROP TRIGGER` 后重试及后续撤权拒绝；`test_creation_task_script_grounding.py:3090-3106`、`test_narration_voice_selection_receipts.py:147-154`、`test_production_foundation.py:4783-4794` 仅验证回滚与状态不变，无 `DROP TRIGGER`/失败后重试断言。
+- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：未验证：本单为纯测试对齐，未做桌面/手机真人交互。
+- [x] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：`test_twenty_two_cut_delivery.py` 经 `version.snapshot['audio_delivery']['picture_fragment_manifest_event_id']` 回读 `task_events` 中持久化的 `picture_fragment_manifest`，并按 `render:picture-fragment:v1:{embedded_unit_id}` 回读持久化 `device_work_requests.resources_json`，核对 `subtitle_sidecar_bytes == len(sidecar_bytes)`、`picture_video_output_bytes + subtitle_sidecar_bytes == max_output_bytes`、`subtitle_sidecar_sha256 == sha256(sidecar_bytes)`（`sidecar_bytes` 为下载落盘 `.srt` 的实读字节）；6 条触发器回滚用例均验证事务回滚后无孤儿行与状态不变，其中 `test_reply_script_transfer.py:188-201` 与 `test_script_library.py:408-416` 另验证 `DROP TRIGGER` 后原请求重放/幂等，`test_topic_evidence_provenance.py:208-230` 另验证 `DROP TRIGGER` 后重试及后续撤权拒绝；`test_creation_task_script_grounding.py:3090-3106`、`test_narration_voice_selection_receipts.py:147-154`、`test_production_foundation.py:4783-4794` 仅验证回滚与状态不变，无 `DROP TRIGGER`/失败后重试断言。
+- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：未验证：仅在测试夹具内校验 `.srt` 落盘字节与 SHA，未执行真实成片导出/播放探针（纯测试对齐单，待云端 CI 与主控判定）。
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (2/4)` 0/719 及全量分片差分确认）：未验证：本机定向校验已通过，待云端 CI `Backend (2/4)` 0/719 及全量分片差分确认。
 
 ### 验证命令与结果
 
 ```text
-命令：待施工完成后填写
-结果：待施工完成后填写
+命令：uv run --directory apps/api --locked python -m pytest -q tests/test_twenty_two_cut_delivery.py tests/test_creation_task_script_grounding.py tests/test_narration_voice_selection_receipts.py tests/test_reply_script_transfer.py tests/test_topic_evidence_provenance.py tests/test_script_library.py::test_library_use_case_reuse_rolls_back_receipt_failure_and_retries_original_request tests/test_production_foundation.py::test_execution_records_borrow_pending_job_and_rollback_artifact_event_tail
+结果：施工方（claude）自检：308 passed in 35.86s（退出码 0，仅 FastAPI on_event DeprecationWarning 噪音）；主控宿主机硬门禁复核：308 passed in 32.39s（退出码 0）
+命令：uv --directory apps/api tool run ruff==0.15.7 check .
+结果：施工方（claude）自检与主控宿主机硬门禁复核均输出 All checks passed!
+命令：corepack pnpm run check:docs
+结果：施工方（claude）自检与主控宿主机硬门禁复核均通过（活动 Markdown 67 个；相对链接 292 条、锚点 131 处全部可解析；归档隔离/README 登记/体积阈值/.env 入库检查均通过）
+命令：git status --short && git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md
+结果：受保护路径输出为空（退出码 0）；工作树仅修改 7 个允许测试文件与施工单本身，未 commit、未 push
 ```

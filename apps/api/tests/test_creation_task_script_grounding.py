@@ -3099,9 +3099,8 @@ def test_library_save_original_request_is_atomic_and_does_not_create_a_second_ve
     with state.repository._connect() as conn:
         assert conn.execute('SELECT count(*) FROM script_library_entries').fetchone()[0]==1
         conn.execute("CREATE TRIGGER fail_library_receipt BEFORE INSERT ON task_events WHEN NEW.event_type='script_library_saved' BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END")
-    with pytest.raises(ValueError) as failure:
+    with pytest.raises(sqlite3.IntegrityError, match='synthetic receipt failure'):
         case.save_library_entry('local',request.model_copy(update={'request_id':uuid4()}),member_id=state.owner.member_id)
-    assert isinstance(failure.value.__cause__,sqlite3.IntegrityError)
     with state.repository._connect() as conn:
         assert conn.execute('SELECT count(*) FROM script_library_entries').fetchone()[0]==1
         assert conn.execute('SELECT count(*) FROM script_library_sections').fetchone()[0]==25

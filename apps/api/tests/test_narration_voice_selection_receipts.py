@@ -2,6 +2,7 @@
 from script_seed_fixtures import script_seed_payload
 import json
 import hashlib
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
@@ -148,7 +149,7 @@ def test_failure_to_record_receipt_rolls_back_both_task_and_plan(state):
         conn.execute("CREATE TRIGGER fail_voice_receipt BEFORE INSERT ON task_events "
             "WHEN NEW.event_type='task_narration_voice_selected' BEGIN SELECT RAISE(ABORT,'receipt failure'); END")
     before = snapshot(state.repo)
-    with pytest.raises(ValueError, match="任务事件 ID 已存在"):
+    with pytest.raises(sqlite3.IntegrityError, match="receipt failure"):
         state.repo.narration_voice_selection.select_creation_task_narration_voice(**command(state))
     assert snapshot(state.repo) == before
 

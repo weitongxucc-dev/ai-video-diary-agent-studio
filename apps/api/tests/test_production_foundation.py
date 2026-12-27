@@ -4783,14 +4783,12 @@ def test_execution_records_borrow_pending_job_and_rollback_artifact_event_tail(t
         connection.execute("""CREATE TRIGGER refuse_execution_event BEFORE INSERT ON task_events
             WHEN NEW.id = 'pending-event'
             BEGIN SELECT RAISE(ABORT, 'isolated execution event tail refusal'); END""")
-    with pytest.raises(ValueError, match="任务事件 ID 已存在") as refused:
+    with pytest.raises(sqlite3.IntegrityError, match="isolated execution event tail refusal"):
         with production._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             production.job_records.create_job_run(job, connection=connection)
             records.create_artifact_record(artifact, connection=connection)
             records.append_task_event(event, connection=connection)
-    assert isinstance(refused.value.__cause__, sqlite3.IntegrityError)
-    assert str(refused.value.__cause__) == "isolated execution event tail refusal"
     assert production.job_records.list_job_runs("workspace_a", "task-a") == []
     assert records.list_artifact_records("workspace_a", "task-a") == []
     assert records.list_task_events("workspace_a", "task-a") == []
