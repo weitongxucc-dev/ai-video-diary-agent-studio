@@ -20,7 +20,7 @@ from app.creation.packet_copy_assembly import PacketCopyAssembly
 from app.creation.picture_fragment_assembly import PictureFragmentAssembly
 from app.creation_execution import CpuRenderGrantContext, CpuRenderLimits, submit_creation_stage
 from app.device_scheduler import SubmissionIntent, SchedulePolicy
-from app.host_resource_probes import CpuRenderBudget
+from app.host_resource_probes import CpuRenderBudget, HostBudget, HostResourceDecision, HostResourceProbe
 from app.media.picture_preview import PicturePreviewRenderer
 from app.montage import CreationTaskMontagePlan, MontageClip, MontageRenderer, NarrationCue, creation_task_montage_plan_to_payload
 from app.packet_copy_policy import PacketCopyBudget, packet_publication_mode
@@ -307,7 +307,7 @@ def test_leaf_refuses_to_register_an_old_timeline_version(tmp_path, monkeypatch,
 def test_picture_fragment_failure_uses_this_grants_write_boundary(tmp_path, monkeypatch, after_write_started):
     from datetime import timedelta
     from app.device_scheduler import RecoveryBlocked
-    from app.host_resource_probes import HostResourceDecision, HostResourceRefusal
+    from app.host_resource_probes import HostResourceRefusal
 
     case, service, _packet, _store, _metadata, _renderer, budget, _montage = _leaf_case(tmp_path, monkeypatch)
     job = case.repo.job_records.get_job_run('local', case.job.id)
@@ -680,20 +680,56 @@ def test_probe_cannot_certify_replaced_output_or_different_digest(tmp_path):
     assert _verified_streams([(record, path, facts)], {record.id: identity}) == {}
 
 
+class _PortableFragmentProbe(HostResourceProbe):
+    def admit(self, request):
+        return HostResourceDecision(True, dict(request.resources), {}, None)
+
+    def continue_unit(self, grant):
+        return True
+
+    def released(self, grant):
+        return True
+
+    def scene_runtime_limits(self, grant, *, purpose=None):
+        # Keep the grant's process and memory limits without Darwin scheduling.
+        limits = super().scene_runtime_limits(grant, purpose=purpose)
+        return replace(limits, cpu_policy=None) if limits is not None else None
+
+
+def _multisource_host(database_path, root, render_budget, packet_budget):
+    from tests.host_memory_boundary import IsolatedMemoryMonitor
+
+    probe = HostResourceProbe if sys.platform == 'darwin' else _PortableFragmentProbe
+    return probe(database_path, disk_paths=(root,),
+        budget=HostBudget(100, 1, 2**63, 1, 2**63, 1_000_000, sample_seconds=.01, cpu_render=render_budget,
+                          packet_copy=packet_budget),
+        memory_monitor=IsolatedMemoryMonitor())
+
+
+def test_multisource_host_admits_portable_render(tmp_path, monkeypatch):
+    from test_host_resource_probes import _render_budget
+
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    host = _multisource_host(tmp_path/'studio.sqlite', tmp_path, _render_budget(), None)
+    request = SimpleNamespace(resources={'kind': 'creation_render', 'clip_count': 2})
+    decision = host.admit(request)
+    assert decision == HostResourceDecision(True, request.resources, {}, None)
+    assert decision.declared is not request.resources
+
+
 @pytest.mark.parametrize('tail', [False, True])
 def test_multisource_granted_fragment_recovery(tmp_path, tail):
     from uuid import uuid4
     from app.creation.source_task_use_case import SourceTaskCommand, SourceTaskUseCase
     from app.creation_execution import CreationExecutionActor, CreationJobOwnerVerifier
     from app.device_scheduler import DeviceScheduler
-    from app.host_resource_probes import HostBudget, HostProcessProbe, HostResourceProbe
+    from app.host_resource_probes import HostProcessProbe
     from app.local_members import LocalMemberService
     from app.member_permits import MemberDeviceAccess
     from app.montage import creation_task_montage_plan_from_payload
     from app.production import ProductionRepository
     from test_creation_execution import _execution
     from test_host_resource_probes import _render_budget
-    from tests.host_memory_boundary import IsolatedMemoryMonitor
 
     library = tmp_path/'library'
     library.mkdir()
@@ -766,10 +802,7 @@ def test_multisource_granted_fragment_recovery(tmp_path, tail):
     owner = CreationJobOwnerVerifier(repo, cpu_render_limits=CpuRenderLimits(budget.max_output_bytes, 1, 30),
                                      verify_identity=access.verify_identity)
     owner.picture_fragments, owner.packet_copy_assembly = service, packet
-    host = HostResourceProbe(repo.database_path, disk_paths=(tmp_path,),
-        budget=HostBudget(100, 1, 2**63, 1, 2**63, 1_000_000, sample_seconds=.01, cpu_render=budget,
-                          packet_copy=packet.budget),
-        memory_monitor=IsolatedMemoryMonitor())
+    host = _multisource_host(repo.database_path, tmp_path, budget, packet.budget)
     scheduler = DeviceScheduler(repo.database_path, tmp_path/'device.lock', owners=owner, resources=host,
                                 processes=HostProcessProbe())
     try:

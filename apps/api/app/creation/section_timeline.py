@@ -468,8 +468,14 @@ def section_dependency_facts(inputs: SectionDependencyInputs) -> dict:
 
     def clip_facts(clock):
         clip = inputs.clip_facts[clock['_position']]
-        return {**deepcopy(clip), 'timeline_start_seconds': (_ms(clip['timeline_start_seconds']) - start) / 1000,
+        fact = {**deepcopy(clip), 'timeline_start_seconds': (_ms(clip['timeline_start_seconds']) - start) / 1000,
                 'timeline_end_seconds': (_ms(clip['timeline_end_seconds']) - start) / 1000}
+        # Match omit_default_composition and the shape of persisted section dependencies.
+        if fact.get('compositing') == 'replace':
+            fact.pop('compositing', None)
+        if fact.get('layout') is None:
+            fact.pop('layout', None)
+        return fact
 
     audio = None
     graph = inputs.audio_timeline
