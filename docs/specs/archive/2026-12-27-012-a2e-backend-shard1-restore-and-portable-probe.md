@@ -31,6 +31,8 @@ verify_commands:
 
 # 施工单 012（A2e）— 清零 `Backend (1/4)` 最后 3 项失败（修复撤销恢复回归 + Linux 可移植资源适配，冲刺 `7/9` 全绿）
 
+> **状态：已合入并归档（PR #532，合并提交 `a31a19b2`，合并时间 `2026-12-27T06:33:39Z`）** — 分支 `weitongxucc-dev/012-a2e-shard1-restore`，代码提交 `26713772`。Tab 2 `claude` 首审 `BLOCK`（拦截 `setdefault` 注入默认键破坏历史持久化依赖快照兼容）→ 第 1 轮改为剥离默认键并补旧事件回读测试后增量复审 `PASS WITH NOTES`（0 返工，本归档已收口 2 条文书微瑕）；云端 Run `52067110227` 中 `CI/Backend (1/4)` 首次实现 **0/416 全绿**（`3/413 → 0/416`），`CI/Backend (2/4)` 保持 `0/719`，`CI/Backend native macOS` 保持 `0/369`，后端 5 分片合计 `139/7653 → 136/7656`（`-3 / +0` 新增失败）。`CI/Frontend`（本单零前端改动）仅出现 1 条既有无关 5s 超时抖动（`CreationTaskWorkspace.test.tsx:1500:3`）。
+
 > 本单修复 `CI/Backend (1/4)` 剩余全部 3 项失败（`3/413 → 0/413`），推动全仓 GitHub Actions 检查从 `6/9` 跃升至 **`7/9` 全绿**（仅剩 `Backend (3/4)` 与 `Backend (4/4)`），后端总失败 `139 → 136`（`-3 / +0`）。定向校验命令零历史噪音，无需 `baseline_known_failures_file`。
 
 ## 目标
@@ -39,7 +41,7 @@ verify_commands:
   1. **修复真实生产回归 — 撤销无关编辑后段落采用状态误失效（`apps/api/app/creation/section_timeline.py` & `apps/api/app/creation/editing/timeline_restore_use_case.py`）**：
      - 根因：提交 `0bc2bf62` 在 `timeline_restore_use_case.py:689-691` 为 `current_clips` / `expected_clips` / `desired_clips`（进而进入 `restored['clips']`）注入了默认字段 `compositing=clip.compositing` 与 `layout=clip.layout`；而历史保存的快照省略了默认值 `compositing='replace'` 与 `layout=None`。随后 `changed_stage_sections(desired_version.snapshot, restored, ...)` 调用 `section_timeline_dependencies(...)`，`section_timeline.py:469-473` 的 `clip_facts()` 直接比较原始 dict，导致未发生真实画面变化的 `section_2` 被误判为 `still_changed`、`stage_adoption_restore = {}`，撤销无关调色编辑后 `section_2['adopted']` 仍为 `False`。
      - **唯一推荐修法**：
-       - 在 `apps/api/app/creation/section_timeline.py:469-473`（`section_dependency_facts` 内的 `clip_facts`）中，归一化默认序列化字段：`fact.setdefault('compositing', 'replace')` 与 `fact.setdefault('layout', None)`（与同函数 `:460-463` 归一化 `timeline_start_seconds` 的既有做法一致）；非默认 `compositing`（如 `'overlay'`）或非 `None` `layout` 的真实变化仍必须触发失效判定。
+       - 在 `apps/api/app/creation/section_timeline.py:469-478`（`section_dependency_facts` 内的 `clip_facts`）中，**经第 1 轮 QA 复审修订为剥离默认组合键**（原草案写 `setdefault`，审查发现 `section_inputs.py:229` 持久化依赖快照与旧数据严格相等比对会受影响）：当 `fact.get('compositing') == 'replace'` 时 `fact.pop('compositing', None)`，当 `fact.get('layout') is None` 时 `fact.pop('layout', None)`，与 `apps/api/app/montage.py:2450-2456`（`omit_default_composition`）及历史持久化快照保持完全一致；非默认 `compositing`（如 `'overlay'`）或非 `None` `layout` 的真实变化仍必须触发失效判定。
        - 在 `apps/api/app/creation/editing/timeline_restore_use_case.py:725-736` 中，先构造 `restored_plan = creation_task_montage_plan_from_payload(restored)`，并将规范化后的 `creation_task_montage_plan_to_payload(restored_plan)` 传给 `changed_stage_sections(desired_version.snapshot, restored_payload, tracks[2], merged_tracks)`，确保依赖比对与实际落盘快照口径一致。
        - **双向回归验证（`apps/api/tests/test_creation_execution.py`）**：原用例 `test_named_section_restore_keeps_later_user_edit_and_replays_original_request` 恢复通过（`section_2['adopted'] is True`）；同时新增反向（拦得住）测试（函数名含 `restore`，如 `test_section_restore_invalidates_when_compositing_or_layout_changes`），验证修改镜头 `compositing='overlay'` 或设置非 `None` `layout` 时，受影响段落仍会被严格判为失效。
   2. **修复便携套件 Linux 策略阻断 — `test_multisource_granted_fragment_recovery[False|True]`（`apps/api/tests/test_picture_fragment_assembly.py:769-773`）**：
@@ -106,7 +108,7 @@ Codex 施工工作树 `weitongxucc-dev/012-a2e-shard1-restore`，基线 `origin/
 - [ ] `REAL_INTERACTION_CONFIRMED` 未验证桌面或手机真人交互。
 - [x] `PERSISTED_EFFECT_CONFIRMED` 从测试数据库回读段落修订事件，确认保存的镜头依赖不含默认键。后续版本显式写入默认值并裁剪其他段落后，目标段依赖与旧格式事件严格相等，撤销、重做及同一请求重放通过，后续裁剪保留。原调色撤销用例也确认第二段恢复采用。使用测试生成的旧格式事件，未操作用户历史库。
 - [x] `REAL_OUTPUT_CONFIRMED` 多源测试的两种尾帧场景均通过真实 FFmpeg 渲染、PacketCopyAssembly 拼接和解码后 30 帧及像素断言，保留镜头数限制、错用许可拒绝、所有者核验及源文件变化拒绝。仅覆盖测试素材，未验收用户成片播放。
-- [ ] `END_TO_END_ACCEPTED` 未验证真实 Linux 环境、云端 Backend (1/4) 全分片及全仓 CI 差分，不能据此认定云端零失败。
+- [ ] `END_TO_END_ACCEPTED` 真实 Linux 云端 `CI/Backend (1/4)` 已首次实现 `0/416` 全绿且全量后端 5 分片 `139/7653 → 136/7656`（`-3 / +0`）；桌面/移动端真实交互及无开发环境安装包端到端验收仍未执行。
 
 ### 验证命令与结果
 
@@ -115,7 +117,7 @@ uv run --directory apps/api --locked python -m pytest -q tests/test_picture_frag
 29 passed in 31.10s（沿用主控提供的前轮宿主机结果，本轮未改此测试文件，未重跑）
 
 uv run --directory apps/api --locked python -m pytest -q tests/test_creation_execution.py -k restore
-19 passed, 225 deselected in 173.90s（本轮 Codex 自检）
+19 passed, 225 deselected in 173.90s（本轮 Codex 自检）；19 passed, 225 deselected in 171.98s（主控宿主机硬门禁复核）
 
 uv --directory apps/api tool run ruff==0.15.7 check .
 All checks passed!
@@ -128,3 +130,16 @@ git diff --name-only origin/main -- apps/api/app/host_resource_probes.py apps/ap
 ```
 
 前轮 Codex 自检画面分片 `29 passed in 34.87s`。前轮另在 macOS 上通过临时 pytest 钩子仅将测试模块的 `sys.platform` 设为 `linux`，重跑 `test_multisource_granted_fragment_recovery[False|True]`，便携分支实渲 `2 passed in 3.43s`。上述测试有 FastAPI `on_event` 弃用警告。
+
+### 跨引擎 QA 与云端 CI Run `52067110227` 差分
+
+- **Tab 2（`claude`）裁决**：首审（`msg_4a13ada9d29d`）`BLOCK`（拦截 `setdefault` 破坏历史持久化依赖快照兼容）→ 第 1 轮改为剥离默认键并补旧事件回读测试后增量复审（`msg_4259c7e6d7d4`）`PASS WITH NOTES`（0 返工；2 条文书微瑕已在本归档同步收口）。
+- **云端 CI Run `52067110227`（HEAD `26713772`）对比基线 PR #531（Run `52059928927`）JUnit 差分**：
+  - `CI/Backend (1/4)`：`3/413 → 0/416`（`fixed=3, added=0`，首次全绿）
+  - `CI/Backend (2/4)`：`0/719 → 0/719`（`+0`，保持全绿）
+  - `CI/Backend native macOS`：`0/369 → 0/369`（`+0`，保持全绿）
+  - `backend-tests-3`：`69/3020 → 69/3020`（`+0`）
+  - `backend-tests-4`：`67/3132 → 67/3132`（`+0`）
+  - 后端合计：`139/7653 → 136/7656`（`delta=-3`，`+0` 新增失败）
+  - `CI/Backend lint` / `CI/Desktop syntax` / `CI/Docs check`：通过
+  - `CI/Frontend`（零前端改动）：`2656/2657 passed`，仅 `src/components/__tests__/CreationTaskWorkspace.test.tsx:1500:3` 偶发 5000ms 超时。
