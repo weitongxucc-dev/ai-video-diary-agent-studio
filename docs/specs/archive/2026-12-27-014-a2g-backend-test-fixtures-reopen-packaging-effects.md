@@ -28,6 +28,8 @@ verify_commands:
 
 # 施工单 014（A2g）— 对齐 21 条渲染重开、打包清单与特效夹具测试（后端红叉 `97 → 76`）
 
+> **状态：已合入并归档（PR #534，合并提交 `38deabb5`）** — 分支 `weitongxucc-dev/014-a2g-fixtures`，代码提交 `2a92d98f`。Tab 1 `claude` 施工（零生产代码改动、零削弱断言/守卫；中途经主控 `msg_2855a8f94723` 批准补齐 `audio_mix_facts` 夹具行并同步正文）→ 主控宿主机 3 条硬门禁全绿（`45 passed in 6.83s`、`ruff`、`check:docs`）→ Tab 2 `codex` 只读审查 `PASS WITH NOTES`（0 阻断项，本归档已收口第 87/90/101 行门禁时态与耗时区分备注）；云端 Run `52078662676` 中 **7/9 项全绿**（含 `CI/Frontend` 12m52s 一次直通），后端 5 分片 JUnit 差分（对比 PR #533 Run `52072193389`）：`Backend native macOS` 保持 `0/369`、`Backend (1/4)` 保持 `0/416`、`Backend (2/4)` 保持 `0/719`、`Backend (3/4)` `47/3020 → 30/3020`（`-17 / +0`）、`Backend (4/4)` `50/3142 → 45/3142`（`-5 / +0`，含 PR #533 偶发旁白测试自然转绿），总计 **`97/7666 → 75/7666`**（净降 `-22`，新增失败 `0`）。
+
 > 本单**零生产代码改动、零削弱任何断言或守卫**，仅修复 4 个测试文件中的 **3 类**同源测试夹具漂移（共 **21 条**失败）：`test_render_generation_reopen.py`（11 条，`Backend (3/4)`）、`test_packaging_modules.py` + `test_worker_resource_closure.py`（1 + 5 条，`Backend (3/4)`）、`test_visual_effects.py`（4 条，`Backend (4/4)`）。预期使后端总失败数从 `97/7666` 降至 **`76/7666`**（`Backend (3/4)` `47 → 30`，`Backend (4/4)` `50 → 46`），三大已绿分片保持 `0 failed`。
 
 ## 目标
@@ -84,21 +86,21 @@ verify_commands:
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单已由主控在宿主机完成 3 条硬门禁实跑，并经 Tab 2 `codex` 只读审查（`PASS WITH NOTES`）与 PR #534 云端 CI（Run `52078662676`）全量 5 分片 JUnit 差分核验。
 
 - [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：`test_render_generation_reopen.py` 的 `reopened` 夹具新增 `monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)`，导入 `CpuRenderLimits` 并向 `CreationJobOwnerVerifier` 传入 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, 1, 60)`（1_000_001 > `CpuRenderBudget.max_output_bytes` 1_000_000，命中 `app/host_resource_probes.py:149`）及 `audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}}`（满足 `creation_execution.py:695-697` 的直出预检必填依赖）；`test_packaging_modules.py` 的 `declared_data_inputs()` eval 命名空间补充 `_REPO_ROOT`，并按仓库根 `Path(__file__).parents[3]` 比对全部 6 项 `_ASSET_DIRS`（含 `scripts/fixtures/pi-model-snapshot-1.10.0.json`）；`test_worker_resource_closure.py` 合成 `candidate-inputs` 补齐 `apps/desktop/dist/node/node` 与 `apps/desktop/dist/pi/pi`；`test_visual_effects.py` 4 处传给 `MontageRenderer.build_command` 的局部 `SimpleNamespace` 片段夹具补充 `compositing="replace", layout=None`（对齐 `app/media/video_track_picture.py:29` 的 `needs_composition`）。零生产代码改动、零断言/守卫削弱，受保护路径 diff 为空。
-- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：改动前本机实测 `21 failed, 24 passed in 8.37s`；按施工单（含主控批准补充的 `audio_mix_facts` 夹具行）对齐后，`pytest` 4 文件 `45 passed, 0 failed in 6.90s`（`time` 总耗时 10.198s），`ruff==0.15.7 check .` 输出 `All checks passed!`，`check:docs` 输出 `[check-docs] 检查通过 ✓`；`git diff --name-only origin/main -- <受保护路径>` 为空，`git status --short` 仅含 4 个测试文件与本施工单。均为离线单测与静态契约校验，不是端到端验收。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：改动前本机实测 `21 failed, 24 passed in 8.37s`；按施工单（含主控批准补充的 `audio_mix_facts` 夹具行）对齐后，施工方 `claude` 自检 `pytest` 4 文件 `45 passed, 0 failed in 6.90s`（`time` 总耗时 10.198s），主控宿主机硬门禁复跑 `45 passed in 6.83s`（0 failed），`ruff==0.15.7 check .` 输出 `All checks passed!`，`check:docs` 输出 `[check-docs] 检查通过 ✓`；`git diff --name-only origin/main -- <受保护路径>` 为空，`git status --short` 仅含 4 个测试文件与本施工单。均为离线单测与静态契约校验，不是端到端验收。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试夹具对齐，无生产持久化变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `97 → 76`）：
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：留空——已完成宿主机硬门禁、跨引擎只读 QA 与云端 CI 全量 5 分片 JUnit 差分（`97/7666 → 75/7666`，`-22 / +0`，含 PR #533 偶发旁白测试自然转绿），因属纯离线测试夹具对齐，无真实交互/持久化/真实产物端到端验收。
 
 ### 验证命令与结果
 
 ```text
 $ uv run --directory apps/api --locked python -m pytest -q tests/test_render_generation_reopen.py tests/test_packaging_modules.py tests/test_worker_resource_closure.py tests/test_visual_effects.py
 .............................................                            [100%]
-45 passed in 6.90s
+45 passed in 6.90s（施工方 claude 自检）；45 passed in 6.83s（主控宿主机硬门禁复跑）
 
 $ uv --directory apps/api tool run ruff==0.15.7 check .
 All checks passed!
