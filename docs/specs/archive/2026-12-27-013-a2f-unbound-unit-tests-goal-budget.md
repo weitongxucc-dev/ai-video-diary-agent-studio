@@ -35,6 +35,8 @@ verify_commands:
 
 # 施工单 013（A2f）— 对齐 39 条未绑定目标费用上限的旧离线单测（后端红叉破百 `136 → 97`）
 
+> **状态：已合入并归档（PR #533，合并提交 `bde85924`）** — 分支 `weitongxucc-dev/013-a2f-goal-budget-tests`，代码提交 `97c129b2`。Tab 1 `claude` 施工（零生产代码改动、零削弱断言/守卫，3 轮对齐 26 处 `llm_goal_budget=None`、4 处 `llm_model="MiniMax-M2.5"`、1 处 `llm_model="MiniMax-M3"`）→ 主控宿主机 4 条硬门禁全绿（`105 passed in 7.49s`、`21 passed in 3.85s`、`ruff`、`check:docs`）→ Tab 2 `codex` 只读审查 `PASS WITH NOTES`（0 阻断项，本归档已收口 3 处文书备注）；云端 Run `52072193389` 后端 5 分片 JUnit 差分（对比 PR #532 Run `52067110227`）：`Backend native macOS` 保持 `0/369`、`Backend (1/4)` 保持 `0/416`、`Backend (2/4)` 保持 `0/719`、`Backend (3/4)` `69/3020 → 47/3020`（`-22 / +0`，含同夹具顺带消除 1 节点）、`Backend (4/4)` `67/3142 → 50/3142`（`-18 / +1`，新增 1 条无关偶发 `test_narration_resource_preparation::test_finalized_narration_preparation_binds_the_original_voice_audition`，本机前后串跑均通过），总计 **`136/7666 → 97/7666`**（净降 `-39`，首次破百）。`CI/Frontend`（零前端改动）仅出现 1 条既有 5s 超时抖动（`CreationTaskWorkspace.test.tsx:1500:3`）。
+
 > 本单**零生产代码改动、零削弱预算护栏**，按仓内既有约定（`test_assistant_edit_capabilities.py:58`、`test_assistant_pi_failures.py:61`），仅为 10 个测试文件中的 **39 条**旧离线单测显式传入 `llm_goal_budget=None`。预期一次清零 `Backend (3/4)`（`-20`：`69 → 49`）与 `Backend (4/4)`（`-19`：`67 → 48`）中的同源费用阻断噪音，使后端总失败**破百**（`136 → 97`，`-39 / +0`）。`tests/test_model_budget.py` 原样保留并纳入硬门禁。
 
 ## 目标
@@ -95,9 +97,9 @@ verify_commands:
 ## 验收勾选清单
 
 - [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_model_budget.py tests/test_assistant_phase_deadlines.py tests/test_2_0_prompt_context.py tests/test_obsidian_topics.py tests/test_deepseek_llm.py tests/test_hermes_radar.py tests/test_assistant_memory_host.py` 全绿（0 failed）
-  - 实测：`105 passed in 7.59s`（基线 `20 failed, 85 passed`；首轮仅补 `llm_goal_budget=None` 时为 `8 failed, 97 passed`）。第二轮对 `test_assistant_phase_deadlines.py:419` 的 `Settings(...)` 补充 `llm_model="MiniMax-M2.5"` 后，`test_non_streaming_and_streaming_share_the_phase_runner` 8 个参数化全部转绿；`test_model_budget.py` 与其余 5 个测试文件全部通过。
+  - 实测：施工方 `claude` 自检 `105 passed in 7.59s`；主控宿主机硬门禁实测 `105 passed in 7.49s`（基线 `20 failed, 85 passed`；首轮仅补 `llm_goal_budget=None` 时为 `8 failed, 97 passed`）。第二轮对 `test_assistant_phase_deadlines.py:419` 的 `Settings(...)` 补充 `llm_model="MiniMax-M2.5"` 后，`test_non_streaming_and_streaming_share_the_phase_runner` 8 个参数化全部转绿；`test_model_budget.py` 与其余 5 个测试文件全部通过。
 - [x] 第 2 条精确节点 `pytest` 命令（覆盖 `test_assistant_pi.py`、`test_pi_instruction_closure.py`、`test_assistant_host_boundaries.py`、`test_script_library.py` 共 19 条目标）全绿（若露出独立真实失败，停手如实上报）
-  - 实测：`21 passed in 4.11s`（基线 `20 failed, 1 passed`；首轮 `4 failed, 17 passed`；第二轮 `1 failed, 20 passed`）。第三轮按主控裁决将 `test_assistant_pi.py:981-982` 的 `llm_model="MiniMax-M2.5"` 改为 `llm_model="MiniMax-M3"` 后，`test_pi_turn_uses_isolated_disk_and_keeps_secret_out_of_arguments` 已在 `tests/test_assistant_pi.py:1037` 断言通过；19 条目标节点（含参数化共 21 个节点，另含非目标参数 `test_task_switch_updates_current_model_input_without_rewriting_bound_instruction_or_session[True]` 与 `test_script_generator_keeps_configured_keyless_routes[ollama]`）全部 0 failed。第 1037 行业务断言与所有 `--version` subprocess 替身守卫均未改动。
+  - 实测：施工方 `claude` 自检 `21 passed in 4.11s`；主控宿主机硬门禁实测 `21 passed in 3.85s`（基线 `20 failed, 1 passed`；首轮 `4 failed, 17 passed`；第二轮 `1 failed, 20 passed`）。第三轮按主控裁决将 `test_assistant_pi.py:981-982` 的 `llm_model="MiniMax-M2.5"` 改为 `llm_model="MiniMax-M3"` 后，`test_pi_turn_uses_isolated_disk_and_keeps_secret_out_of_arguments` 已在 `tests/test_assistant_pi.py:1037` 断言通过；19 条目标节点（含参数化共 21 个节点，另含非目标参数 `test_task_switch_updates_current_model_input_without_rewriting_bound_instruction_or_session[True]` 与 `test_script_generator_keeps_configured_keyless_routes[ollama]`）全部 0 failed。第 1037 行业务断言与所有 `--version` subprocess 替身守卫均未改动。
 - [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
 - [x] `corepack pnpm run check:docs` 通过
 - [x] `git diff --name-only origin/main -- apps/api/app/ apps/api/tests/test_model_budget.py apps/web/ apps/desktop/ apps/mobile/ AGENTS.md` 输出为空
@@ -105,17 +107,17 @@ verify_commands:
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径（同时客观保留施工方沙箱受限记录）。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单已由主控在宿主机完成 4 条硬门禁实跑，并经 Tab 2 `codex` 只读审查（`PASS WITH NOTES`）与 PR #533 云端 CI（Run `52072193389`）分片差分核验。
 
 - [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
   - 10 个授权测试文件共 26 处 `Settings(...)` 构造追加 `llm_goal_budget=None`（`test_assistant_phase_deadlines.py` 1、`test_2_0_prompt_context.py` 5、`test_obsidian_topics.py` 3、`test_deepseek_llm.py` 2、`test_hermes_radar.py` 1、`test_assistant_memory_host.py` 1、`test_assistant_pi.py` 8、`test_pi_instruction_closure.py` 3、`test_assistant_host_boundaries.py` 1、`test_script_library.py` 1），均位于 39 条目标离线单测及其共用 `controlled_pi_runtime` fixture 内。
   - 按主控第二轮/第三轮裁决补充 `llm_model` 对齐：4 处 `llm_model="MiniMax-M2.5"`（`test_assistant_phase_deadlines.py:419`、`test_assistant_pi.py:877`、`test_assistant_pi.py:923`、`test_assistant_pi.py:953`）+ 1 处 `llm_model="MiniMax-M3"`（`test_assistant_pi.py:981-982`，与该用例 `models.json` 断言期望一致）。
   - `requires_goal(settings)` 在 `settings.llm_goal_budget is None` 时返回 `False`（`apps/api/app/assistant/model_budget.py:30-31`）；`effective_llm_model` 在 `settings.llm_model` 非空时直接返回该值（`apps/api/app/config.py:539-540`）。生产代码、业务断言（含 `test_assistant_pi.py:1037`）、错误码断言、正则匹配与 `--version` 替身零改动。
-- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：本机实跑见下方“验证命令与结果”：验证命令 1 `105 passed in 7.59s`（含 `test_model_budget.py` 全过）；验证命令 2 `21 passed in 4.11s`。39 条目标节点全部通过（0 failed）；共用 fixture 的非目标用例 `test_acknowledged_stop_preserves_partial_markdown_when_stream_io_raises_oserror` 首轮复跑通过。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：见下方“验证命令与结果”（区分施工方 `claude` 自检 `105 passed in 7.59s` / `21 passed in 4.11s` 与主控宿主机硬门禁 `105 passed in 7.49s` / `21 passed in 3.85s`）。39 条目标节点及共用 fixture 用例 `test_acknowledged_stop_preserves_partial_markdown_when_stream_io_raises_oserror` 在云端 Run `52072193389` 共计消除 40 条失败（`Backend (3/4)` `-22`、`Backend (4/4)` `-18`）。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：留空——未做桌面/手机真人交互。
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：留空——仅离线单测 `Settings` 构造对齐，无持久化/版本回读变更。
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：留空——纯测试对齐，无真实产物（探针/播放/导出）。
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `136 → 97`）：留空——本机离线单测已全绿（105 + 21 passed），但尚未经宿主机最终硬门禁复跑与云端 CI 全量分片差分确认，且纯测试对齐无端到端真实产物验收。
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：留空——本单已完成宿主机硬门禁、跨引擎只读 QA 与云端 CI 全量 5 分片 JUnit 差分（`136/7666 → 97/7666`，消除 40 条目标/同夹具失败；`Backend (4/4)` 出现 1 条无关偶发 `test_narration_resource_preparation::test_finalized_narration_preparation_binds_the_original_voice_audition`，已本机前后串跑复测全绿并记入 `docs/lessons-inbox.md`），因属纯离线测试夹具对齐，无真实交互/持久化/真实产物端到端验收。
 
 ### 三轮对齐记录（全程未修改原业务断言、错误码断言、正则与 `--version` 替身）
 
@@ -127,10 +129,10 @@ verify_commands:
 
 ```text
 命令：uv run --directory apps/api --locked python -m pytest -q tests/test_model_budget.py tests/test_assistant_phase_deadlines.py tests/test_2_0_prompt_context.py tests/test_obsidian_topics.py tests/test_deepseek_llm.py tests/test_hermes_radar.py tests/test_assistant_memory_host.py
-结果：105 passed in 7.59s（基线 20 failed, 85 passed；首轮 8 failed, 97 passed）。全部 0 failed，含 test_model_budget.py。
+结果：施工方自检 `105 passed in 7.59s`；主控宿主机硬门禁 `105 passed in 7.49s`（基线 20 failed, 85 passed；首轮 8 failed, 97 passed）。全部 0 failed，含 test_model_budget.py。
 
 命令：uv run --directory apps/api --locked python -m pytest -q tests/test_assistant_pi.py::<11 个函数> tests/test_pi_instruction_closure.py::<2 个函数> tests/test_assistant_host_boundaries.py::test_public_turn_binds_real_preflight_before_process_and_preserves_selected_session tests/test_script_library.py::test_script_generator_keeps_configured_keyless_routes（施工单第 2 条完整命令）
-结果：21 passed in 4.11s（基线 20 failed, 1 passed；首轮 4 failed, 17 passed；第二轮 1 failed, 20 passed）。全部 0 failed，覆盖全部 19 条目标节点及非目标参数 [True]、[ollama]。
+结果：施工方自检 `21 passed in 4.11s`；主控宿主机硬门禁 `21 passed in 3.85s`（基线 20 failed, 1 passed；首轮 4 failed, 17 passed；第二轮 1 failed, 20 passed）。全部 0 failed，覆盖全部 19 条目标节点及非目标参数 [True]、[ollama]。
 
 命令：uv --directory apps/api tool run ruff==0.15.7 check .
 结果：All checks passed!（exit 0）
@@ -148,4 +150,3 @@ verify_commands:
 - `llm_model="MiniMax-M2.5"`：4 处（`test_assistant_phase_deadlines.py:419`、`test_assistant_pi.py:877/923/953`）
 - `llm_model="MiniMax-M3"`：1 处（`test_assistant_pi.py:981-982`）
 - `git status --short`：仅施工单授权的 11 个文件（10 个测试文件 + 本施工单文档）
-
