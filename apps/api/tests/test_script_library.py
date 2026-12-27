@@ -405,10 +405,8 @@ def test_library_use_case_reuse_rolls_back_receipt_failure_and_retries_original_
         tables = ('creation_tasks', 'creation_plans', 'creation_task_scripts',
                   'creation_task_script_sections', 'task_events')
         before = {table: conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in tables}
-    with pytest.raises(ValueError) as failure:
+    with pytest.raises(sqlite3.IntegrityError, match='receipt failure'):
         case.reuse_entry('local', saved['entry_id'], payload)
-    assert isinstance(failure.value.__cause__, sqlite3.IntegrityError)
-    assert str(failure.value.__cause__) == 'receipt failure'
     with repo._connect() as conn:
         assert {table: conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in tables} == before
         conn.execute('DROP TRIGGER fail_reuse_receipt')

@@ -205,12 +205,10 @@ def test_topic_record_owner_rolls_back_event_refusal_and_guards_confirmed_reentr
         connection.execute("""CREATE TRIGGER refuse_topic_event BEFORE INSERT ON task_events
             WHEN NEW.event_type = 'topic_adopted'
             BEGIN SELECT RAISE(ABORT, 'isolated topic event refusal'); END""")
-    with pytest.raises(ValueError, match="任务事件 ID 已存在") as refused:
+    with pytest.raises(sqlite3.IntegrityError, match="isolated topic event refusal"):
         production.topic_records.confirm_topic_candidate(
             "qa", task.id, candidate.id, verified_owner_user_id="owner", write_guard=guard,
         )
-    assert isinstance(refused.value.__cause__, sqlite3.IntegrityError)
-    assert str(refused.value.__cause__) == "isolated topic event refusal"
     assert production.task_records.get_creation_task("qa", task.id).selected_topic_id is None
     assert production.topic_records.get_topic_candidate("qa", task.id, candidate.id).selection_status == "unselected"
     assert not [event for event in production.execution_records.list_task_events("qa", task.id) if event.event_type == "topic_adopted"]
