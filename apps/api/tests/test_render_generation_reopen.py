@@ -10,7 +10,7 @@ from app.creation.editing.metadata_use_case import MetadataEditUseCase
 from app.creation.packet_copy_assembly import PacketCopyAssembly
 from app.creation.picture_fragment_assembly import PictureFragmentAssembly
 from app.creation.render_generation import current_render_generation
-from app.creation_execution import CreationJobOwnerVerifier, next_creation_intent
+from app.creation_execution import CreationJobOwnerVerifier, CpuRenderLimits, next_creation_intent
 from app.device_scheduler import RecoveryBlocked
 from app.media.picture_preview import PicturePreviewRenderer
 from app.task_audio import TaskAudio
@@ -20,8 +20,9 @@ from test_source_task_use_case import source_case as source_case
 
 
 @pytest.fixture
-def reopened(render_case, tmp_path):
+def reopened(render_case, tmp_path, monkeypatch):
     case = render_case
+    monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)
     audio = TaskAudio(case.repo, case.store, tmp_path/'audio')
     metadata = MetadataEditUseCase(case.repo, case.store, output_root=tmp_path/'artifacts', audio_service=audio)
     renderer = PicturePreviewRenderer(case.repo, case.store, audio, metadata, None,
@@ -32,7 +33,9 @@ def reopened(render_case, tmp_path):
         max_width_px=1920, max_height_px=1080)
     case.leaf = PictureFragmentAssembly(case.repo, case.store, tmp_path/'work', metadata=metadata,
         picture_renderer=renderer, render_budget=budget, packet_copy_assembly=packet)
-    case.owner = CreationJobOwnerVerifier(case.repo, picture_fragments=case.leaf, packet_copy_assembly=packet)
+    case.owner = CreationJobOwnerVerifier(case.repo, picture_fragments=case.leaf, packet_copy_assembly=packet,
+        cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, 1, 60),
+        audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}})
     case.scheduler = SimpleNamespace(owners=case.owner)
     case.original_manifest = case.leaf.prepare(case.job, actor=case.actor, write_guard=lambda _: None)
     # An already completed original production is an input to this metadata

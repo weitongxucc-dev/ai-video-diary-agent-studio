@@ -16,7 +16,7 @@ def test_local_color_preview_and_export_apply_same_effects(tmp_path):
     source=tmp_path/"source.mp4"
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=c=0x304050:s=180x320:d=1:r=30","-c:v","libx264",str(source)],check=True)
     clip=SimpleNamespace(visual_effects={},fit_mode="fill",crop_x=.5,crop_y=.5,source_start_seconds=0,source_end_seconds=1,
-        source_path=str(source),timeline_start_seconds=0,timeline_end_seconds=1)
+        source_path=str(source),timeline_start_seconds=0,timeline_end_seconds=1,compositing="replace",layout=None)
     before=render_color_preview(clip,source,tmp_path/"before.mp4")
     saved_style = reusable_color_settings(VisualEffects(exposure=1,saturation=0,zoom=2,beauty_strength=.5,fade_in_seconds=1).model_dump())
     assert saved_style == {"exposure": 1, "contrast": 1, "saturation": 0, "temperature": 0}
@@ -125,7 +125,7 @@ def test_geometry_preview_and_export_match_without_stretching_or_clock_change(tm
         '-c:v','libx264',str(source)],check=True)
     clip=SimpleNamespace(visual_effects=VisualEffects(zoom=.7,rotation=30,offset_x=.1,offset_y=-.1).model_dump(),
         fit_mode='fill',crop_x=.5,crop_y=.5,source_start_seconds=0,source_end_seconds=1,source_path=str(source),
-        timeline_start_seconds=0,timeline_end_seconds=1)
+        timeline_start_seconds=0,timeline_end_seconds=1,compositing="replace",layout=None)
     preview=render_color_preview(clip,source,tmp_path/'transformed.mp4')
     voice=tmp_path/'voice.wav'
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','1',str(voice)],check=True)
@@ -148,7 +148,8 @@ def test_many_fractional_shots_do_not_accumulate_frames_or_drop_the_last_shot(tm
         sources.append(source)
     duration=.137*12
     clips=[SimpleNamespace(source_path=str(sources[1 if i==11 else 0]),visual_effects={},fit_mode='fill',crop_x=.5,crop_y=.5,
-        source_start_seconds=0,source_end_seconds=.137,timeline_start_seconds=i*.137,timeline_end_seconds=(i+1)*.137) for i in range(12)]
+        source_start_seconds=0,source_end_seconds=.137,timeline_start_seconds=i*.137,timeline_end_seconds=(i+1)*.137,
+        compositing="replace",layout=None) for i in range(12)]
     voice=tmp_path/'voice.wav'
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t',str(duration),str(voice)],check=True)
     overlay=tmp_path/'overlay.png'
@@ -189,7 +190,8 @@ def test_fade_preview_includes_tail_and_matches_export(tmp_path):
     source=tmp_path/'red.mp4'
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=red:s=180x320:d=6:r=30','-c:v','libx264',str(source)],check=True)
     clip=SimpleNamespace(visual_effects={'fade_in_seconds':.4,'fade_out_seconds':.4},fit_mode='fill',crop_x=.5,crop_y=.5,
-        source_path=str(source),source_start_seconds=0,source_end_seconds=6,timeline_start_seconds=2,timeline_end_seconds=8)
+        source_path=str(source),source_start_seconds=0,source_end_seconds=6,timeline_start_seconds=2,timeline_end_seconds=8,
+        compositing="replace",layout=None)
     preview=render_color_preview(clip,source,tmp_path/'preview.mp4',max_seconds=None)
     voice=tmp_path/'voice.wav'
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','6',str(voice)],check=True)
