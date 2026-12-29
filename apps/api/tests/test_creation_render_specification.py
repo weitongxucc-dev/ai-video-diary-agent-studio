@@ -353,13 +353,14 @@ def test_fragment_subtitle_preparation_keeps_the_original_job(source_case, tmp_p
     from app.creation.editing.metadata_use_case import default_subtitle_style
     from app.creation.packet_copy_assembly import PacketCopyAssembly
     from app.creation.picture_fragment_assembly import PictureFragmentAssembly
-    from app.creation_execution import CreationExecution, CreationJobOwnerVerifier, revision_digest, submit_creation_stage
+    from app.creation_execution import CreationExecution, CreationJobOwnerVerifier, CpuRenderLimits, revision_digest, submit_creation_stage
     from app.device_scheduler import DeviceScheduler
     from app.host_resource_probes import CpuRenderBudget, HostProcessProbe
     from app.packet_copy_policy import PacketCopyBudget
 
     case = source_case
     case.command = replace(case.command, source_end_seconds=2)
+    monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)
     task, plan = prepared_source(case)
     version_id = task.current_timeline_version_id
     def forbidden(*args, **kwargs):
@@ -385,8 +386,10 @@ def test_fragment_subtitle_preparation_keeps_the_original_job(source_case, tmp_p
         budget=PacketCopyBudget('a'*64, 1024**3, 1024**3, 32, 1, .1, 65536, 262144, 65536, 30), reserve_bytes=1024)
     fragments = PictureFragmentAssembly(case.repo, store, tmp_path/'work', metadata=metadata,
         picture_renderer=renderer, render_budget=budget, packet_copy_assembly=packet)
-    owner = CreationJobOwnerVerifier(case.repo, cpu_render_limits=budget,
+    owner = CreationJobOwnerVerifier(case.repo,
+        cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, budget.max_threads, budget.max_timeout_seconds),
         verify_identity=lambda actor: 'ready' if actor == case.actor else 'unauthorized',
+        audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}},
         picture_fragments=fragments, packet_copy_assembly=packet)
     execution = CreationExecution(case.repo, run_montage_plan=forbidden, run_render=forbidden, render_is_valid=lambda *_: False)
     job = execution.start('local', task.id, None, revision_digest(None, plan), actor=case.actor)

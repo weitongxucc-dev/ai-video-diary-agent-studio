@@ -1,11 +1,32 @@
 from dataclasses import replace
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from app.creation.assembly_manifest import iter_picture_windows
+from app.host_resource_probes import HostResourceDecision, HostResourceProbe
 from app.media.video_track_picture import track_picture_spans
 from app.montage import (CreationTaskMontagePlan, MontageClip, MontageRenderer,
                          _picture_window_input, serial_picture_command)
+
+
+class _PortableRenderProbe(HostResourceProbe):
+    def admit(self, request):
+        if self.budget.cpu_render.exceeds_picture_limits(request.resources, request.resources["timeout_seconds"]):
+            return HostResourceDecision(False, dict(request.resources), {}, "declared_resources_exceed_budget")
+        return HostResourceDecision(True, dict(request.resources), {}, None)
+
+    def continue_unit(self, grant):
+        return True
+
+    def released(self, grant):
+        return True
+
+    def scene_runtime_limits(self, grant, *, purpose=None):
+        # Keep the grant's process and memory limits without Darwin scheduling.
+        limits = super().scene_runtime_limits(grant, purpose=purpose)
+        return replace(limits, cpu_policy=None) if limits is not None else None
 
 
 def make_plan(tmp_path):
@@ -297,7 +318,8 @@ def test_granted_layered_export_keeps_upper_clock_across_cut(tmp_path, direct, r
     runtime = build(media)
     scheduler = runtime.scheduler
     scheduler.processes = HostProcessProbe()
-    scheduler.resources = HostResourceProbe(repo.database_path, disk_paths=(tmp_path,),
+    scheduler.resources = (HostResourceProbe if sys.platform == 'darwin' else _PortableRenderProbe)(
+        repo.database_path, disk_paths=(tmp_path,),
         budget=HostBudget(100, 1, 2**63, 0, 2**63, 100_000, sample_seconds=.01, cpu_render=cap),
         memory_monitor=IsolatedMemoryMonitor())
     try:
@@ -365,3 +387,41 @@ def test_overlay_rejects_dissolve_at_cut_and_single_source_window_replay(tmp_pat
     replay = replace(window, id=_digest({'version': PICTURE_ASSEMBLY_VERSION, **data}), **data)
     with pytest.raises(ValueError, match='叠层'):
         _picture_window_input(replay, tmp_path/'long.mp4', threads=1)
+
+
+def test_portable_render_probe_admits_linux_layered_export_and_rejects_limits(tmp_path, monkeypatch):
+    from app.host_resource_probes import HostBudget
+    from test_host_resource_probes import _render_budget
+    from tests.host_memory_boundary import IsolatedMemoryMonitor
+
+    monkeypatch.setattr(sys, "platform", 'linux')
+    probe_class = HostResourceProbe if sys.platform == 'darwin' else _PortableRenderProbe
+    assert probe_class is _PortableRenderProbe
+    input_count = 6
+    cap = replace(_render_budget(), max_width_px=1080, max_height_px=1080, max_pixel_seconds=1080**2,
+                  max_input_bytes=100_000, max_clip_count=input_count, max_overlay_count=2, max_timeout_seconds=30,
+                  max_process_threads=64, additional_memory_bytes=512*1024**2)
+    resources = dict(kind='creation_render', execution_mode='cpu_ffmpeg', duration_seconds=1,
+                     width_px=1080, height_px=1080, max_output_bytes=1_000_000, threads=1,
+                     timeout_seconds=30, video_only=True, input_bytes=65_536,
+                     clip_count=input_count, overlay_count=2)
+    probe = probe_class(tmp_path / 'studio.sqlite', disk_paths=(tmp_path,),
+        budget=HostBudget(100, 1, 2**63, 0, 2**63, 100_000, sample_seconds=.01, cpu_render=cap),
+        memory_monitor=IsolatedMemoryMonitor())
+    decision = probe.admit(SimpleNamespace(resources=resources))
+    assert decision == HostResourceDecision(True, resources, {}, None)
+    assert decision.declared is not resources
+    for change in (dict(overlay_count=3), dict(clip_count=input_count + 1), dict(width_px=1920),
+                   dict(timeout_seconds=31), dict(max_output_bytes=1_000_001)):
+        rejected = probe.admit(SimpleNamespace(resources={**resources, **change}))
+        assert rejected.verdict is False and rejected.reason == 'declared_resources_exceed_budget'
+    assert probe.continue_unit(SimpleNamespace()) is True
+    assert probe.released(SimpleNamespace()) is True
+    monkeypatch.setattr(probe, '_grant_resources', lambda _grant: resources)
+    limits = probe.scene_runtime_limits(SimpleNamespace())
+    assert limits.max_process_rss_bytes == cap.additional_memory_bytes == 512*1024**2
+    assert limits.max_process_threads == cap.max_process_threads == 64
+    assert limits.min_host_available_memory_bytes == 1
+    assert limits.sample_seconds == .01
+    assert limits.collect_cpu is True
+    assert limits.cpu_policy is None

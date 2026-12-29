@@ -159,7 +159,7 @@ def test_exact_edit_only_marks_a_verified_file_with_an_outdated_binding(recovery
 
 
 @pytest.mark.parametrize("revision_delta", [0, 1])
-def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render(recovery_http, revision_delta):
+def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render(recovery_http, monkeypatch, revision_delta):
     from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand
     from app.creation.contracts import JobRun
     from app.creation_execution import CreationJobOwnerVerifier
@@ -168,6 +168,8 @@ def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragmen
     import shutil
 
     case, client = recovery_http
+    monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)
+    monkeypatch.setattr("app.creation_execution.probe_original_video_copy", lambda *_args, **_kwargs: False)
     repo = case.repo
     original_signature = repo.material_source_files.material_copy_revision(case.path.stat())
     original_bytes = case.path.read_bytes()
@@ -195,12 +197,16 @@ def test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragmen
     route = f"/api/creation-tasks/{task.id}/source-revision-recoveries"
 
     def fragment_facts():
+        from app.creation_execution import CpuRenderLimits
+        from test_host_resource_probes import _render_budget
         # Exercise recovery for an already sealed fragment plan. New silent
         # projects can otherwise select a single video-only render.
         job = JobRun("job-fragments", "local", task.id, "creation_task_execution", "fragments", "input")
         owner = CreationJobOwnerVerifier(repo, picture_fragments=SimpleNamespace(
             manifest=lambda *_a, **_kw: {"job_id": job.id},
-            next_unit=lambda *_a, **_kw: "validated-fragment"))
+            next_unit=lambda *_a, **_kw: "validated-fragment",
+            budget=_render_budget()),
+            cpu_render_limits=CpuRenderLimits(_render_budget().max_output_bytes + 1, 1, 60))
         with repo.execution_inputs.creation_execution_read() as conn:
             plan = repo.plan_records.read_creation_plan(conn, "local", task.plan_id)
             return owner._render_facts(conn, task, plan, actor=case.actor, job=job)

@@ -92,7 +92,6 @@ def capture_render(monkeypatch, tmp_path, plan, tracks, granted_media):
                 assert image.mode == "RGBA"
                 captured["subtitle_sizes"].add(image.size)
                 captured["alpha_extrema"].append(image.getchannel("A").getextrema())
-        captured["sidecar"] = (Path(command[-1]).parent / "subtitles.srt").read_text()
         Path(command[-1]).write_bytes(b"structural placeholder, not a rendered result")
         return SimpleNamespace(stdout=b"", returncode=0)
 
@@ -107,6 +106,7 @@ def capture_render(monkeypatch, tmp_path, plan, tracks, granted_media):
             plan, audio, job_staging_path=tmp_path / 'job', subtitle_tracks=tracks,
             scheduler=scheduler, grant=grant, threads=1, max_output_bytes=context.max_output_bytes,
             deadline_monotonic=context.deadline_monotonic)
+        captured["sidecar"] = (tmp_path / 'job' / 'subtitles.srt').read_text()
     return captured
 
 

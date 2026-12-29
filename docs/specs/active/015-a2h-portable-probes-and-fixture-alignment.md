@@ -52,8 +52,8 @@ verify_commands:
      - **根因**：`test_evidence_recovery_requires_original_analysis_bytes_and_unblocks_fragment_render`（第 199-206 行）中 `fragment_facts()` 构造无 `cpu_render_limits` 且无 `budget` 的 `CreationJobOwnerVerifier(repo, picture_fragments=SimpleNamespace(...))`；因内存伪 `JobRun("job-fragments", ...)` 无 `picture_fragment_manifest` 事件（`keep_assembly == False`），在 `creation_execution.py:1224` 提前抛 `ValueError('当前设备尚未准备成片所需资源')`，未触达 `cpu_render_facts:669` 的源修订校验或 `picture_fragments.next_unit`。同时 `source_case` 禁止 `subprocess.Popen`，进入 `cpu_render_facts(..., probe_direct_encoder=True)` 会触发 `probe_original_video_copy` / `probe_export_hardware`。
      - **修法**：为该测试增加 `monkeypatch` 参数，stub `app.creation_execution.probe_export_hardware` 返回 `None` 且 `app.creation_execution.probe_original_video_copy` 返回 `False`（保留 `source_case` 的 `subprocess.Popen` 守卫）；在 `fragment_facts()` 中从 `test_host_resource_probes` 导入 `_render_budget`、从 `app.creation_execution` 导入 `CpuRenderLimits`，为 `SimpleNamespace` 补充 `budget=_render_budget()` 并传入 `cpu_render_limits=CpuRenderLimits(_render_budget().max_output_bytes + 1, 1, 60)`。修订变化前准确触发 `ValueError` 匹配 `"修订"`，恢复后稳定跳过 `DIRECT_EXPORT` 命中 `picture_fragments.next_unit` 返回 `"validated-fragment"`，全部断言零改动。
   5. **`apps/api/tests/test_creation_render_specification.py`（1 项，`Backend (4/4)`）**：
-     - **根因**：`test_fragment_subtitle_preparation_keeps_the_original_job`（第 388 行）构造 `CreationJobOwnerVerifier(...)` 未传 `audio_mix_facts`，在 `creation_execution.py:695-697` 抛 `PermissionError: 音轨成片缺少当前成员或已许可来源解析器`；且 macOS 下 `source_case` 禁用 `subprocess.Popen`。
-     - **修法**：在该测试中补 `monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)` 并在第 388 行传入 `audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}}`（参照 `test_source_task_goal_continuation.py:240` 与 `014-A2g`），零断言改动。
+     - **根因**：`test_fragment_subtitle_preparation_keeps_the_original_job`（第 388 行）构造 `CreationJobOwnerVerifier(...)` 未传 `audio_mix_facts`，在 `creation_execution.py:695-697` 抛 `PermissionError: 音轨成片缺少当前成员或已许可来源解析器`；且 macOS 下 `source_case` 禁用 `subprocess.Popen`。按施工单补齐 `audio_mix_facts` 与 `probe_export_hardware` stub 后进一步暴露两处旧夹具漂移：① 第 388 行把 `CpuRenderBudget` 类型的 `budget` 传给 `cpu_render_limits`（该参数要求 `CpuRenderLimits`），在 `creation_execution.py:842` 求值 `limits.threads` 时抛 `AttributeError: 'CpuRenderBudget' object has no attribute 'threads'`；② `e3deca88` 新增 `DIRECT_EXPORT` 前置判定（`creation_execution.py:1216-1240`）后，`CpuRenderLimits.max_output_bytes` 若等于 `fragments.budget.max_output_bytes` 会直接命中 `direct_render` 捷径（`render_overlay_count` 仅计图形/视频叠层，见 `video_track_picture.py:166-168`），无法进入本用例要验证的 `PictureFragmentAssembly` 分片字幕准备路径（该路径才触发 `PictureLayerPreparationRequired`，见 `picture_fragment_assembly.py:193-197`）。
+     - **修法**：在该测试中补 `monkeypatch.setattr("app.creation_execution.probe_export_hardware", lambda *_args: None)`，在 `CreationJobOwnerVerifier(...)` 传入 `audio_mix_facts=lambda *_args, **_kwargs: {'sources': [], 'resources': {}}`（参照 `test_source_task_goal_continuation.py:240` 与 `014-A2g`），并从 `app.creation_execution` 导入 `CpuRenderLimits`，将 `cpu_render_limits=budget` 改为 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, budget.max_threads, budget.max_timeout_seconds)`（与 `014-A2g` 的 `test_render_generation_reopen.py` 一致，单次直出上限略超 `budget.max_output_bytes`，且 `fragments.budget = replace(budget, max_overlay_count=2)` 保持 `max_output_bytes` 不变，首轮与二轮均稳定走分片路径）；零断言改动（主控裁决 `msg_77ab0fc18515`：选项 B 纯测试夹具对齐，非生产缺陷）。
   6. **`apps/api/tests/test_material_tag_navigation.py`（1 项，`Backend (4/4)`）**：
      - **根因**：`test_selected_material_assistant_rejects_credentials_in_user_message`（第 189-191 行）monkeypatch `_workspace_settings_for` 返回的 `SimpleNamespace(effective_llm_api_key="synthetic-secret-123")` 缺少 `home_plan_http_adapter.py:56-57` 读取的 `effective_llm_provider` 与 `effective_llm_model` 属性。
      - **修法**：仅为该局部 `SimpleNamespace` 补充 `effective_llm_provider="deepseek", effective_llm_model="deepseek-chat"`，保留第 205-207 行 422 拦截、`密钥或口令` 与 `called is False` 断言零改动。
@@ -91,18 +91,18 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] `uv run --directory apps/api --locked python -m pytest -q tests/test_media_canvas_acceptance.py tests/test_video_track_picture_output.py tests/test_timed_subtitle_render_input.py tests/test_source_revision_recovery.py tests/test_creation_render_specification.py tests/test_material_tag_navigation.py` 全绿（`0 failed`，含新增 2 条 `sys.platform = "linux"` 本地验证单测）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] `uv run --directory apps/api --locked python -m pytest -q tests/test_media_canvas_acceptance.py tests/test_video_track_picture_output.py tests/test_timed_subtitle_render_input.py tests/test_source_revision_recovery.py tests/test_creation_render_specification.py tests/test_material_tag_navigation.py` 全绿（实测 `106 passed in 35.12s`，`0 failed`，含新增 2 条 `sys.platform = "linux"` 本地验证单测）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过（`[check-docs] 检查通过 ✓`）
+- [x] `git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
+- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：6 个测试文件均为纯测试改动（零 `apps/api/app/` 生产代码改动、既有断言零改动）；`test_media_canvas_acceptance.py` 与 `test_video_track_picture_output.py` 新增 `_PortableRenderProbe(HostResourceProbe)`，仅在 `sys.platform != "darwin"` 时选用（`admit` 复用真实 `CpuRenderBudget.exceeds_picture_limits`、超限返回 `declared_resources_exceed_budget`；`continue_unit`/`released` 返回 `True`；`scene_runtime_limits` 复用 `super()` 保留进程/内存上限、仅置 `cpu_policy=None`），macOS 保持原样 `HostResourceProbe`，并各补 1 条 `monkeypatch.setattr(sys, "platform", "linux")` 双向单测；`test_timed_subtitle_render_input.py` 移除伪造 FFmpeg 回调内 sidecar 读取，改为 `render(...)` 返回后读取 `(tmp_path / 'job' / 'subtitles.srt')`；`test_source_revision_recovery.py` 增加 `monkeypatch` 参数并 stub `probe_export_hardware`/`probe_original_video_copy`，`fragment_facts()` 补 `budget=_render_budget()` 与 `cpu_render_limits=CpuRenderLimits(_render_budget().max_output_bytes + 1, 1, 60)`；`test_creation_render_specification.py` 补 `probe_export_hardware` stub、`audio_mix_facts` 与 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, budget.max_threads, budget.max_timeout_seconds)`；`test_material_tag_navigation.py` 为局部 `SimpleNamespace` 补 `effective_llm_provider="deepseek", effective_llm_model="deepseek-chat"`。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据（施工方本机 macOS 自检，耗时以 pytest 自报为准）：施工方自检耗时 `35.12s`（6 个测试文件 `106 passed in 35.12s`、`0 failed`，含新增 2 条 `sys.platform = "linux"` 双向验证单测）；`uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`；`corepack pnpm run check:docs` 输出 `[check-docs] 检查通过 ✓`；受保护路径 `git diff --name-only origin/main` 为空、`git status --short` 仅含授权测试文件与施工单。注：Linux 云端 CI 分片（`Backend (3/4)`、`Backend (4/4)`）未在施工方自检中执行。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试夹具对齐，无生产持久化变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
@@ -111,5 +111,12 @@ verify_commands:
 ### 验证命令与结果
 
 ```text
-待执行
+$ uv run --directory apps/api --locked python -m pytest -q tests/test_media_canvas_acceptance.py tests/test_video_track_picture_output.py tests/test_timed_subtitle_render_input.py tests/test_source_revision_recovery.py tests/test_creation_render_specification.py tests/test_material_tag_navigation.py
+106 passed in 35.12s
+$ uv --directory apps/api tool run ruff==0.15.7 check .
+All checks passed!
+$ corepack pnpm run check:docs
+[check-docs] 检查通过 ✓
+$ git diff --name-only origin/main -- apps/api/app/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/
+(空)
 ```
