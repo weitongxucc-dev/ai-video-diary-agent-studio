@@ -152,4 +152,4 @@ def test_font_query_does_not_supersede_the_same_turn_output_observation(query_fa
     assert reply == answer
     assert preview["observation_review"] is True
     assert _safe_tool_result_summary("read_task_observations", lookup["result"], query_fails) == (
-        "无法读取字体。" if query_fails else "指定字面缺少本次检查的部分字符。")
+        "这次字体查询未完成。" if query_fails else "所选字体无法显示部分文字。")

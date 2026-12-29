@@ -57,14 +57,14 @@ verify_commands:
   5. **`apps/api/tests/test_assistant_business_continuation.py`（1 项，`Backend (4/4)`）**：
      - 第 114 行对齐当前去工程词草稿保存文案 `"修改已保存到草稿，可撤销。"`。
   6. **`apps/api/tests/test_assistant_edit_control_tools.py`（1 项，`Backend (3/4)`）**：
-     - 第 271 行对齐 `transport.ts` 5xx 服务异常文案 `"这一步因服务异常中止。"`（完全保留第 272-273 行 `http_503`、`submission_effect == "unknown"` 与 `len(posts(out)) == 1` 不重放断言）。
+     - 第 271 行对齐 `transport.ts` 5xx 服务异常文案 `"这一步因服务异常中止。"`；第 272 行对齐 `1b6d7547` 后的 5xx 契约（`AGENTS.md` 架构红线 #3：不得把 5xx 包装为 `unknown`）：`transport.ts:403-409` 输出 `error: "server_error"`（不含 `submission_effect`），再由 `runtime.ts:73` 为 `BusinessRequestError` 补写 `submission_effect: "rejected"`（`test_assistant_business_failure_receipts.py:136-137,146,158-161` 锁定 transport 输出 `server_error` 且无 `submission_effect`；主控 2026-12-29 批准），断言 `failure["error"] == "server_error"` 且 `failure["submission_effect"] == "rejected"`，完整保留 `not out["steps"][0]["ok"] and not out["steps"][1]["ok"]` 与 `len(posts(out)) == 1` 不重放断言。
   7. **`apps/api/tests/test_pi_instruction_closure.py`（1 项，`Backend (3/4)`）**：
      - 第 305 行对齐 `projection.py:80-81` 与 `AGENTS.md` 红线 #4（严禁普通界面暴露 `DEVICE_CPU_RENDER_BYTES_PER_PIXEL` 工程变量名），改为断言 `summary == "这台电脑还没准备好，导出没有开始。"` 且 `"DEVICE_CPU_RENDER_BYTES_PER_PIXEL" not in summary`、`"/private/" not in summary`、`"secret-token" not in summary`。
   8. **`apps/api/tests/test_agent_planning_contract.py`（1 项，`Backend (4/4)`）**：
      - 第 12 行对齐 `apps/api/app/assistant/catalogue.py:24`（`dcc933af` 引入口播精剪后 `task_edit` 头部为 `("run_semantic_trim", "build_compact_speech_document", "record_input_understanding", ...)`），改为断言 `ASSISTANT_BUSINESS_TOOLS["task_edit"][:3] == ("run_semantic_trim", "build_compact_speech_document", "record_input_understanding")`，保留其余跨阶段工具与隔离断言零改动。
   9. **`apps/api/tests/test_assistant_pi.py`（仅以下 4 条目标，`Backend (3/4)`）**：
-     - 第 410 行：对齐 `label: "查看当前作品"`、`activity_label: "正在查看当前作品"`；
-     - 第 542 行：对齐 `"已按你的要求采用文案，尚未生成成片。"`；
+     - 第 410 行：对齐 `label: "查看当前作品"`、`activity_label: "正在查看当前作品"`；同函数 `test_pi_stream_projects_only_text_and_safe_business_tool_status` 的 `ended` 事件同步对齐 `label: "查看当前作品"`、`activity_label: "这一步已完成"`、`summary: "已查看当前作品和选中的内容。"`（对齐 `catalogue.py:98` 与 `projection.py:186,727`；主控 2026-12-29 批准）；
+     - 第 542 行：对齐 `"已按你的要求采用文案，尚未生成成片。"`；同函数第 544 行失败分支旧文案 `"这一步没有完成"` 同步对齐 `projection.py:90` 的 `"这一步没完成。"`（主控 2026-12-29 批准）；
      - 第 827 行：对齐 `projection.py:67` `"成片检查已安排，还没有结果。"`（保留不宣称视觉检查通过的反例断言）；
      - 第 857 行：对齐 `projection.py:64` `stale` 分支 `"之前的检查不再适用，请重新检查当前成片。"`（保留不冒称新安排的反例断言）。
      - **严禁触碰** `test_assistant_pi.py` 中无关的 `test_background_goal_turn_persists_the_same_finite_compaction_diagnostic`（留待第 4 波单独核实）。
@@ -105,26 +105,46 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] 第 1 条 `pytest` 命令（8 个完整测试文件）全绿（`0 failed`）
-- [ ] 第 2 条精确节点 `pytest` 命令（`test_assistant_pi.py` 4 个目标函数）全绿（`0 failed`）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/api/agent_tools/ apps/api/agent_runtime/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] 第 1 条 `pytest` 命令（8 个完整测试文件）全绿（`0 failed`）
+- [x] 第 2 条精确节点 `pytest` 命令（`test_assistant_pi.py` 4 个目标函数）全绿（`0 failed`）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/ apps/api/agent_tools/ apps/api/agent_runtime/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。第 1 轮主控宿主机 4 项硬门禁已实测通过（见下「验证命令与结果」）；第 2 轮返工后待主控宿主机复跑硬门禁并同步更新验收勾选与证据口径。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试对齐，无生产持久化变更）：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `56 → 35`）：
+- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：9 个测试文件 21 条目标断言逐项对齐现行生产文案与契约（`projection.py:61-90` 媒体状态/字体/素材/导出文案、`catalogue.py:24,98` 工具目录与标签、`schemas.ts:11-38` 紧凑 Schema、`transport.ts:403-409` + `test_assistant_business_failure_receipts.py:136-137,146,158-161` 输出 `server_error`（无 `submission_effect`）且由 `runtime.ts:73` 补写 `submission_effect: "rejected"`、`result_projection.py`）；零生产代码改动，受保护路径 `git diff --name-only origin/main` 为空；经主控 2026-12-29 绿灯批准同步 3 处补充对齐：`test_assistant_edit_control_tools.py:272` 5xx 契约 `server_error`/`rejected`、`test_assistant_pi.py:544` 失败分支 `这一步没完成。`、`test_pi_stream_projects_only_text_and_safe_business_tool_status` 的 ended 事件（`查看当前作品` / `这一步已完成` / `已查看当前作品和选中的内容。`）；第 2 轮按 Tab 2 首轮 QA 裁决在 `test_assistant_typed_tools.py:250` 补 `assert len(rate["anyOf"]) == 2`，防止 `anyOf` 多出无界或非数值分支仍误通过。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：第 1 轮施工方本地自检实跑施工单 4 条 `verify_commands`（verify 1 `201 passed in 43.93s`、verify 2 `7 passed in 0.10s`、ruff `All checks passed!`、check:docs `[check-docs] 检查通过 ✓`）；第 1 轮主控宿主机 4 项硬门禁实测（主控回传，均 `exit=0`）：verify1 `201 passed in 50.04s`（`elapsed=54.28s`）、verify2 `7 passed in 0.07s`（`elapsed=3.58s`）、ruff `All checks passed!`、check:docs `[check-docs] 检查通过 ✓`；第 2 轮返工后施工方本地自检（待主控宿主机第 2 轮复跑）：`uv run --directory apps/api --locked python -m pytest -q tests/test_assistant_typed_tools.py` `60 passed in 20.75s`（`elapsed=28.16s`，`exit=0`）、ruff `All checks passed!`（`elapsed=0.59s`，`exit=0`）、check:docs `[check-docs] 检查通过 ✓`（回填前自检 `elapsed=0.86s`，`exit=0`；回填施工单后最终复跑仍 `exit=0`）；其中测试直接调用真实 Python 投影/宿主函数与 Node/QuickJS 工具夹具（HTTP 为合成夹具）。
+- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：未验证，纯测试对齐，未做桌面/手机真人交互。
+- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试对齐，无生产持久化变更）：未验证，仅离线测试对齐，无生产持久化变更。
+- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：未验证，纯测试对齐，无真实端到端产物。
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `56 → 35`）：未验证，第 1 轮主控宿主机 4 项硬门禁已通过；第 2 轮返工后待主控宿主机复跑硬门禁、Tab 2 第 2 轮只读复审与云端 CI `Backend (3/4)`、`Backend (4/4)` 全量分片差分确认 `56 → 35`。
 
 ### 验证命令与结果
 
 ```text
-待执行
+# 第 1 轮主控宿主机 4 项硬门禁实测（主控回传，均 exit=0）
+1) verify1（8 个测试文件）：201 passed in 50.04s（elapsed=54.28s）
+2) verify2（test_assistant_pi.py 4 个精确节点）：7 passed in 0.07s（elapsed=3.58s）
+3) uv --directory apps/api tool run ruff==0.15.7 check .：All checks passed!
+4) corepack pnpm run check:docs：[check-docs] 检查通过 ✓
+
+# 第 1 轮施工方本地自检（历史记录）
+1) verify1（8 个测试文件）：201 passed in 43.93s
+2) verify2（4 个精确节点）：7 passed in 0.10s
+3) ruff：All checks passed!
+4) check:docs：[check-docs] 检查通过 ✓
+
+# 第 2 轮返工后施工方本地自检（待主控宿主机第 2 轮复跑）
+1) uv run --directory apps/api --locked python -m pytest -q tests/test_assistant_typed_tools.py
+   60 passed in 20.75s（elapsed=28.16s，exit=0）
+2) uv --directory apps/api tool run ruff==0.15.7 check .
+   All checks passed!（elapsed=0.59s，exit=0）
+3) corepack pnpm run check:docs
+   [check-docs] 检查通过 ✓（回填前自检 elapsed=0.86s，exit=0；回填施工单后最终复跑 exit=0）
+4) git status --short
+   仅授权文件发生改动：apps/api/tests/test_assistant_typed_tools.py 与 docs/specs/active/016-a2i-copy-and-schema-contract-alignment.md 为本轮增量（工作树另保留第 1 轮 8 个授权测试文件与施工单的未提交改动），无未跟踪文件；受保护路径 git diff --name-only origin/main 为空
 ```

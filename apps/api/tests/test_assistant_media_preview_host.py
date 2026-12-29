@@ -41,11 +41,11 @@ def test_media_job_state_overrides_model_success_claim_and_preserves_receipt(sta
     reply, result = project_event_fixture(events(details))
     assert result == {"kind":"media_job","media_job":job}
     if status in {'queued', 'running'}:
-        assert '预览尚未完成' in reply
+        assert '正在准备预览' in reply and '完成后可以查看并决定是否采用' in reply
     elif status == 'interrupted':
-        assert '未成功完成' in reply
+        assert '素材处理未完成' in reply
     else:
-        assert '已回读' in reply and '采用关系' in reply
+        assert '素材处理已完成' in reply and '成片已完成' not in reply
     assert "修改已应用" not in reply and "预览已完成" not in reply
     assert pi._safe_tool_result_summary("preview_typed_edit", {"details":details}, False) == reply
 
@@ -93,7 +93,7 @@ def test_run_task_turn_returns_media_job_without_restarting_model(monkeypatch, t
     )
     assert len(calls) == 1
     assert result == {"kind":"media_job","media_job":job,"session_id":calls[0]["sessionId"]}
-    assert "已安排，预览尚未完成" in reply
+    assert "正在准备预览" in reply and "完成后可以查看并决定是否采用" in reply
     prompt = calls[0]["systemPrompt"]
     assert "未知结果先查原请求" in prompt
     assert "相同失败不重放" in prompt and "无进展不盲循环" in prompt

@@ -307,7 +307,8 @@ def test_library_tool_failure_cannot_settle_as_a_successful_material_answer(tool
 
 def test_library_tool_summary_uses_actual_counts_and_never_claims_ocr_is_ready():
     summary = _safe_tool_result_summary("read_material_library_status", {"details": {"total_count": 151, "analysis_counts": {"ready": 1}}}, False)
-    assert "151" in summary and "转写和OCR需另看分项" in summary
+    assert "151" in summary
+    assert "OCR" not in summary and "就绪" not in summary
     assert "成功" not in _safe_tool_result_summary("search_material_library", {}, True)
 
 
