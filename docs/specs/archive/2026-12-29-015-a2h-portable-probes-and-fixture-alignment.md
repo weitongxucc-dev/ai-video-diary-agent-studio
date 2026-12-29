@@ -29,6 +29,8 @@ verify_commands:
 
 # 施工单 015（A2h）— 非 Darwin 便携探针与 6 文件夹具对齐（后端红叉 `75 → 56`）
 
+> **状态：已合入并归档（PR #535，合并提交 `0c556bd3`）** — 分支 `weitongxucc-dev/015-a2h-probes`，代码提交 `2af461e5`。Tab 1 `claude` 施工（零生产代码改动、317 条既有断言与 16 处 `pytest` 检查未变；中途经主控 `msg_77ab0fc18515` 裁决批准 `test_creation_render_specification.py:388` 夹具对齐并回写正文）→ 主控宿主机 3 条硬门禁全绿（`106 passed in 32.96s`、`ruff`、`check:docs`）→ Tab 2 `codex` 只读审查 `PASS WITH NOTES`（0 阻断项，本归档已收口第 102 行将来时措辞与 `35.12s` / `32.96s` 耗时分列）；云端 Run `52502220707` 中 **7/9 项全绿**（含 `CI/Frontend` 8m34s 一次直通），后端 5 分片 JUnit 差分（对比 PR #534 Run `52078662676`）：`Backend native macOS` 保持 `0/369`、`Backend (1/4)` 保持 `0/416`、`Backend (2/4)` 保持 `0/719`、`Backend (3/4)` `30/3020 → 24/3020`（`-6 / +0`）、`Backend (4/4)` `45/3142 → 32/3144`（`-13 / +0`，含新增 2 条 `sys.platform = "linux"` 双向单测），总计 **`75/7666 → 56/7668`**（净降 `-19`，新增失败 `0`）。
+
 > 本单是冲刺 `9/9` 全绿的**第 1 波**，**零生产代码改动、零削弱任何断言或守卫**，覆盖 6 个测试文件中的 **19 条**失败（`Backend (3/4)` 6 条、`Backend (4/4)` 13 条）。预期使后端总失败数从 `75/7666` 降至 **`56/7666`**（`Backend (3/4)` `30 → 24`，`Backend (4/4)` `45 → 32`），三大已绿分片保持 `0 failed`。
 
 ## 目标
@@ -99,20 +101,20 @@ verify_commands:
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单已由主控在宿主机完成 3 条硬门禁实跑，并经 Tab 2 `codex` 只读审查（`PASS WITH NOTES`）与 PR #535 云端 CI（Run `52502220707`）全量 5 分片 JUnit 差分核验。
 
 - [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：6 个测试文件均为纯测试改动（零 `apps/api/app/` 生产代码改动、既有断言零改动）；`test_media_canvas_acceptance.py` 与 `test_video_track_picture_output.py` 新增 `_PortableRenderProbe(HostResourceProbe)`，仅在 `sys.platform != "darwin"` 时选用（`admit` 复用真实 `CpuRenderBudget.exceeds_picture_limits`、超限返回 `declared_resources_exceed_budget`；`continue_unit`/`released` 返回 `True`；`scene_runtime_limits` 复用 `super()` 保留进程/内存上限、仅置 `cpu_policy=None`），macOS 保持原样 `HostResourceProbe`，并各补 1 条 `monkeypatch.setattr(sys, "platform", "linux")` 双向单测；`test_timed_subtitle_render_input.py` 移除伪造 FFmpeg 回调内 sidecar 读取，改为 `render(...)` 返回后读取 `(tmp_path / 'job' / 'subtitles.srt')`；`test_source_revision_recovery.py` 增加 `monkeypatch` 参数并 stub `probe_export_hardware`/`probe_original_video_copy`，`fragment_facts()` 补 `budget=_render_budget()` 与 `cpu_render_limits=CpuRenderLimits(_render_budget().max_output_bytes + 1, 1, 60)`；`test_creation_render_specification.py` 补 `probe_export_hardware` stub、`audio_mix_facts` 与 `cpu_render_limits=CpuRenderLimits(budget.max_output_bytes + 1, budget.max_threads, budget.max_timeout_seconds)`；`test_material_tag_navigation.py` 为局部 `SimpleNamespace` 补 `effective_llm_provider="deepseek", effective_llm_model="deepseek-chat"`。
-- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据（施工方本机 macOS 自检，耗时以 pytest 自报为准）：施工方自检耗时 `35.12s`（6 个测试文件 `106 passed in 35.12s`、`0 failed`，含新增 2 条 `sys.platform = "linux"` 双向验证单测）；`uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`；`corepack pnpm run check:docs` 输出 `[check-docs] 检查通过 ✓`；受保护路径 `git diff --name-only origin/main` 为空、`git status --short` 仅含授权测试文件与施工单。注：Linux 云端 CI 分片（`Backend (3/4)`、`Backend (4/4)`）未在施工方自检中执行。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：施工方 `claude` 本机 macOS 自检 `106 passed in 35.12s`（`0 failed`）；主控宿主机硬门禁复跑 `106 passed in 32.96s`（`0 failed`，含新增 2 条 `sys.platform = "linux"` 双向验证单测）；`uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`；`corepack pnpm run check:docs` 输出 `[check-docs] 检查通过 ✓`；受保护路径 `git diff --name-only origin/main` 为空、`git status --short` 仅含授权测试文件与施工单。云端 Linux CI 分片实测见 PR #535 Run `52502220707`（`Backend (3/4)` `30 → 24`、`Backend (4/4)` `45 → 32`）。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试夹具对齐，无生产持久化变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `75 → 56`）：
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：留空——已完成宿主机硬门禁、跨引擎只读 QA 与云端 CI 全量 5 分片 JUnit 差分（`75/7666 → 56/7668`，`-19 / +0`），因属纯离线测试夹具与便携适配对齐，无真实交互/持久化/真实产物端到端验收。
 
 ### 验证命令与结果
 
 ```text
 $ uv run --directory apps/api --locked python -m pytest -q tests/test_media_canvas_acceptance.py tests/test_video_track_picture_output.py tests/test_timed_subtitle_render_input.py tests/test_source_revision_recovery.py tests/test_creation_render_specification.py tests/test_material_tag_navigation.py
-106 passed in 35.12s
+106 passed in 35.12s（施工方 claude 自检）；106 passed in 32.96s（主控宿主机硬门禁复跑）
 $ uv --directory apps/api tool run ruff==0.15.7 check .
 All checks passed!
 $ corepack pnpm run check:docs
