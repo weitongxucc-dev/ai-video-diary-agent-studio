@@ -6,7 +6,9 @@ from hashlib import sha256
 import json
 import shutil
 import subprocess
+import sys
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -18,7 +20,7 @@ from app.conversation_repository import ConversationRepository
 from app.creation.render_result_provenance import rendered_version_provenance
 from app.creation.source_task_use_case import EvidenceCut, EvidenceSourceTaskCommand, SourceTaskUseCase
 from app.creation_execution import CreationJobUnitExecutor, submit_creation_stage
-from app.host_resource_probes import CpuRenderBudget, HostBudget, HostResourceProbe
+from app.host_resource_probes import CpuRenderBudget, HostBudget, HostResourceDecision, HostResourceProbe
 from app.materials.contracts import MaterialAsset, MaterialSegment
 from app.video_jobs import VideoJobRunner
 from test_creation_execution import _render_version_fixture
@@ -32,6 +34,24 @@ SOURCES = (
     ('square', 'blue', '120x120', '60'),
 )
 CUT_ENDS_MS = (470, 540, 590)
+
+
+class _PortableRenderProbe(HostResourceProbe):
+    def admit(self, request):
+        if self.budget.cpu_render.exceeds_picture_limits(request.resources, request.resources["timeout_seconds"]):
+            return HostResourceDecision(False, dict(request.resources), {}, "declared_resources_exceed_budget")
+        return HostResourceDecision(True, dict(request.resources), {}, None)
+
+    def continue_unit(self, grant):
+        return True
+
+    def released(self, grant):
+        return True
+
+    def scene_runtime_limits(self, grant, *, purpose=None):
+        # Keep the grant's process and memory limits without Darwin scheduling.
+        limits = super().scene_runtime_limits(grant, purpose=purpose)
+        return replace(limits, cpu_policy=None) if limits is not None else None
 
 
 def ffmpeg(*arguments):
@@ -132,7 +152,8 @@ def test_mixed_canvas_through_formal_render(tmp_path, monkeypatch, record_proper
     render_budget = CpuRenderBudget(10, pixel_seconds - 1 if rejection == 'pixels' else pixel_seconds,
         *profile_size, 8_000_000, 4, 0, 8_000_000, 1, 60, 512*1024**2, 64*1024**2, 16,
         running_cpu_policy=_render_budget().running_cpu_policy)
-    scheduler.resources = HostResourceProbe(repo.database_path, disk_paths=(tmp_path,),
+    scheduler.resources = (HostResourceProbe if sys.platform == "darwin" else _PortableRenderProbe)(
+        repo.database_path, disk_paths=(tmp_path,),
         budget=HostBudget(100, 1, 2**63, 0, 2**63, 8_000_000, sample_seconds=.01, cpu_render=render_budget),
         memory_monitor=IsolatedMemoryMonitor())
     try:
@@ -198,3 +219,52 @@ def test_mixed_canvas_through_formal_render(tmp_path, monkeypatch, record_proper
             'rgb':samples, 'sha256':digest}))
     finally:
         scheduler.close()
+
+
+def test_portable_render_probe_admits_linux_canvas_rejects_limits_and_keeps_runtime_caps(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    probe_class = HostResourceProbe if sys.platform == "darwin" else _PortableRenderProbe
+    assert probe_class is _PortableRenderProbe
+    total = sum(CUT_ENDS_MS) / 1000
+
+    def probe_for(profile_size, pixel_seconds):
+        budget = CpuRenderBudget(10, pixel_seconds, *profile_size, 8_000_000, 4, 0, 8_000_000,
+            1, 60, 512*1024**2, 64*1024**2, 16, running_cpu_policy=_render_budget().running_cpu_policy)
+        probe = probe_class(tmp_path / "studio.sqlite", disk_paths=(tmp_path,),
+            budget=HostBudget(100, 1, 2**63, 0, 2**63, 8_000_000, sample_seconds=.01, cpu_render=budget),
+            memory_monitor=IsolatedMemoryMonitor())
+        return probe, budget
+
+    def resources_for(canvas):
+        return dict(kind="creation_render", execution_mode="cpu_ffmpeg", duration_seconds=total,
+            width_px=canvas[0], height_px=canvas[1], max_output_bytes=8_000_000, threads=1,
+            timeout_seconds=60, video_only=True, input_bytes=10_000, clip_count=3, overlay_count=0)
+
+    canvas, profile_size = (1080, 1920), (1920, 1080)
+    probe, budget = probe_for(profile_size, int(canvas[0] * canvas[1] * total))
+    allowed = resources_for(canvas)
+    decision = probe.admit(SimpleNamespace(resources=allowed))
+    assert decision == HostResourceDecision(True, allowed, {}, None)
+    assert decision.declared is not allowed
+    assert probe.continue_unit(SimpleNamespace()) is True
+    assert probe.released(SimpleNamespace()) is True
+    monkeypatch.setattr(probe, "_grant_resources", lambda _grant: allowed)
+    limits = probe.scene_runtime_limits(SimpleNamespace())
+    assert limits.max_process_rss_bytes == budget.additional_memory_bytes == 512*1024**2
+    assert limits.max_process_threads == budget.max_process_threads == 16
+    assert limits.min_host_available_memory_bytes == 1
+    assert limits.sample_seconds == .01
+    assert limits.collect_cpu is True
+    assert limits.cpu_policy is None
+
+    long_edge, _ = probe_for((1800, 1080), int(1920 * 1080 * total))
+    rejected_edge = long_edge.admit(SimpleNamespace(resources=resources_for((1920, 1080))))
+    assert rejected_edge.verdict is False
+    assert rejected_edge.reason == "declared_resources_exceed_budget"
+    assert "declared_resources_exceed_budget" in json.dumps(rejected_edge.diagnostic_payload())
+    square = (1080, 1080)
+    pixels, _ = probe_for(profile_size, int(square[0] * square[1] * total) - 1)
+    rejected_pixels = pixels.admit(SimpleNamespace(resources=resources_for(square)))
+    assert rejected_pixels.verdict is False
+    assert rejected_pixels.reason == "declared_resources_exceed_budget"
+    assert "declared_resources_exceed_budget" in json.dumps(rejected_pixels.diagnostic_payload())

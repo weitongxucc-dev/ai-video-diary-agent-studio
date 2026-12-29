@@ -187,7 +187,8 @@ def test_selected_material_assistant_rejects_credentials_in_user_message(tag_cli
     conversation = create_material_conversation(tag_client.client, tag_client.headers, asset_id)
     monkeypatch.setattr(
         main_module, "_workspace_settings_for",
-        lambda _workspace_id: SimpleNamespace(effective_llm_api_key="synthetic-secret-123"),
+        lambda _workspace_id: SimpleNamespace(effective_llm_api_key="synthetic-secret-123",
+            effective_llm_provider="deepseek", effective_llm_model="deepseek-chat"),
     )
     called = False
 
