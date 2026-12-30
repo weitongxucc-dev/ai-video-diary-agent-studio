@@ -35,7 +35,9 @@ verify_commands:
 
 # 施工单 016（A2i）— 对齐 21 条去工程词文案、紧凑 Schema 与工具目录契约测试（后端红叉 `56 → 35`）
 
-> 本单是冲刺 `9/9` 全绿的**第 2 波**，**零生产代码改动、零削弱任何安全/脱敏/幂等/不虚报成功断言**，覆盖 9 个测试文件中的 **21 条**失败（`Backend (3/4)` 7 条、`Backend (4/4)` 14 条）。其中 16 条为早期去工程词文案润色后旧测试锁死老文案导致的漂移，5 条为 `typedEditSchema` 紧凑折叠（`schemas.ts:32-38`）与口播精剪工具注册（`catalogue.py:24`）后的正常契约演进。预期使后端总失败数从 `56/7668` 降至 **`35/7668`**（`Backend (3/4)` `24 → 17`，`Backend (4/4)` `32 → 18`），三大已绿分片保持 `0 failed`。
+> **状态：已合入并归档（PR #536，合并提交 `bc7a5bbe`）** — 分支 `weitongxucc-dev/016-a2i-copy-schema`，代码提交 `b2e949d1`。Tab 1 `claude` 施工（零生产代码改动、零削弱断言；中途经主控 `msg_b08e85c0315f` 批准 3 处补充对齐）→ 第 1 轮 Tab 2 `codex` 只读 QA 裁决 `BLOCK`（检出 `test_assistant_typed_tools.py:249` 缺少 `len(rate["anyOf"]) == 2`）→ Tab 1 就地补齐并收口文书 → 第 2 轮主控宿主机 4 项硬门禁全绿（`verify1` `201 passed in 84.30s` / `elapsed=96.42s`、`verify2` `7 passed in 0.12s` / `elapsed=6.53s`、`ruff` `0.18s`、`check:docs` `0.57s`）→ 第 2 轮 Tab 2 `codex` 只读审查 `PASS WITH NOTES`（0 阻断项，本归档已收口 `:250 → :249` 行号与第 2 轮门禁/复审状态）；云端 Run `52510822201` 中 **7/9 项全绿**（含 `CI/Frontend` 11m47s 一次直通、`CI/Backend native macOS` 排队超时重跑 Job `162455877579` 后 7m0s 全绿 `0/369`），后端 5 分片完整 JUnit 差分（对比 PR #535 Run `52502220707`）：`Backend native macOS` 保持 `0/369`、`Backend (1/4)` 保持 `0/416`、`Backend (2/4)` 保持 `0/719`、`Backend (3/4)` `24/3020 → 18/3020`（`-6 / +0`）、`Backend (4/4)` `32/3134 → 17/3134`（`-15 / +0`），总计 **`56/7658 → 35/7658`**（净降 `-21`，新增失败 `0`）。
+
+> 本单是冲刺 `9/9` 全绿的**第 2 波**，**零生产代码改动、零削弱任何安全/脱敏/幂等/不虚报成功断言**，覆盖 9 个测试文件中的 **21 条**失败（云端实际分布 `Backend (3/4)` 6 条、`Backend (4/4)` 15 条；立项预估 `7 / 14`）。其中 16 条为早期去工程词文案润色后旧测试锁死老文案导致的漂移，5 条为 `typedEditSchema` 紧凑折叠（`schemas.ts:32-38`）与口播精剪工具注册（`catalogue.py:24`）后的正常契约演进。后端总失败数已从 `56/7658` 降至 **`35/7658`**（`Backend (3/4)` `24 → 18`，`Backend (4/4)` `32 → 17`），三大已绿分片保持 `0 failed`。
 
 ## 目标
 
@@ -114,14 +116,14 @@ verify_commands:
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。第 1 轮主控宿主机 4 项硬门禁已实测通过（见下「验证命令与结果」）；第 2 轮返工后待主控宿主机复跑硬门禁并同步更新验收勾选与证据口径。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。第 2 轮主控宿主机 4 项硬门禁、Tab 2 只读复审（`PASS WITH NOTES`）与云端 CI 5 分片 JUnit 差分（`56/7658 → 35/7658`，`-21 / +0`）均已完成；PR #536 已合入 `main`（`bc7a5bbe`）。
 
-- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：9 个测试文件 21 条目标断言逐项对齐现行生产文案与契约（`projection.py:61-90` 媒体状态/字体/素材/导出文案、`catalogue.py:24,98` 工具目录与标签、`schemas.ts:11-38` 紧凑 Schema、`transport.ts:403-409` + `test_assistant_business_failure_receipts.py:136-137,146,158-161` 输出 `server_error`（无 `submission_effect`）且由 `runtime.ts:73` 补写 `submission_effect: "rejected"`、`result_projection.py`）；零生产代码改动，受保护路径 `git diff --name-only origin/main` 为空；经主控 2026-12-29 绿灯批准同步 3 处补充对齐：`test_assistant_edit_control_tools.py:272` 5xx 契约 `server_error`/`rejected`、`test_assistant_pi.py:544` 失败分支 `这一步没完成。`、`test_pi_stream_projects_only_text_and_safe_business_tool_status` 的 ended 事件（`查看当前作品` / `这一步已完成` / `已查看当前作品和选中的内容。`）；第 2 轮按 Tab 2 首轮 QA 裁决在 `test_assistant_typed_tools.py:250` 补 `assert len(rate["anyOf"]) == 2`，防止 `anyOf` 多出无界或非数值分支仍误通过。
-- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：第 1 轮施工方本地自检实跑施工单 4 条 `verify_commands`（verify 1 `201 passed in 43.93s`、verify 2 `7 passed in 0.10s`、ruff `All checks passed!`、check:docs `[check-docs] 检查通过 ✓`）；第 1 轮主控宿主机 4 项硬门禁实测（主控回传，均 `exit=0`）：verify1 `201 passed in 50.04s`（`elapsed=54.28s`）、verify2 `7 passed in 0.07s`（`elapsed=3.58s`）、ruff `All checks passed!`、check:docs `[check-docs] 检查通过 ✓`；第 2 轮返工后施工方本地自检（待主控宿主机第 2 轮复跑）：`uv run --directory apps/api --locked python -m pytest -q tests/test_assistant_typed_tools.py` `60 passed in 20.75s`（`elapsed=28.16s`，`exit=0`）、ruff `All checks passed!`（`elapsed=0.59s`，`exit=0`）、check:docs `[check-docs] 检查通过 ✓`（回填前自检 `elapsed=0.86s`，`exit=0`；回填施工单后最终复跑仍 `exit=0`）；其中测试直接调用真实 Python 投影/宿主函数与 Node/QuickJS 工具夹具（HTTP 为合成夹具）。
+- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：9 个测试文件 21 条目标断言逐项对齐现行生产文案与契约（`projection.py:61-90` 媒体状态/字体/素材/导出文案、`catalogue.py:24,98` 工具目录与标签、`schemas.ts:11-38` 紧凑 Schema、`transport.ts:403-409` + `test_assistant_business_failure_receipts.py:136-137,146,158-161` 输出 `server_error`（无 `submission_effect`）且由 `runtime.ts:73` 补写 `submission_effect: "rejected"`、`result_projection.py`）；零生产代码改动，受保护路径 `git diff --name-only origin/main` 为空；经主控 2026-12-29 绿灯批准同步 3 处补充对齐：`test_assistant_edit_control_tools.py:272` 5xx 契约 `server_error`/`rejected`、`test_assistant_pi.py:544` 失败分支 `这一步没完成。`、`test_pi_stream_projects_only_text_and_safe_business_tool_status` 的 ended 事件（`查看当前作品` / `这一步已完成` / `已查看当前作品和选中的内容。`）；第 2 轮按 Tab 2 首轮 QA 裁决在 `test_assistant_typed_tools.py:249` 补 `assert len(rate["anyOf"]) == 2`，防止 `anyOf` 多出无界或非数值分支仍误通过（Tab 2 第 2 轮内存实证正常与倒序放行，额外无界 `number`/`string`/缺 `null` 在 `:249` 拦截，缺上界在 `:255` 拦截）。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：第 1 轮施工方本地自检实跑施工单 4 条 `verify_commands`（verify 1 `201 passed in 43.93s`、verify 2 `7 passed in 0.10s`、ruff `All checks passed!`、check:docs `[check-docs] 检查通过 ✓`）；第 1 轮主控宿主机 4 项硬门禁实测（均 `exit=0`）：verify1 `201 passed in 50.04s`（`elapsed=54.28s`）、verify2 `7 passed in 0.07s`（`elapsed=3.58s`）、ruff `All checks passed!`（`elapsed=0.13s`）、check:docs `[check-docs] 检查通过 ✓`（`elapsed=0.33s`）；第 2 轮返工后施工方本地自检：`test_assistant_typed_tools.py` `60 passed in 20.75s`（`elapsed=28.16s`，`exit=0`）、ruff `All checks passed!`（`elapsed=0.59s`，`exit=0`）、check:docs `[check-docs] 检查通过 ✓`（`exit=0`）；第 2 轮主控宿主机 4 项硬门禁复跑实测（均 `exit=0`）：verify1 `201 passed in 84.30s (0:01:24)`（`elapsed=96.42s`）、verify2 `7 passed in 0.12s`（`elapsed=6.53s`）、ruff `All checks passed!`（`elapsed=0.18s`）、check:docs `[check-docs] 检查通过 ✓`（`elapsed=0.57s`）；云端 Run `52510822201` 全部 9 项完成（`7/9` 绿灯，`Backend (3/4)` `24 → 18`、`Backend (4/4)` `32 → 17`，总计 `56/7658 → 35/7658`，`-21 / +0`）；其中测试直接调用真实 Python 投影/宿主函数与 Node/QuickJS 工具夹具（HTTP 为合成夹具）。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：未验证，纯测试对齐，未做桌面/手机真人交互。
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试对齐，无生产持久化变更）：未验证，仅离线测试对齐，无生产持久化变更。
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：未验证，纯测试对齐，无真实端到端产物。
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `56 → 35`）：未验证，第 1 轮主控宿主机 4 项硬门禁已通过；第 2 轮返工后待主控宿主机复跑硬门禁、Tab 2 第 2 轮只读复审与云端 CI `Backend (3/4)`、`Backend (4/4)` 全量分片差分确认 `56 → 35`。
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：云端 CI 5 分片 JUnit 差分已实证 `56/7658 → 35/7658`（`-21 / +0`）且 PR #536 已合入 `main`（`bc7a5bbe`）；但本单属纯离线测试对齐，未做真实桌面/手机端到端交互与导出验收，故此项保持未勾选。
 
 ### 验证命令与结果
 
@@ -129,8 +131,8 @@ verify_commands:
 # 第 1 轮主控宿主机 4 项硬门禁实测（主控回传，均 exit=0）
 1) verify1（8 个测试文件）：201 passed in 50.04s（elapsed=54.28s）
 2) verify2（test_assistant_pi.py 4 个精确节点）：7 passed in 0.07s（elapsed=3.58s）
-3) uv --directory apps/api tool run ruff==0.15.7 check .：All checks passed!
-4) corepack pnpm run check:docs：[check-docs] 检查通过 ✓
+3) uv --directory apps/api tool run ruff==0.15.7 check .：All checks passed!（elapsed=0.13s）
+4) corepack pnpm run check:docs：[check-docs] 检查通过 ✓（elapsed=0.33s）
 
 # 第 1 轮施工方本地自检（历史记录）
 1) verify1（8 个测试文件）：201 passed in 43.93s
@@ -138,13 +140,29 @@ verify_commands:
 3) ruff：All checks passed!
 4) check:docs：[check-docs] 检查通过 ✓
 
-# 第 2 轮返工后施工方本地自检（待主控宿主机第 2 轮复跑）
+# 第 2 轮返工后施工方本地自检（历史记录）
 1) uv run --directory apps/api --locked python -m pytest -q tests/test_assistant_typed_tools.py
    60 passed in 20.75s（elapsed=28.16s，exit=0）
 2) uv --directory apps/api tool run ruff==0.15.7 check .
    All checks passed!（elapsed=0.59s，exit=0）
 3) corepack pnpm run check:docs
    [check-docs] 检查通过 ✓（回填前自检 elapsed=0.86s，exit=0；回填施工单后最终复跑 exit=0）
-4) git status --short
-   仅授权文件发生改动：apps/api/tests/test_assistant_typed_tools.py 与 docs/specs/active/016-a2i-copy-and-schema-contract-alignment.md 为本轮增量（工作树另保留第 1 轮 8 个授权测试文件与施工单的未提交改动），无未跟踪文件；受保护路径 git diff --name-only origin/main 为空
+
+# 第 2 轮主控宿主机 4 项硬门禁实测（均 exit=0，受保护路径与未跟踪文件均空）
+1) verify1（8 个测试文件）：201 passed in 84.30s (0:01:24)（elapsed=96.42s）
+2) verify2（test_assistant_pi.py 4 个精确节点）：7 passed in 0.12s（elapsed=6.53s）
+3) uv --directory apps/api tool run ruff==0.15.7 check .：All checks passed!（elapsed=0.18s）
+4) corepack pnpm run check:docs：[check-docs] 检查通过 ✓（elapsed=0.57s）
+
+# 云端 CI Run 52510822201（PR #536，7/9 绿灯，对比 PR #535 基线 56/7658）
+- CI/Frontend: pass (11m47s)
+- CI/Backend lint: pass (9s)
+- CI/Desktop syntax: pass (6s)
+- CI/Docs check: pass (7s)
+- CI/Backend native macOS: 首次排队 15m01s cancelled (steps: [])，单重跑 Job 162455877579 后 pass (7m0s, 0/369)
+- CI/Backend (1/4): pass (9m39s, 0/416)
+- CI/Backend (2/4): pass (12m17s, 0/719)
+- CI/Backend (3/4): 24/3020 -> 18/3020 (elim=6, added=0)
+- CI/Backend (4/4): 32/3134 -> 17/3134 (elim=15, added=0)
+- 合计: 7658 -> 7658 | fails 56 -> 35 (elim=21, added=0)
 ```
