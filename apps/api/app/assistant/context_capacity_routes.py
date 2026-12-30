@@ -97,9 +97,7 @@ def _public_receipt(receipt, local_settings_for, scope):
 
 def build_context_capacity_router(*, conversations_for, owned_conversation, validate_scope, task_access,
                                   require_actor, observed_settings_for, settings_for, connection_access,
-                                  selected_settings_for, local_settings_for):
-    from app.assistant_pi import _run_pi_streaming, _session_control
-
+                                  selected_settings_for, local_settings_for, run_pi_streaming, session_control):
     router = APIRouter(prefix='/api/assistant/conversations/{conversation_id}/context')
 
     def owned(request, conversation_id):
@@ -221,7 +219,7 @@ def build_context_capacity_router(*, conversations_for, owned_conversation, vali
         if not local and (admission is None or admission.policy is None or admission.rate is None):
             raise HTTPException(409, _MESSAGES['not_allowed'])
         binding = {**_binding(settings, selection), 'requires_reservation': not local}
-        lock = _session_control.get(snapshot['session_id'])
+        lock = session_control.get(snapshot['session_id'])
         if not lock.acquire(blocking=False):
             previous = repo.read_context_compaction(**scope, request_id=request_id)
             if previous is not None and previous['request_context']['binding'] == binding:
@@ -259,7 +257,7 @@ def build_context_capacity_router(*, conversations_for, owned_conversation, vali
                                                   admission, event, detailed=True)
 
             try:
-                outcome = run_context_compaction(settings, scope, conversation, receipt, run_process=_run_pi_streaming,
+                outcome = run_context_compaction(settings, scope, conversation, receipt, run_process=run_pi_streaming,
                                                  reserve_model=reserve, attempt_sink=repo.record_model_attempt)
             except (AssistantUnavailable, AssistantStopped, OSError, subprocess.TimeoutExpired):
                 outcome = dict(outcome='unknown', reason='interrupted')

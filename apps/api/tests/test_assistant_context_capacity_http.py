@@ -21,7 +21,7 @@ from app.assistant.model_budget import model_connection_identity
 from app.assistant.runtime_checks import _pi_executable, sdk_module
 from app.assistant.runtime_configuration import _agent_root
 from app.assistant.runtime_context import session_identity
-from app.assistant_pi import run_plan_turn
+from app.assistant_pi import _run_pi_streaming, _session_control, run_plan_turn
 from app.config import Settings
 from app.conversation_repository import ConversationRepository
 from app.llm_connections import resolve_llm_connection
@@ -178,6 +178,7 @@ globalThis.fetch = (request, options) => {{
         return dict(id=None, revision=0, common_expressions=[], banned_words=[], style_preferences={})
 
     app.include_router(build_context_capacity_router(
+        run_pi_streaming=_run_pi_streaming, session_control=_session_control,
         conversations_for=lambda: repo, owned_conversation=owned, validate_scope=lambda *_: None,
         task_access=lambda *_args, **_kwargs: None, require_actor=require_actor,
         observed_settings_for=lambda workspace_id: observed_workspace_settings(workspace_id, base_settings),

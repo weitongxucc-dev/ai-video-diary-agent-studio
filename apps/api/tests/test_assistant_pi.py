@@ -629,21 +629,30 @@ def test_assistant_stream_response_sends_safe_events_then_authoritative_result(m
 
 
 def test_background_goal_turn_persists_the_same_finite_compaction_diagnostic(monkeypatch,tmp_path):
+    from app.assistant.input_delivery import AssistantInputDelivery
+    from app.llm_connections import snapshot_workspace_default
+    from app.workspace_settings import save_workspace_secret
+
     repo=ConversationRepository(tmp_path/'background.sqlite')
+    monkeypatch.setattr(main_module, 'settings', Settings(database_path=str(repo.database_path), llm_goal_budget=None))
+    save_workspace_secret('local', 'llm_api_key', 'fixture-secret-123')
+    settings, binding = snapshot_workspace_default('local', main_module._workspace_settings_for)
     chat=repo.current_or_create('local','member','task','task')
     raw='保留原委托，未知动作先查原请求。'
     draft=repo.save_draft(chat['id'],'local','member',raw,0)
     turn,_=repo.create_turn_idempotent(
         chat['id'],'local','member',raw,'request',draft['draft_version'],
-        request_context={'kind':'task','task_id':'task','context_stage':'montage'})
+        request_context={'kind':'task','task_id':'task','context_stage':'montage','implicit_llm_connection':binding})
     monkeypatch.setattr(main_module,'conversation_repo',repo)
     monkeypatch.setattr(main_module,'assistant_continuation_driver',None)
-    monkeypatch.setattr(main_module,'_workspace_settings_for',lambda _:SimpleNamespace(effective_llm_api_key='fixture-secret-123'))
     task=SimpleNamespace(confirmed_script_id=None,stage='montage')
     monkeypatch.setattr(main_module,'_creation_task_or_404',lambda *_:task)
     monkeypatch.setattr(main_module,'_assistant_turn_scope',lambda *_:('montage',[]))
-    business=SimpleNamespace(native_case=None,original=lambda *_:(None,task,None),native_call=None,input_delivery=lambda _:None)
+    delivery = AssistantInputDelivery(repo, conversation_id=chat['id'], workspace_id='local',
+                                      member_id='member', turn_id=turn['id'])
+    business=SimpleNamespace(native_case=None,original=lambda *_:(None,task,None),native_call=None,input_delivery=lambda _:delivery)
     def run(_settings,**kwargs):
+        assert _settings == settings and _settings.llm_configured
         assert kwargs['message']==raw
         kwargs['on_event']({'type':'context_compaction','status':'cancelled','trigger':'threshold',
             'failure_origin':'host_deadline','limit_seconds':180,'reason':'host截止 fixture-secret-123',

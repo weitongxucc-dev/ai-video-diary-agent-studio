@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import pytest
 
+from assistant_turn_control_fixtures import isolate_assistant_turn_control
 from app.assistant import script_generation_runner as runner
 from app.agent_runs.runtime import run_with_agent_run
 from app.assistant.turn_control import AssistantProcessReleaseError
@@ -51,7 +52,8 @@ def test_generation_runner_keeps_original_action_and_releases_control_without_gr
     assert controls == [("register", record["turn_id"]), ("forget", record["turn_id"])]
 
 
-def test_generation_runner_can_use_agent_run_adapter_for_runtime_receipt(tmp_path, monkeypatch):
+def test_generation_runner_can_use_agent_run_adapter_for_runtime_receipt(tmp_path, monkeypatch, request):
+    isolate_assistant_turn_control(monkeypatch, request)
     record = {"turn_id": str(uuid4()), "conversation_id": str(uuid4()), "task_id": "task",
               "request_id": str(uuid4()), "frozen_input": {"goal": "original requirement"}}
     repository = ProductionRepository(tmp_path / "runtime.sqlite3", tmp_path / "library")

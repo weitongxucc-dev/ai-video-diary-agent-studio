@@ -130,20 +130,20 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] 第 1 条 `pytest` 命令（12 个测试文件，含 3 个禁止修改的边界/契约测试）全绿（`0 failed`）
-- [ ] 第 2 条精确节点 `pytest` 命令（`test_assistant_pi.py` 与 `test_production_foundation.py` 各 1 个目标节点）全绿（`0 failed`）
-- [ ] 第 3 条 `node --test` 命令（SDK 桥与 `agent_runtime` 5 份契约单测）全绿（`0 failed`）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/ apps/api/tests/test_assistant_host_boundaries.py apps/api/tests/test_product_hunt.py apps/api/tests/test_assistant_media_script_consumers.py` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] 第 1 条 `pytest` 命令（12 个测试文件，含 3 个禁止修改的边界/契约测试）全绿（`0 failed`）
+- [x] 第 2 条精确节点 `pytest` 命令（`test_assistant_pi.py` 与 `test_production_foundation.py` 各 1 个目标节点）全绿（`0 failed`）
+- [x] 第 3 条 `node --test` 命令（SDK 桥与 `agent_runtime` 5 份契约单测）全绿（`0 failed`）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/ apps/api/tests/test_assistant_host_boundaries.py apps/api/tests/test_product_hunt.py apps/api/tests/test_assistant_media_script_consumers.py` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行 5 条硬门禁并同步更新验收勾选与证据口径。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
+- [x] `STATIC_WIRING_CONFIRMED` 施工方核对了主程序与测试的上下文路由注入、模板延迟导入、模型配置与预算预检顺序、503 响应脱敏和媒体工具错误分类。受保护路径与 `origin/main` 无差异。
+- [x] `RUNTIME_CALL_CONFIRMED` 施工方自检覆盖原 14 个节点。未配置和预算阻断均返回 422，未构造模型服务或写入连接健康记录。普通 503 保持 `server_error`，显式未提交的合法 503 经脱敏后返回 `not_submitted`。受控助手通过主程序生成草稿，服务失败与恢复、原对话压缩诊断脱敏、存储故障 500 与事务回滚均通过。待主控宿主机门禁复跑。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（离线/合成夹具验证，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（离线 SQLite 测试回滚/落盘，无真实用户库变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（无真实端到端渲染产物）：
@@ -152,5 +152,15 @@ verify_commands:
 ### 验证命令与结果
 
 ```text
-待执行
+施工方自检，基线 origin/main @ 05cc9d51。下列编号对应 verify_commands，耗时含进程启动和退出。
+1. pytest 12 个文件    exit=0  100.890523 s  190 passed, 2 warnings
+2. pytest 两个节点     exit=0    7.547159 s  2 passed
+3. node --test        exit=0   26.093397 s  62 passed, 0 failed
+4. Ruff 0.15.7        exit=0    1.208731 s  All checks passed!
+5. check:docs         exit=0    0.582694 s  74 份活动文档，292 条链接与 131 处锚点通过
+
+补充验证：uv run --directory apps/api --locked python -m pytest -q tests/test_creation_task_script_grounding.py
+exit=0，250 passed，pytest 报告 23.53 s。
+基线合跑复现 13 条失败，另在测试前模拟带截止时间的退出，复现第 14 条 AssistantStopped，隔离后同场景通过。
+新增 1 条 503 双向契约测试。云端总数以实际收集结果为准，尚未验证全量后端零失败与 CI 9/9。
 ```

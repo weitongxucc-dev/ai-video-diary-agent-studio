@@ -3381,7 +3381,7 @@ def test_creation_task_script_generation_confirmation_and_restart_persistence(
     from app.conversation_repository import ConversationRepository
     monkeypatch.setattr(main_module, 'conversation_repo', ConversationRepository(production.database_path))
     monkeypatch.setattr(main_module, 'device_runtime', None)
-    monkeypatch.setattr(main_module, "settings", replace(Settings(), database_path=str(production.database_path)))
+    monkeypatch.setattr(main_module, "settings", Settings(database_path=str(production.database_path), llm_goal_budget=None))
     _configure_workspace_text_service(
         "local",
         provider="custom",
@@ -3412,7 +3412,6 @@ def test_creation_task_script_generation_confirmation_and_restart_persistence(
     import time
     from app.topics import OpenAICompatibleCreationTaskScriptGenerator
     from test_creation_task_topic_provider import _script_review, _review_tool_response
-    import app.assistant.script_generation_runner as runner
 
     def review(request):
         data = json.loads(json.loads(request.content)['messages'][1]['content'])
@@ -3437,7 +3436,7 @@ def test_creation_task_script_generation_confirmation_and_restart_persistence(
             script_calls.append(result['value'])
         return '本轮工具调用已结束。', None
 
-    monkeypatch.setattr(runner, 'run_task_turn', controlled_agent)
+    monkeypatch.setattr(main_module, 'run_task_turn', controlled_agent)
     monkeypatch.setattr(
         main_module,
         "_creation_task_topic_generator_for",

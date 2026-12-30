@@ -269,7 +269,8 @@ class ScriptDraftUseCase:
         try:
             self.check_draft(script_input, candidate)
         except CreationTaskScriptGenerationError as exc:
-            prevalidation = exc.code in {"input_invalid", "language_unavailable", "route_configuration_invalid", "response_schema_invalid"}
+            service_blocked = exc.code in {"route_configuration_invalid", "model_budget_blocked"}
+            prevalidation = service_blocked or exc.code in {"input_invalid", "language_unavailable", "response_schema_invalid"}
             content_failure = exc.code in {"script_fact_unsupported", "script_goal_conflict"}
             if not prevalidation:
                 reachable = content_failure or exc.code == "script_review_invalid"
@@ -281,7 +282,7 @@ class ScriptDraftUseCase:
                 error=exc.code, reason=exc.reason, impact="本轮修订未保存，原有草稿和任务保持原样。",
                 submission_effect="rejected",
                 repair_action=("请核对文案段落、资料引用和方案时长，修改后再提交。"
-                    if prevalidation and exc.code != "route_configuration_invalid" else exc.repair_action),
+                    if prevalidation and not service_blocked else exc.repair_action),
                 retryable=exc.retryable, reason_code=exc.reason_code, section_index=exc.section_index,
                 candidate_section_index=exc.candidate_section_index, candidate_field=exc.candidate_field,
                 candidate_fragment_index=exc.candidate_fragment_index,

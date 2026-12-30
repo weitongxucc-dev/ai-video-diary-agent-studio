@@ -1,5 +1,5 @@
 from app.content_identity_http import ContentIdentityHttpAdapter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from uuid import uuid4
 from types import SimpleNamespace
@@ -149,6 +149,17 @@ def test_library_patch_without_configured_model_keeps_original_and_recoverable_r
     assert result.status_code == 200, result.text
     assert result.json()["status"] == "failed"
     assert result.json()["submitted_input"]["sections"][0]["content"] == section["content"]
+
+    configured = replace(unconfigured, llm_api_key="fixture-key", llm_api_key_provider="minimax")
+    assert configured.llm_configured
+    monkeypatch.setattr(main, "_workspace_settings_for", lambda _: configured)
+    blocked = client.patch(f"/api/creation-tasks/{task_id}/scripts/{script_id}/sections", json={
+        "request_id": str(uuid4()), "expected_updated_at": before.updated_at.isoformat(), "sections": [section],
+    })
+    assert blocked.status_code == 422, blocked.text
+    assert blocked.json()["detail"]["error"] == "model_budget_blocked"
+    assert "费用" in blocked.json()["detail"]["repair_action"]
+    assert repo.script_records.get_creation_task_script("local", script_id) == before
 
 
 @pytest.mark.parametrize("provider", ["custom", "ollama"])

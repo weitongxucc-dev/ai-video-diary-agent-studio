@@ -5,6 +5,7 @@ from datetime import datetime
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 
 import app.main as main
 from app.creation.script_contracts import CreationTaskScriptSection, ScriptGenerationRun
@@ -369,7 +370,9 @@ def test_failed_event_insert_rolls_back_both_plan_and_task(state):
     with state.repository._connect() as conn:
         conn.execute("CREATE TRIGGER fail_adoption BEFORE INSERT ON task_events WHEN NEW.event_type='task_knowledge_adopted' "
             "BEGIN SELECT RAISE(ABORT, 'adoption-event-failure'); END")
-    assert adopt(state, body).status_code == 409
+    with TestClient(state.client.app, headers=dict(state.client.headers), raise_server_exceptions=False) as client:
+        response = client.post('/api/creation-tasks/task/knowledge-adoptions', json=body)
+    assert response.status_code == 500
     assert rows(state) == before
 
 

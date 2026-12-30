@@ -494,13 +494,18 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
         let response: Response;
         try { response = await fetchRequest(`${apiBase}${path}`, {...init, headers, signal}); }
         catch { return unknown('business_connection_lost', 'connection'); }
-        if (response.status >= 500 && response.status < 600) return serverError(response.status);
+        status = response.status;
+        if (status >= 500 && status < 600 && status !== 503) return serverError(status);
         let body: any;
         try { body = await response.json(); }
-        catch { return unknown('business_response_unreadable', 'response_decode'); }
+        catch {
+          if (status === 503) return serverError(status);
+          return unknown('business_response_unreadable', 'response_decode');
+        }
         if (response.ok) return body;
-        status = response.status;
         detail = typeof body?.detail === 'string' ? {reason: body.detail} : body?.detail;
+        if (status === 503 && (detail?.submission_effect !== "not_submitted"
+            || typeof detail.error !== "string" || !detail.error.trim())) return serverError(status);
       }
       {
         const scriptFailure = scriptDraftFailure(detail, secrets);

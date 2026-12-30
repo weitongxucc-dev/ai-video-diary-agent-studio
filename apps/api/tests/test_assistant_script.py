@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main_module
 from app.production import ProductionRepository
+from app.workspace_settings import save_workspace_secret
 from app.creation.plan_contracts import CreationPlan, CreationPlanKnowledgeReference
 from app.creation.contracts import CreationTask
 from app.conversation_repository import ConversationRepository
@@ -28,7 +29,8 @@ def _assistant_task_session(tmp_path: Path, monkeypatch, task_id: str, *, databa
     monkeypatch.setattr(main_module, "_goal_continuation_service", None)
     monkeypatch.setattr(main_module, "local_members_service", members)
     monkeypatch.setattr(main_module, "settings", replace(main_module.settings,
-        database_path=str(conversations.database_path), video_inbox_path=str(tmp_path / 'library')))
+        database_path=str(conversations.database_path), video_inbox_path=str(tmp_path / 'library'), llm_goal_budget=None))
+    save_workspace_secret("local", "llm_api_key", "private-test-key")
     monkeypatch.setattr(main_module, "current_workspace_id", lambda _request: "local")
     conversation = conversations.current_or_create("local", member_id, "task", task_id)
     return conversations, member_id, token, conversation
@@ -178,7 +180,9 @@ def test_review_task_allows_real_history_objects_and_rejects_foreign_refs(tmp_pa
         render_is_valid=lambda *_: False))
     def run_turn(_settings, **kwargs):
         calls.append(kwargs)
-        if "把真实排队状态显示给我" in kwargs["message"]:
+        if kwargs["message"] == started_message:
+            conversations.record_input_understanding(conversation["id"], "local", member_id,
+                kwargs["turn_id"], None, kind="adoption", summary=kwargs["message"], target_refs=[])
             bound_request = Request({"type": "http", "headers": [(b"x-local-member-token", token.encode())]})
             source, existing = main_module._assistant_execution_source(task.id, bound_request, kwargs["turn_id"],
                 "start", "actual-scope-input")
@@ -196,6 +200,7 @@ def test_review_task_allows_real_history_objects_and_rejects_foreign_refs(tmp_pa
                 "status": status,
             }
         return "请检查修改。", None
+    started_message = "请现在按当前已确认文案制作视频，并把真实排队状态显示给我"
     monkeypatch.setattr(main_module, "run_task_turn", run_turn)
     client = TestClient(main_module.app)
     headers = {"X-Local-Member-Token": token}
@@ -230,7 +235,6 @@ def test_review_task_allows_real_history_objects_and_rejects_foreign_refs(tmp_pa
     premature = client.post("/api/creation-tasks/task-one/assistant/turn", headers=headers, json=
                             _task_turn_payload(conversations, member_id, conversation, "请检查旧镜头", "montage"))
     assert premature.status_code == 409
-    started_message = "请现在按当前已确认文案制作视频，并把真实排队状态显示给我"
     started = client.post("/api/creation-tasks/task-one/assistant/turn", headers=headers, json=
                           _task_turn_payload(conversations, member_id, conversation, started_message, "narration"))
     assert started.status_code == 200, started.text
