@@ -33,7 +33,9 @@ verify_commands:
 
 # 施工单 017（A2j）— 对齐 21 条原子事务、迟到输入、委托登记与契约断言测试（后端红叉 `35 → 14`）
 
-> 本单是冲刺 `9/9` 全绿的**第 3 波**，**零生产代码改动、零削弱任何安全/授权/脱敏/幂等/CAS/并发断言**，覆盖 8 个测试文件中的 **21 条**失败（`Backend (3/4)` 10 条、`Backend (4/4)` 11 条）。全部 21 项均源于已合入生产契约演进（`54ca9355` 原子写事务与已结束轮次拒收追加输入、`004-r1a` PR #525 强 fail-closed 当前回合委托、`trace.py:145-149` 缺模型尝试证据标记、`host_resource_probes.py:132-133` 无方向画幅边界）后旧测试夹具或预期未同步对齐。预期使后端总失败数从 `35/7658` 降至 **`14/7658`**（`Backend (3/4)` `18 → 8`，`Backend (4/4)` `17 → 6`），三大已绿分片保持 `0 failed`。
+> **状态：已合入并归档（PR #537，合并提交 `d5f1613f`）** — 分支 `weitongxucc-dev/017-a2j-atomic-tests`，代码提交 `2e16f765`。Tab 1 `claude` 施工（零生产代码改动、零削弱断言）→ 第 1 轮 Tab 2 `codex` 只读 QA 裁决 `BLOCK`（检出 `test_companion_commands_http.py:470` 待处理 `accepted` 输入掩盖 `conversation_repository.py:206` 旧 `last_turn_id` 校验）→ Tab 1 撤回待处理输入恢复真实空闲并解耦断言 → 第 2 轮主控宿主机 3 项硬门禁全绿（`verify1` `262 passed in 52.81s` / `elapsed=57.31s`、`ruff` `0.14s`、`check:docs` `0.36s`）→ 第 2 轮 Tab 2 `codex` 只读审查 `PASS WITH NOTES`（0 阻断项，本归档已收口第 117、144 行复跑与复审状态）；云端 Run `52675168316` 一次直通 **7/9 项全绿**（含 `CI/Frontend` 8m47s、`CI/Backend native macOS` 6m4s `0/369`、`CI/Backend (1/4)` 10m39s `0/416`、`CI/Backend (2/4)` 12m30s `0/719`），后端 5 分片完整 JUnit 差分（对比 PR #536 Run `52510822201`）：`Backend (3/4)` `18/3020 → 8/3020`（`-10 / +0`）、`Backend (4/4)` `17/3134 → 6/3134`（`-11 / +0`），总计 **`35/7658 → 14/7658`**（净降 `-21`，新增失败 `0`）。
+
+> 本单是冲刺 `9/9` 全绿的**第 3 波**，**零生产代码改动、零削弱任何安全/授权/脱敏/幂等/CAS/并发断言**，覆盖 8 个测试文件中的 **21 条**失败（`Backend (3/4)` 10 条、`Backend (4/4)` 11 条）。全部 21 项均源于已合入生产契约演进（`54ca9355` 原子写事务与已结束轮次拒收追加输入、`004-r1a` PR #525 强 fail-closed 当前回合委托、`trace.py:145-149` 缺模型尝试证据标记、`host_resource_probes.py:132-133` 无方向画幅边界）后旧测试夹具或预期未同步对齐。后端总失败数已从 `35/7658` 降至 **`14/7658`**（`Backend (3/4)` `18 → 8`，`Backend (4/4)` `17 → 6`），三大已绿分片保持 `0 failed`。
 
 ## 目标
 
@@ -108,17 +110,20 @@ verify_commands:
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。第 2 轮主控宿主机 3 项硬门禁、Tab 2 只读复审（`PASS WITH NOTES`）与云端 CI 5 分片 JUnit 差分（`35/7658 → 14/7658`，`-21 / +0`）均已完成；PR #537 已合入 `main`（`d5f1613f`）。
 
 - [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：21 条失败全部按现行生产契约纯测试对齐（`54ca9355` 原子写事务与 `inputs.py:223` 已结束轮次拒收追加输入、`004-r1a` PR #525 当前回合委托 `current_turn_delegation`、`trace.py:145-149` 缺模型尝试证据标记、`host_resource_probes.py:132-133` 无方向画幅边界）；生产代码零改动，受保护路径 `git diff --name-only origin/main` 为空；仅修改授权 8 个测试文件（另回填本施工单）。
 - [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据（分轮如实记录）：
   - 第 1 轮施工方自检（2026-12-30 本机）：三条 verify_commands 全部 `exit=0`：① 8 文件完整 pytest `262 passed in 56.32s`（real 60.57s；基线 `21 failed, 241 passed`）；② `ruff==0.15.7 check .` `All checks passed!`（real 0.16s）；③ `check:docs` 通过（real 0.38s）。
   - 第 1 轮主控宿主机 3 项硬门禁实测（2026-12-30）：`verify1` `262 passed in 58.86s` / `elapsed=63.27s`；`ruff` `All checks passed!` / `elapsed=0.22s`；`check:docs` `[check-docs] 检查通过 ✓` / `elapsed=0.36s`；三项均 `exit=0`。
-  - 第 2 轮返工施工方本机自检（2026-12-30；仅返工 `test_fresh_home_requires_the_same_idle_history_and_member` 与回填本施工单）：① `tests/test_companion_commands_http.py` `74 passed in 32.95s`（real 37.78s）；② `ruff==0.15.7 check .` `All checks passed!`（real 0.18s）；③ `check:docs` 通过（real 0.38s）；均 `exit=0`。待主控宿主机第 2 轮复跑与 Tab 2 复审。全部 CAS、并发、`403`/`409`、零写入、脱敏、回执与三态预算断言保留。
+  - 第 2 轮返工施工方本机自检（2026-12-30；仅返工 `test_fresh_home_requires_the_same_idle_history_and_member` 与回填本施工单）：① `tests/test_companion_commands_http.py` `74 passed in 32.95s`（real 37.78s）；② `ruff==0.15.7 check .` `All checks passed!`（real 0.18s）；③ `check:docs` 通过（real 0.38s）；均 `exit=0`。
+  - 第 2 轮主控宿主机 3 项硬门禁实测（2026-12-30）：`verify1` `262 passed in 52.81s` / `elapsed=57.31s`；`ruff` `All checks passed!` / `elapsed=0.14s`；`check:docs` `[check-docs] 检查通过 ✓` / `elapsed=0.36s`；三项均 `exit=0`。
+  - Tab 2 第 2 轮只读复审（`codex`）：`PASS WITH NOTES`（0 阻断项，确认 `test_companion_commands_http.py:470-480` 解耦后可独立检出 `conversation_repository.py:206` 比较缺失）。
+  - 云端 CI Run `52675168316` 一次直通 **7/9 绿灯**，5 分片完整 JUnit 差分 `35/7658 → 14/7658`（`-21 / +0`）。全部 CAS、并发、`403`/`409`、零写入、脱敏、回执与三态预算断言保留。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试对齐，无生产持久化变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI `Backend (3/4)` 与 `(4/4)` 全量分片差分确认 `35 → 14`）：
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：云端 CI 5 分片 JUnit 差分已实证 `35/7658 → 14/7658`（`-21 / +0`）且 PR #537 已合入 `main`（`d5f1613f`）；但本单属纯离线测试对齐，未做真实桌面/手机端到端交互与导出验收，故此项保持未勾选。
 
 ### 验证命令与结果
 
@@ -141,7 +146,7 @@ verify_commands:
 2) ruff==0.15.7 check .：exit=0；All checks passed!；elapsed=0.22s
 3) corepack pnpm run check:docs：exit=0；[check-docs] 检查通过 ✓；elapsed=0.36s
 
-第 2 轮返工施工方本机自检（2026-12-30，待主控宿主机第 2 轮复跑与 Tab 2 复审）：
+第 2 轮返工施工方本机自检（2026-12-30，历史记录）：
 
 1) uv run --directory apps/api --locked python -m pytest -q tests/test_companion_commands_http.py
    exit=0；74 passed in 32.95s；real 37.78s
@@ -151,12 +156,24 @@ verify_commands:
 
 3) corepack pnpm run check:docs
    exit=0；[check-docs] 检查通过 ✓；real 0.38s
-   活动 Markdown: 73 个（归档区 6 个已排除校验）
-   相对链接/锚点: 292 条链接全部存在；131 处章节/显式锚点全部可解析
-   归档隔离: 通过（无活动文档链接 docs/archive/）
-   docs/README.md 登记: 通过
-   体积阈值: 通过（AGENTS.md 119/120 行；docs/README.md 45/80 行；单份权威文档最大 docs/cli.md 281/400 行）
-   .env 入库检查: 通过（2370 个已跟踪文件中无真实 .env）
+
+第 2 轮主控宿主机 3 项硬门禁实测（2026-12-30，受保护路径与未跟踪文件均空）：
+
+1) verify1（8 文件完整 pytest）：exit=0；262 passed in 52.81s；elapsed=57.31s
+2) ruff==0.15.7 check .：exit=0；All checks passed!；elapsed=0.14s
+3) corepack pnpm run check:docs：exit=0；[check-docs] 检查通过 ✓；elapsed=0.36s
+
+云端 CI Run 52675168316（PR #537，一次直通 7/9 绿灯，对比 PR #536 基线 35/7658）：
+- CI/Frontend: pass (8m47s)
+- CI/Backend lint: pass (10s)
+- CI/Desktop syntax: pass (6s)
+- CI/Docs check: pass (11s)
+- CI/Backend native macOS: pass (6m4s, 0/369)
+- CI/Backend (1/4): pass (10m39s, 0/416)
+- CI/Backend (2/4): pass (12m30s, 0/719)
+- CI/Backend (3/4): 18/3020 -> 8/3020 (elim=10, added=0)
+- CI/Backend (4/4): 17/3134 -> 6/3134 (elim=11, added=0)
+- 合计: 7658 -> 7658 | fails 35 -> 14 (elim=21, added=0)
 
 边界核对：
 - 第 1 轮 git status --short：仅 8 个授权测试文件与本施工单
