@@ -45,7 +45,9 @@ verify_commands:
 
 # 施工单 018（A2k）— 最后 14 项历史红叉收官，冲刺 CI `9/9` 全绿（后端红叉 `14 → 0`）
 
-> 本单是冲刺 `9/9` 全绿的**第 4 波（收官波）**，包含 **4 处最小生产/架构边界修复**、**9 处测试夹具/隔离对齐** 与 **1 处主理人拍板项（选项 1：真实存储 `sqlite3.IntegrityError` 如实保持 HTTP `500` 并验证事务回滚）**，覆盖剩余全部 **14 条**失败（`Backend (3/4)` 8 条、`Backend (4/4)` 6 条）。目标使后端总失败数从 `14/7658` 清零至 **`0/7658`**，9 项云端 CI 检查**全绿**。
+> **状态：已合入并归档（PR #538，合并提交 `170a812d`）** — 分支 `weitongxucc-dev/018-a2k-ci-green`，代码提交 `f9a72bd3`。Tab 1 `codex` 重型施工（17 个授权文件，6 生产 + 10 测试 + 本施工单；3 个禁止修改的边界/契约测试零改动）→ 主控宿主机 5 项硬门禁全绿（`verify1` `190 passed, 2 warnings in 72.29s` / `elapsed=77.44s`、`verify2` `2 passed in 1.41s` / `elapsed=5.45s`、`verify3` `node 62/62` / `elapsed=10.66s`、`ruff` `0.23s`、`check:docs` `0.37s`）→ Tab 2 `claude` 跨引擎只读审查 `PASS WITH NOTES`（0 BLOCK 阻断项）；云端 Run `52683654886` 一次直通 **`9/9` 项全绿**（零取消、零重跑、零新增失败），后端 5 分片完整 JUnit 差分（对比 PR #537 Run `52675168316`）：`Backend (1/4)` `0/416`、`Backend (2/4)` `0/719`、`Backend (3/4)` `8/3020 → 0/3021`（`-8 / +0`，含新增双向 `503` 测试）、`Backend (4/4)` `6/3134 → 0/3134`（`-6 / +0`）、`Backend native macOS` `0/369`，总计 **`14/7658 → 0/7659`**（全仓库后端测试首次清零）。
+
+> 本单是冲刺 `9/9` 全绿的**第 4 波（收官波）**，包含 **4 处最小生产/架构边界修复**、**9 处测试夹具/隔离对齐** 与 **1 处主理人拍板项（选项 1：真实存储 `sqlite3.IntegrityError` 如实保持 HTTP `500` 并验证事务回滚）**，覆盖剩余全部 **14 条**失败（`Backend (3/4)` 8 条、`Backend (4/4)` 6 条）。后端总失败数已从 `14/7658` 清零至 **`0/7659`**，9 项云端 CI 检查**全绿**。
 
 ## 目标
 
@@ -53,9 +55,9 @@ verify_commands:
   1. **架构边界 — 解除 `context_capacity_routes.py` 对 `app.assistant_pi` 的运行时导入（`test_assistant_host_boundaries`，1 项，`Backend (4/4)`）**：
      - 位置：`apps/api/app/assistant/context_capacity_routes.py:101`、`apps/api/app/main.py:2943`、`apps/api/tests/test_assistant_context_capacity_http.py:180`。
      - 修法：将 `_run_pi_streaming` 与 `_session_control` 改为 `build_context_capacity_router(...)` 的显式依赖参数（如 `run_pi_streaming`、`session_control`），由 `main.py:2943` 与测试装配处传入；彻底删除 `context_capacity_routes.py` 内 `from app.assistant_pi import ...`。**严禁修改 `test_assistant_host_boundaries.py`**。
-  2. **架构边界 — 解除 `editing_resource_catalog.py` 顶层对 `app.production` 的传递依赖（`test_product_hunt`，1 项，`Backend (3/4)`）**：
-     - 位置：`apps/api/app/editing_resource_catalog.py:21,364`。
-     - 修法：将 `from app.creation.video_template_use_case import VideoTemplateUseCase` 由模块顶层移入第 364 行所在函数内部延迟导入，确保导入 `app.product_hunt` 不再传递导入 `app.production`。**严禁修改 `test_product_hunt.py`**。
+  2. **架构解耦 — 将 `editing_resource_catalog.py` 对 `VideoTemplateUseCase` 改为延迟导入（`test_product_hunt`，1 项，`Backend (3/4)`）**：
+     - 位置：`apps/api/app/editing_resource_catalog.py:21,267`（注：`claude` QA 复核指出静态/运行时导入追踪中 `app.product_hunt` 不直接导入 `editing_resource_catalog`；该延迟导入仍属良性解耦，云端 `test_product_hunt` 已由失败转绿，后续如再触及可补记完整动态触发栈）。
+     - 修法：将 `from app.creation.video_template_use_case import VideoTemplateUseCase` 由模块顶层移入 `_builtin_resources` 内部延迟导入。**严禁修改 `test_product_hunt.py`**。
   3. **生产异常顺序与健康记录保护 — 未配置模型与预算阻断不得污染健康记录（`test_script_library`，1 项，`Backend (3/4)`）**：
      - 位置：`apps/api/app/main.py:1600-1608`、`apps/api/app/creation/script_draft_use_case.py:272`。
      - 修法：在 `_creation_task_script_generator_for` 中将 `if not settings_for_workspace.llm_configured:` 提前至 `if requires_goal(settings_for_workspace):` 之前；在 `script_draft_use_case.py:272` 的 `prevalidation` 集合中加入 `"model_budget_blocked"`，确保未配置模型或预算阻断均不调用 `self.record_service` 写连接健康记录，且未配置模型稳定返回 `422 route_configuration_invalid`。完整保留 `test_script_library.py` 全部断言（含不构造 provider、不写健康记录、原稿不变与 `422` 回执）。
@@ -140,27 +142,43 @@ verify_commands:
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
-填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行 5 条硬门禁并同步更新验收勾选与证据口径。
+填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。主控宿主机 5 项硬门禁、Tab 2 `claude` 只读复审（`PASS WITH NOTES`）与云端 CI Run `52683654886` **`9/9` 全绿 / `14/7658 → 0/7659`** 均已完成；PR #538 已合入 `main`（`170a812d`）。
 
-- [x] `STATIC_WIRING_CONFIRMED` 施工方核对了主程序与测试的上下文路由注入、模板延迟导入、模型配置与预算预检顺序、503 响应脱敏和媒体工具错误分类。受保护路径与 `origin/main` 无差异。
-- [x] `RUNTIME_CALL_CONFIRMED` 施工方自检覆盖原 14 个节点。未配置和预算阻断均返回 422，未构造模型服务或写入连接健康记录。普通 503 保持 `server_error`，显式未提交的合法 503 经脱敏后返回 `not_submitted`。受控助手通过主程序生成草稿，服务失败与恢复、原对话压缩诊断脱敏、存储故障 500 与事务回滚均通过。待主控宿主机门禁复跑。
+- [x] `STATIC_WIRING_CONFIRMED` 主控与 Tab 2（`claude`）只读复核均确认：上下文路由依赖注入拆环、模板延迟导入、模型配置与预算预检顺序（`service_blocked` 不污染健康记录且保留专属 `repair_action`）、503 响应脱敏与 `media-script-tools.ts` 错误分类符合红线 #3、`record_input_understanding` 走真实仓库方法（零直写 SQL）、知识采用 500 回滚按选项 1 保真；受保护路径与 3 个禁止修改测试与 `origin/main` 无差异。
+- [x] `RUNTIME_CALL_CONFIRMED` 施工方自检与主控宿主机 5 项硬门禁均全部 `exit=0`；云端 Run `52683654886` 一次直通 **`9/9` 项全绿**，后端 5 分片完整 JUnit 差分 `14/7658 → 0/7659`（`-14 / +0`，含新增双向 `503` 契约测试）。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（离线/合成夹具验证，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（离线 SQLite 测试回滚/落盘，无真实用户库变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（无真实端到端渲染产物）：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项（待云端 CI 全量 `9/9` 全绿与 `14 → 0` 差分实证）：
+- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：云端 CI 已达成 **`9/9` 全绿与 `0/7659` 后端零失败** 且 PR #538 已合入 `main`（`170a812d`）；但真实厂商凭据端到端调用与无开发环境安装包实测尚未执行，故此项保持未勾选。
 
 ### 验证命令与结果
 
 ```text
-施工方自检，基线 origin/main @ 05cc9d51。下列编号对应 verify_commands，耗时含进程启动和退出。
+施工方自检（codex，基线 origin/main @ 05cc9d51，耗时含进程启动和退出）：
 1. pytest 12 个文件    exit=0  100.890523 s  190 passed, 2 warnings
 2. pytest 两个节点     exit=0    7.547159 s  2 passed
 3. node --test        exit=0   26.093397 s  62 passed, 0 failed
 4. Ruff 0.15.7        exit=0    1.208731 s  All checks passed!
 5. check:docs         exit=0    0.582694 s  74 份活动文档，292 条链接与 131 处锚点通过
-
 补充验证：uv run --directory apps/api --locked python -m pytest -q tests/test_creation_task_script_grounding.py
 exit=0，250 passed，pytest 报告 23.53 s。
-基线合跑复现 13 条失败，另在测试前模拟带截止时间的退出，复现第 14 条 AssistantStopped，隔离后同场景通过。
-新增 1 条 503 双向契约测试。云端总数以实际收集结果为准，尚未验证全量后端零失败与 CI 9/9。
+
+主控宿主机 5 项硬门禁实测（2026-12-30，全部 exit=0，受保护/禁止路径与未跟踪文件均空）：
+1. verify1（12 个 pytest 文件，含 3 个禁止修改测试）：exit=0；190 passed, 2 warnings in 72.29s (0:01:12)；elapsed=77.44s
+2. verify2（test_assistant_pi.py 与 test_production_foundation.py 目标节点）：exit=0；2 passed in 1.41s；elapsed=5.45s
+3. verify3（node --test 6 份契约测试）：exit=0；tests 62 / pass 62 / fail 0；elapsed=10.66s
+4. ruff==0.15.7 check .：exit=0；All checks passed!；elapsed=0.23s
+5. corepack pnpm run check:docs：exit=0；[check-docs] 检查通过 ✓；elapsed=0.37s
+
+云端 CI Run 52683654886（PR #538，一次直通 9/9 全绿，对比 PR #537 基线 14/7658）：
+- CI/Frontend: pass (8m28s)
+- CI/Backend lint: pass (11s)
+- CI/Desktop syntax: pass (8s)
+- CI/Docs check: pass (12s)
+- CI/Backend native macOS: pass (7m16s, 0/369)
+- CI/Backend (1/4): pass (11m31s, 0/416)
+- CI/Backend (2/4): pass (14m36s, 0/719)
+- CI/Backend (3/4): pass (11m21s, 8/3020 -> 0/3021, elim=8, added=0)
+- CI/Backend (4/4): pass (14m1s, 6/3134 -> 0/3134, elim=6, added=0)
+- 合计: 7658 -> 7659 | fails 14 -> 0 (elim=14, added=0)
 ```
