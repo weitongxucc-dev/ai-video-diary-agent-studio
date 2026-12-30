@@ -22,7 +22,8 @@ def test_reading_completed_waveform_does_not_claim_a_pending_preview_or_complete
         'tool_results': [{'type': 'tool_execution_end', 'toolName': 'read_task_media_job',
             'isError': False, 'result': {'details': {'kind': 'task_media_job', 'media_job': job}}}]})
     assert result['media_job'] == job
-    assert '已回读' in answer and '预览尚未完成' not in answer and '整片已经检查通过' not in answer
+    assert '素材处理已完成' in answer and '正在准备预览' not in answer
+    assert '整片已经检查通过' not in answer and '成片已完成' not in answer
 
 
 @pytest.mark.parametrize('status', ['not_ready', 'authorization_ready', None])
@@ -244,8 +245,17 @@ def test_api_schema_declares_model_fields_and_host_binds_http(tmp_path):
         "operation_type": "ReplaceClip", "clip_id": "second", "asset_id": "new-asset", "segment_id": "new-segment"}}])
     schema = observed["parameters"]
     actual = caps()["schema"]
-    assert schema["properties"]["playback_rate"] == actual["properties"]["playback_rate"]
-    assert schema.get("$defs") == actual.get("$defs")
+    rate = schema["properties"]["playback_rate"]
+    assert len(rate["anyOf"]) == 2
+    assert "title" not in rate and "default" not in rate
+    assert {"type": "null"} in rate["anyOf"]
+    numeric = next(option for option in rate["anyOf"] if option.get("type") == "number")
+    original_numeric = next(option for option in actual["properties"]["playback_rate"]["anyOf"]
+                            if option.get("type") == "number")
+    assert numeric == {key: value for key, value in original_numeric.items()
+                       if key not in {"title", "default", "description"}}
+    assert {"type", "minimum", "maximum"} <= set(numeric) and numeric["minimum"] < numeric["maximum"]
+    assert "$defs" not in schema
     assert not ({"assistant_turn_id", "expected_timeline_version_id", "expected_timeline_sequence", "request_id"} & schema["properties"].keys())
     post = observed["calls"][-1]
     assert post["path"] == "/api/creation-tasks/task-current/edits/exact/preview"
@@ -295,7 +305,10 @@ def test_common_typed_schema_passes_only_explicit_audio_or_visual_patch(tmp_path
     assert post["path"].endswith("/edits/exact/preview")
     assert post["body"] == {**action, "assistant_turn_id": "trusted-turn", "request_id": seen["requestIdentity"],
         "expected_timeline_version_id": "version-current", "expected_timeline_sequence": 4}
-    assert seen["parameters"]["$defs"] == caps()["schema"]["$defs"]
+    assert "$defs" not in seen["parameters"]
+    for field in ("audio_edit", "effects"):
+        assert any(option.get("type") == "object"
+                   for option in seen["parameters"]["properties"][field]["anyOf"])
     assert seen["results"][0]["result"]["details"]["kind"] == "edit_preview"
     events = [{"type": "tool_execution_end", "toolName": "preview_typed_edit", "isError": False,
         "result": seen["results"][0]["result"]},

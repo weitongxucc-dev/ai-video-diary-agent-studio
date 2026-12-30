@@ -302,7 +302,8 @@ def test_original_fit_sentence_reaches_true_crop_proposal_without_changing_task(
 def test_render_configuration_tool_record_keeps_only_actual_diagnostic_names():
     result = {"content":[{"type":"text","text":"未标定 DEVICE_CPU_RENDER_BYTES_PER_PIXEL; /private/video.mp4 secret-token"}]}
     summary = pi._safe_tool_result_summary("start_creation_execution", result, True)
-    assert "DEVICE_CPU_RENDER_BYTES_PER_PIXEL" in summary and "未开始制作" in summary
+    assert summary == "这台电脑还没准备好，导出没有开始。"
+    assert "DEVICE_CPU_RENDER_BYTES_PER_PIXEL" not in summary
     assert "/private/" not in summary and "secret-token" not in summary
 
 

@@ -111,7 +111,7 @@ def test_lifecycle_driver_completes_preview_and_projects_user_decision_once(stat
         assert result.status_code == 200, result.text
         outcome = await_projection(state, lambda item: item["result"].get("continuation", {}).get("status") == "confirmed")
         assert outcome["result"]["continuation"]["result_version_id"] == result.json()["operation"]["result_version_id"]
-        assert outcome["result"]["continuation"]["waiting_reason"] == "当前草稿已保存；这次修改尚未反映到成片。"
+        assert outcome["result"]["continuation"]["waiting_reason"] == "修改已保存到草稿，可撤销。"
     else:
         # A genuine new user decision goes through the existing trusted
         # control-turn contract; the driver never invents this instruction.

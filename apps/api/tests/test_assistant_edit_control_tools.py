@@ -268,8 +268,8 @@ def test_parallel_prepare_waits_for_same_create_promise_without_polling_or_recre
     if failure:
         assert not out["steps"][0]["ok"] and not out["steps"][1]["ok"]
         failure = out["steps"][1]["result"]["details"]["failure"]
-        assert failure["reason"] == "目标保存失败"
-        assert failure["error"] == "http_503" and failure["submission_effect"] == "unknown"
+        assert failure["reason"] == "这一步因服务异常中止。"
+        assert failure["error"] == "server_error" and failure["submission_effect"] == "rejected"
         assert len(posts(out)) == 1
     else:
         assert all(step["ok"] for step in out["steps"])

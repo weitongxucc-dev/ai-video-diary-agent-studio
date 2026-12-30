@@ -407,8 +407,8 @@ def test_pi_stream_projects_only_text_and_safe_business_tool_status():
         "toolName": "read_current_task", "args": {"path": "/private/user/key.json"},
         "timestamp": 1795112476910,
     }))
-    assert started == {"type": "tool_start", "tool_id": 1, "label": "读取当前任务",
-                       "activity_label": "正在读取当前任务", "display_target": "当前作品", "at": "2026-11-19T18:21:16.910Z"}
+    assert started == {"type": "tool_start", "tool_id": 1, "label": "查看当前作品",
+                       "activity_label": "正在查看当前作品", "display_target": "当前作品", "at": "2026-11-19T18:21:16.910Z"}
     ended = projector.project(json.dumps({
         "type": "tool_execution_end", "toolCallId": "private-id",
         "toolName": "read_current_task", "isError": False,
@@ -416,8 +416,8 @@ def test_pi_stream_projects_only_text_and_safe_business_tool_status():
         "timestamp": 1795112477910,
     }))
     assert ended == {
-        "type": "tool_end", "tool_id": 1, "label": "读取当前任务", "ok": True,
-        "activity_label": "已读取当前任务", "summary": "当前任务和所选对象状态已读取。", "display_target": "当前作品",
+        "type": "tool_end", "tool_id": 1, "label": "查看当前作品", "ok": True,
+        "activity_label": "这一步已完成", "summary": "已查看当前作品和选中的内容。", "display_target": "当前作品",
         "at": "2026-11-19T18:21:17.910Z",
     }
     assert "/private/" not in json.dumps([started, ended])
@@ -539,9 +539,9 @@ def test_script_save_summary_does_not_invent_zero_sections_from_identity_only_re
     summary = _safe_tool_result_summary("preview_script_draft", result, False)
     assert summary == "文案草稿已保存，尚未采用。"
     adopted = {"details": {"kind": "script_draft", "preview": {"script_id": "draft-one", "adopted": True}}}
-    assert _safe_tool_result_summary("preview_script_draft", adopted, False) == "实际文案版本已按原委托采用，尚未生成成片。"
+    assert _safe_tool_result_summary("preview_script_draft", adopted, False) == "已按你的要求采用文案，尚未生成成片。"
     assert "0 段" not in summary
-    assert _safe_tool_result_summary("preview_script_draft", result, True).startswith("这一步没有完成")
+    assert _safe_tool_result_summary("preview_script_draft", result, True).startswith("这一步没完成")
 
 
 def test_stream_tool_summary_uses_the_real_material_details_field():
@@ -824,7 +824,7 @@ def test_observation_job_is_an_actual_receipt_and_never_a_completed_visual_judgm
     ])
     answer, preview = project_event_fixture(output, "edit_preview")
     assert preview == {"kind": "media_job", "media_job": job}
-    assert "尚未取得成功检查结果" in answer and "画面完全正确" not in answer
+    assert "成片检查已安排，还没有结果。" in answer and "画面完全正确" not in answer
 
 
 def test_observation_source_page_keeps_the_same_turns_verified_sample():
@@ -850,7 +850,7 @@ def test_observation_source_page_keeps_the_same_turns_verified_sample():
     assert preview == {"kind": "media_job", "media_job": job, "observation_review": True}
 
 
-@pytest.mark.parametrize('status,expected', [('stale','已失效'),('failed','未完成'),('cancelled','未完成'),('interrupted','未完成')])
+@pytest.mark.parametrize('status,expected', [('stale','之前的检查不再适用，请重新检查当前成片。'),('failed','未完成'),('cancelled','未完成'),('interrupted','未完成')])
 def test_output_observation_terminal_failure_never_claims_newly_arranged(status, expected):
     from app.assistant.projection import media_processing_state_message
     reply = media_processing_state_message({'result_kind':'observation','status':status})

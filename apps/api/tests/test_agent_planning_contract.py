@@ -9,7 +9,7 @@ def test_task_context_stages_do_not_hide_existing_cross_stage_recovery_tools():
             "read_narration_revision", "resume_narration_revision",
             "read_execution_capabilities"} <= tools[0]
     assert ASSISTANT_BUSINESS_TOOLS["topic"][0] == "read_current_task"
-    assert ASSISTANT_BUSINESS_TOOLS["task_edit"][0] == "record_input_understanding"
+    assert ASSISTANT_BUSINESS_TOOLS["task_edit"][:3] == ("run_semantic_trim", "build_compact_speech_document", "record_input_understanding")
     assert "resume_narration_revision" not in ASSISTANT_BUSINESS_TOOLS["home"]
     assert "read_execution_capabilities" not in ASSISTANT_BUSINESS_TOOLS["material"]
 
