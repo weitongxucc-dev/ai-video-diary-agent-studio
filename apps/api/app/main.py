@@ -79,6 +79,7 @@ from starlette.concurrency import run_in_threadpool
 import httpx
 
 from app.assistant_pi import (
+    _run_pi_streaming, _session_control,
     ASSISTANT_BUSINESS_TOOLS, AssistantStopped as AssistantStopped, AssistantUnavailable as AssistantUnavailable, forget_turn_control,
     pi_runtime_checks, register_turn_control, turn_stopped,
     request_stop_turn, run_material_turn as run_material_turn, run_plan_turn, run_task_turn,
@@ -1598,10 +1599,6 @@ def _creation_task_topic_generator_for(settings_for_workspace: Settings) -> Open
 
 
 def _creation_task_script_generator_for(settings_for_workspace: Settings) -> OpenAICompatibleCreationTaskScriptGenerator:
-    if requires_goal(settings_for_workspace):
-        raise CreationTaskScriptGenerationError(
-            code="model_budget_blocked", reason=UNBOUND_GOAL,
-            impact="未向模型服务发送文案请求。", repair_action="核对费用设置和本次创作的用量。", retryable=False)
     if not settings_for_workspace.llm_configured:
         raise CreationTaskScriptGenerationError(
             code="route_configuration_invalid",
@@ -1610,6 +1607,10 @@ def _creation_task_script_generator_for(settings_for_workspace: Settings) -> Ope
             repair_action="请在当前工作区设置中连接文字模型，再继续核查文案。",
             retryable=False,
         )
+    if requires_goal(settings_for_workspace):
+        raise CreationTaskScriptGenerationError(
+            code="model_budget_blocked", reason=UNBOUND_GOAL,
+            impact="未向模型服务发送文案请求。", repair_action="核对费用设置和本次创作的用量。", retryable=False)
     return OpenAICompatibleCreationTaskScriptGenerator(
         base_url=settings_for_workspace.effective_llm_base_url,
         model=settings_for_workspace.effective_llm_model,
@@ -2941,6 +2942,7 @@ def _conversation_http_adapter():
 
 app.include_router(build_conversation_router(_conversation_http_adapter))
 app.include_router(build_context_capacity_router(
+    run_pi_streaming=_run_pi_streaming, session_control=_session_control,
     local_settings_for=lambda: settings,
     conversations_for=lambda: conversation_repo,
     owned_conversation=_assistant_conversation_for_request,

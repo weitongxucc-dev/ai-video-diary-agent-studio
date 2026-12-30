@@ -75,7 +75,7 @@ export function registerMediaScriptTools(pi: ToolRegistrar, {request, taskId, se
               ? error.businessFailure : undefined;
             const details = {kind: "edit_request_status", task_id: taskId, phase: "script", request_id: requestId,
               assistant_turn_id: turn, tool_call_id: _id, query_url: query,
-              status: error instanceof RequestNotSubmitted ? "not_submitted" : error instanceof BusinessRequestError && error.httpStatus < 500 ? "rejected" : "result_unknown",
+              status: error instanceof RequestNotSubmitted ? "not_submitted" : error instanceof BusinessRequestError ? "rejected" : "result_unknown",
               base_version_id: selectedTaskVersion.timeline_version_id, base_sequence: selectedTaskVersion.timeline_sequence,
               failure_reason: boundedText(error instanceof Error ? error.message : String(error), 500),
               ...(failure ? {failure} : {}),

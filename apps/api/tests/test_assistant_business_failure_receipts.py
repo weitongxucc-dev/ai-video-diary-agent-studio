@@ -31,12 +31,17 @@ const output = {transport:{}};
 for(const [name,status,payload] of [
  ['conflict',409,detail],['unknown_503',503,{...detail,error:'auth_dependency_unavailable',repair_action:'直接重试'}],
  ['known_503',503,{...detail,error:'input_dependency_unavailable',submission_effect:'rejected'}],
+ ['precheck_503',503,{...detail,submission_effect:'not_submitted',reason:'未提交 /private/fixture',script_source:'private-body'}],
+ ['blank_503',503,{...detail,error:'  ',submission_effect:'not_submitted'}],
+ ['precheck_500',500,{...detail,submission_effect:'not_submitted'}],
  ['unsafe',409,{...detail,reason:`已拒绝 ${credentials.authorization} ${credentials.cookie} ${credentials.localMemberToken} /Users/private/file https://upstream.invalid/private`,
    repair_action:'读取原请求 /srv/private/file',request_id:'/Users/private',query_url:'https://upstream.invalid/private',
    current_revision:true,current_input_fingerprint:'not-a-digest'}]]) {
  const request=createBusinessRequest({...base,fetchRequest:async()=>Response.json({detail:payload},{status})});
  output.transport[name]=await capture(()=>request('/api/creation-requests/request-a/windows/window-a/confirm',{method:'POST',body:'{}'}));
 }
+const malformed=createBusinessRequest({...base,fetchRequest:async()=>new Response('invalid',{status:503})});
+output.transport.malformed_503=await capture(()=>malformed('/api/creation-requests',{method:'POST',body:'{}'}));
 for(const name of ['connection','response_decode','pre_aborted','offline']) {
  let calls=0;const controller=new AbortController();if(name==='pre_aborted')controller.abort();
  const request=createBusinessRequest({...base,...(name==='offline'?{apiBase:undefined}:{}),getSignal:()=>controller.signal,
@@ -163,6 +168,27 @@ def test_transport_distinguishes_rejection_submission_and_unknown(tool_boundary,
     if effect == "unknown":
         assert "先查询原请求" in result["failure"]["repair_action"]
         assert result["name"] == "BusinessResultUnknown"
+
+
+def test_only_explicit_503_precheck_is_not_submitted(tool_boundary, tmp_path):
+    from test_assistant_media_script_consumers import SCRIPT, invoke
+
+    transport = tool_boundary["transport"]
+    result = transport["precheck_503"]
+    assert result["name"] == "RequestNotSubmitted"
+    assert result["failure"]["submission_effect"] == "not_submitted"
+    assert result["failure"]["error"] == "creation_window_revision_conflict"
+    assert "/private/" not in json.dumps(result) and "private-body" not in json.dumps(result)
+    for case, status in (("blank_503", 503), ("malformed_503", 503), ("precheck_500", 500)):
+        assert transport[case]["name"] == "BusinessRequestError"
+        assert transport[case]["failure"]["error"] == "server_error"
+        assert transport[case]["failure"]["status_code"] == status
+
+    seen = invoke(tmp_path, [{"tool": "preview_media_script", "args": SCRIPT}],
+                  rejection={"error": "input_dependency_unavailable", "submission_effect": "rejected"})
+    details = seen["results"][0]["result"]["details"]
+    assert details["status"] == "rejected"
+    assert details["failure"]["error"] == "server_error" and details["failure"]["status_code"] == 503
 
 
 def test_unsafe_response_fields_and_credentials_never_enter_receipt(tool_boundary):

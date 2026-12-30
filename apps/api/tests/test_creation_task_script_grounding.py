@@ -618,7 +618,7 @@ def _script_domain_state(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'local_members_service', members)
     monkeypatch.setattr(main, 'auth_context', SimpleNamespace(enabled=False))
     monkeypatch.setattr(main, 'current_workspace_id', lambda request: 'local')
-    settings = Settings(llm_provider='custom', llm_model='same-model',
+    settings = Settings(llm_provider='custom', llm_model='same-model', llm_goal_budget=None,
         llm_base_url='https://models.invalid/v1', llm_api_key='isolated-key', llm_api_key_provider='custom')
     monkeypatch.setattr(main, '_workspace_settings_for', lambda workspace_id: settings)
     monkeypatch.setattr(WorkspaceLlmRouteSnapshot, "snapshot", lambda adapter, workspace_id: {
@@ -3140,7 +3140,6 @@ def test_owned_candidate_without_sources_still_gets_independent_fact_and_goal_re
 
 def generate_current_http_draft(state, monkeypatch, calls, *, task_id="task"):
     """Use the real request/runner/business/window owners with a controlled Agent port."""
-    from app.assistant import script_generation_runner
     from app.conversation_repository import ConversationRepository
     from threading import Event
     import time
@@ -3157,7 +3156,7 @@ def generate_current_http_draft(state, monkeypatch, calls, *, task_id="task"):
             {"payload": {**agent_payload(state), "request_id": str(uuid4())}}, **options)
         assert window["ok"], window
         return "", {}
-    monkeypatch.setattr(script_generation_runner, "run_task_turn", agent)
+    monkeypatch.setattr(main, "run_task_turn", agent)
     request_id = str(uuid4())
     url = f"/api/creation-tasks/{task_id}/scripts/generate"
     accepted = state.client.post(url, json={"request_id": request_id})

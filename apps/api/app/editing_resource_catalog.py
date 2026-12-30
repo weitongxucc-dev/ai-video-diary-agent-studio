@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.assistant.runtime_paths import extension_path, runtime_bundle
 from app.creation import openfilm_transition_catalog
-from app.creation.video_template_use_case import VideoTemplateUseCase
 from app.creation.visual_template_contracts import VisualTemplate
 from app.creation.openfilm_transition_catalog import IDENTITY, TEMPLATE_ID
 from app.creation.fluent_sticker_catalog import fluent_sticker_entries, sticker_preview_path
@@ -265,6 +264,8 @@ def _fluent_sticker_resources():
 
 
 def _builtin_resources() -> list[EditingResource]:
+    from app.creation.video_template_use_case import VideoTemplateUseCase
+
     glass_pulse_id, glass_pulse_version = "openfilm:sound-glass-pulse", 1
     glass_pulse_preview_ref = f"/api/editing-resources/{glass_pulse_id}/preview"
     resources = [

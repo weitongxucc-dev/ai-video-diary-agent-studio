@@ -134,7 +134,6 @@ def test_generation_main_host_uses_request_scope_without_constructing_media_exec
 
 
 def test_button_application_host_windows_finish_one_run_as_draft(api_state, monkeypatch):
-    from app.assistant import script_generation_runner as runner
     from app import workspace_settings
     conversations = ConversationRepository(api_state.repository.database_path)
     monkeypatch.setattr(main, "conversation_repo", conversations)
@@ -167,7 +166,7 @@ def test_button_application_host_windows_finish_one_run_as_draft(api_state, monk
             "request_id": str(uuid4()), "expected_updated_at": written["updated_at"], "sections": parts(20, 21)}}, **options)
         assert second["ok"], second
         return "model says done", None
-    monkeypatch.setattr(runner, "run_task_turn", controlled_sdk)
+    monkeypatch.setattr(main, "run_task_turn", controlled_sdk)
     app = FastAPI()
     app.include_router(build_script_generation_router(accept=main._accept_script_generation,
         read=main._read_script_generation, execute=main._execute_script_generation))
