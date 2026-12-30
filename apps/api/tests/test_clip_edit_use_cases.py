@@ -185,8 +185,8 @@ def test_direct_change_rechecks_displaced_or_transition_source_in_original_scope
         monkeypatch.setattr(ContentIdentityHttpAdapter,'reader',lambda adapter, *args:(actor.member_id,False))
         commit = repo.edit_adoption.confirm_direct
         def revise(command,*args,**kwargs):
-            if kwargs.get('connection') is not None:
-                return commit(command,*args,**kwargs)
+            connection = kwargs['connection']
+            assert connection.in_transaction
             assert f'clip_{source_index}' in command.affected_clip_ids
             assert 'clip_10' not in command.affected_clip_ids
             assert any(fact['asset_id']=='neighbor' for fact in command.affected_source_facts)
@@ -194,8 +194,10 @@ def test_direct_change_rechecks_displaced_or_transition_source_in_original_scope
                 with path.open('ab') as output:
                     output.write(b'neighbor revised')
             else:
-                repo._save_asset(replace(repo.get_asset('local','neighbor'),
-                    **({'owner_user_id':'other-member','visibility':'private'} if change=='private' else {'use_state':'excluded'})))
+                current = repo.get_asset('local','neighbor',connection=connection)
+                repo._material_assets.save_asset(replace(current,
+                    **({'owner_user_id':'other-member','visibility':'private'} if change=='private' else {'use_state':'excluded'})),
+                    connection=connection)
             return commit(command,*args,**kwargs)
         monkeypatch.setattr(repo.edit_adoption,'confirm_direct',revise)
         values = {'operation_type':operation,'clip_id':'clip_1','position':2} if operation=='ReorderClip' else {

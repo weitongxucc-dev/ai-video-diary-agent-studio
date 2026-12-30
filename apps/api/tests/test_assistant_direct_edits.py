@@ -339,19 +339,20 @@ def test_stale_canvas_save_records_definitive_refusal_for_original_request(metad
     if timing == 'before_entry':
         save_competing_edit()
     else:
-        confirm = state.repo.edit_adoption.confirm
+        from app.creation.editing.exact_preview_use_case import ExactPreviewUseCase
+        apply_edit = ExactPreviewUseCase.apply
 
-        def confirm_after_competing_edit(*args, **kwargs):
-            if kwargs['operation'].operation_type == 'ChangeCanvas':
-                # The old request already has a prepared change. Let a separate write
-                # commit before the canvas transaction takes its SQLite write lock.
-                assert kwargs['operation'].base_version_id == state.base.id
-                assert kwargs['connection'] is None
+        def apply_after_competing_edit(self, task, actor, payload, **kwargs):
+            if payload.operation_type == 'ChangeCanvas':
+                # The old request already passed entry checks with its snapshot. Let a
+                # separate write commit before this request takes the SQLite write lock.
+                assert task.current_timeline_version_id == state.base.id
+                assert payload.expected_timeline_version_id == state.base.id
                 assert not winner_versions
                 save_competing_edit()
-            return confirm(*args, **kwargs)
+            return apply_edit(self, task, actor, payload, **kwargs)
 
-        monkeypatch.setattr(state.repo.edit_adoption, 'confirm', confirm_after_competing_edit)
+        monkeypatch.setattr(ExactPreviewUseCase, 'apply', apply_after_competing_edit)
 
     draft = {**base, 'request_id': str(uuid4()), 'operation_type': 'ChangeCanvas', 'aspect_ratio': '1:1'}
     rejected = state.client.post(state.url + '/edits/exact', json=draft)
@@ -425,9 +426,11 @@ def test_common_exact_rechecks_guard_in_real_commit(metadata_http_state,monkeypa
     name='persist_subtitle_edit' if operation=='ChangeCanvas' else 'persist_montage_edit'
     persist=getattr(case.metadata,name)
     def revoke_before_commit(**values):
-        current=s.repo.task_authorization_records.get_task_authorization('ws',s.task.id)
+        connection=values['connection']
+        assert connection.in_transaction
+        current=s.repo.task_authorization_records.get_task_authorization('ws',s.task.id,connection=connection)
         s.repo.task_authorization_records.save_task_authorization(replace(current,revision=current.revision+1,revoked_at=datetime.now(timezone.utc)),
-            expected_revision=current.revision)
+            expected_revision=current.revision,connection=connection)
         return persist(**values)
     monkeypatch.setattr(case.metadata,name,revoke_before_commit)
     action=({'aspect_ratio':'1:1'} if operation=='ChangeCanvas' else

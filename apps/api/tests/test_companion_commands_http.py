@@ -12,6 +12,7 @@ import pytest
 
 import app.main as main
 from app.assistant.failures import AssistantUnavailable
+from app.assistant.inputs import AssistantInputTurnEnded
 from app.conversation_repository import ConversationRepository
 from app.creation import execution_control
 from app.creation.contracts import CreationTask, JobRun, TimelineVersion
@@ -409,29 +410,71 @@ def test_explicit_fresh_home_switches_once_without_sending_or_losing_old_receipt
     assert len(repo.list_turns(old["conversation_id"])) == len(repo.list_turns(fresh["conversation_id"])) == 1
 
 
-def test_fresh_home_requires_the_same_idle_history_and_member(commands):
+def test_fresh_home_requires_the_same_idle_history_and_member(commands, monkeypatch):
     repo = commands.conversations
     first = commands.client.post(COMMANDS, json=submission(context(commands))).json()
-    latest = commands.client.post(COMMANDS, json=submission(context(commands))).json()
-    home = latest["conversation_id"]
-    request = new_home_request(latest)
+    home = first["conversation_id"]
     other = repo.create(WORKSPACE, OTHER, "home", "home")
+    repo.save_reference(home, WORKSPACE, USER, {"kind": "person", "profile_id": "profile",
+                                               "version": "1", "label": "电脑固定引用"}, 0)
+    assert commands.client.post(CONTEXT, json=new_home_request(first)).status_code == 409
+    repo.save_reference(home, WORKSPACE, USER, None, 1)
+    repo.save_draft(home, WORKSPACE, USER, "保留这句", 1)
+    assert commands.client.post(CONTEXT, json=new_home_request(first)).status_code == 409
+    assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == "保留这句"
+    repo.save_draft(home, WORKSPACE, USER, "", 2)
+
+    entered, release = Event(), Event()
+    running = {}
+
+    def blocking_model(_settings, **arguments):
+        commands.model_calls.append(arguments)
+        running["turn_id"] = arguments["turn_id"]
+        entered.set()
+        assert release.wait(5)
+        return REPLY, None
+
+    monkeypatch.setattr(main, "run_plan_turn", blocking_model)
+    pending = submission(context(commands))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sent = pool.submit(lambda: commands.client.post(COMMANDS, json=pending))
+        assert entered.wait(5)
+        turn_id = running["turn_id"]
+        current = repo.get(home, WORKSPACE, USER)
+        draft = repo.save_draft(home, WORKSPACE, USER, "保留这句", current["draft_version"])
+        item, created = repo.enqueue_input(
+            home, WORKSPACE, USER, target_turn_id=turn_id, client_request_id=str(uuid4()),
+            message="保留这句", mode="follow_up", expected_draft_version=draft["draft_version"],
+            expected_reference_version=current["reference_version"], request_context={},
+        )
+        assert created and item["status"] == "accepted"
+        assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == ""
+        release.set()
+        response = sent.result(timeout=10)
+    assert response.status_code == 200, response.text
+    latest = response.json()
+    assert latest["conversation_id"] == home and latest["turn_id"] == turn_id
+    request = new_home_request(latest)
+
+    current = repo.get(home, WORKSPACE, USER)
+    late = repo.save_draft(home, WORKSPACE, USER, "迟到补充", current["draft_version"])
+    with pytest.raises(AssistantInputTurnEnded):
+        repo.enqueue_input(
+            home, WORKSPACE, USER, target_turn_id=turn_id, client_request_id=str(uuid4()),
+            message="迟到补充", mode="follow_up", expected_draft_version=late["draft_version"],
+            expected_reference_version=late["reference_version"], request_context={},
+        )
+    assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == "迟到补充"
+    repo.save_draft(home, WORKSPACE, USER, "", late["draft_version"])
+
+    assert commands.client.post(CONTEXT, json=request).status_code == 409
+    assert repo.list_inputs(home, WORKSPACE, USER)[0]["status"] == "accepted"
+    repo.transition_input(home, WORKSPACE, USER, item["input_id"], "withdrawn")
+    assert repo.list_inputs(home, WORKSPACE, USER)[0]["status"] == "withdrawn"
+
     assert commands.client.post(CONTEXT, json=new_home_request(first)).status_code == 409
     assert commands.client.post(CONTEXT, json=new_home_request({**latest, "conversation_id": other["id"]})).status_code == 409
     assert commands.client.post(CONTEXT, json={**request, "task_id": register_task(commands).id}).status_code == 409
-    repo.save_reference(home, WORKSPACE, USER, {"kind": "person", "profile_id": "profile",
-                                               "version": "1", "label": "电脑固定引用"}, 0)
-    assert commands.client.post(CONTEXT, json=request).status_code == 409
-    repo.save_reference(home, WORKSPACE, USER, None, 1)
-    repo.save_draft(home, WORKSPACE, USER, "保留这句", 2)
-    assert commands.client.post(CONTEXT, json=request).status_code == 409
-    assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == "保留这句"
-    repo.enqueue_input(home, WORKSPACE, USER, target_turn_id=latest["turn_id"], client_request_id=str(uuid4()),
-                       message="保留这句", mode="follow_up", expected_draft_version=3,
-                       expected_reference_version=2, request_context={})
-    assert repo.get_current(WORKSPACE, USER, "home", "home")["draft_text"] == ""
-    assert commands.client.post(CONTEXT, json=request).status_code == 409
-    assert repo.list_inputs(home, WORKSPACE, USER)[0]["status"] == "accepted"
     assert repo.get_current(WORKSPACE, OTHER, "home", "home") == other
     assert len(repo.list_for_scope(WORKSPACE, USER, "home", "home")) == 1
     assert len(commands.model_calls) == 2
@@ -814,6 +857,8 @@ def test_phone_instruction_uses_the_existing_host_job_admission_and_desktop_read
     def controlled_pi(_settings, **arguments):
         assert arguments["message"] == "开始剪辑视频" and arguments["task_id"] == task_id
         commands.model_calls.append(arguments)
+        classify_original(commands, monkeypatch, {"task_id": task_id}, arguments["turn_id"],
+                          "effective_modification")
         result = commands.client.post(base + "/execution/start", params={"assistant_turn_id": arguments["turn_id"]},
                                       json={"script_id": script_id, "input_digest": digest, "requirements_confirmed": True})
         assert result.status_code == 202, result.text

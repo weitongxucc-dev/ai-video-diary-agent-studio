@@ -12,7 +12,7 @@ from app.artifact_store import ArtifactStore
 from app.auth import SupabaseAuthContext
 from app.config import Settings
 from app.conversation_repository import ConversationRepository
-from app.creation.editing.metadata_use_case import MetadataEditUseCase
+from app.creation.editing.exact_preview_use_case import ExactPreviewUseCase
 from test_source_task_use_case import source_case as source_case  # noqa: F401
 
 
@@ -68,15 +68,16 @@ def test_first_cue_http_concurrent_save_replay_undo_redo_and_add_again(subtitle_
     assert original.snapshot['subtitle_track_ids'] == []
     command = first_cue(starting_id)
 
-    persist = MetadataEditUseCase.persist_montage_edit
+    apply_edit = ExactPreviewUseCase.apply
     adoption_ready = Barrier(2, timeout=10)
 
-    def persist_after_both_validate(self, **kwargs):
+    def apply_after_both_validate(self, task, actor, payload, **kwargs):
+        # Both requests have passed entry checks before either takes the write lock.
         adoption_ready.wait()
-        return persist(self, **kwargs)
+        return apply_edit(self, task, actor, payload, **kwargs)
 
     with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
-        patch.setattr(MetadataEditUseCase, 'persist_montage_edit', persist_after_both_validate)
+        patch.setattr(ExactPreviewUseCase, 'apply', apply_after_both_validate)
         success, competing = sorted(pool.map(lambda payload: client.post(base + '/edits/exact', json=payload),
             [command, {**command, 'request_id': str(uuid4()), 'text': 'Competing cue'}]),
             key=lambda response: response.status_code)

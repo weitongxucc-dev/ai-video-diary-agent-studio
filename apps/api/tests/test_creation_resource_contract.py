@@ -264,7 +264,13 @@ def test_over_budget_facts_are_reported_as_over_budget_not_as_unknown(tmp_path, 
     repo, task, plan, limits = _render_ready_state(tmp_path, clips=2, threads=2)
     _key, resources = _produce(repo, task, plan, limits)
     ceiling = resources[fact]
-    probe = _probe(tmp_path, **{budget_field: ceiling / 2 if budget_field in _FLOAT_BUDGET_FIELDS else ceiling - 1})
+    overrides = {budget_field: ceiling / 2 if budget_field in _FLOAT_BUDGET_FIELDS else ceiling - 1}
+    if fact == "height_px":
+        # Picture limits are orientation-agnostic: the short edge is bounded by
+        # min(max_width_px, max_height_px) and the long edge by their maximum.
+        # Tighten the width side too so no allowed orientation fits the output.
+        overrides["max_width_px"] = ceiling - 1
+    probe = _probe(tmp_path, **overrides)
     assert _verdict(probe, resources) is False
 
 

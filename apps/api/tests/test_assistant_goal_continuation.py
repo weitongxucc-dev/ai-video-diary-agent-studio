@@ -89,7 +89,7 @@ def test_goal_projection_keeps_successful_execution_stale_after_unrelated_versio
         assert conn.execute("SELECT COUNT(*) FROM job_runs").fetchone()[0] == 1
 
 
-def original(repo, *, message="生成一张标题图片，放进当前镜头，采用后生成成片", register=True):
+def original(repo, *, message="生成一张标题图片，放进当前镜头，采用后生成成片", register=True, before_complete=None):
     chat = repo.create("workspace", "member", "task", "task")
     chat = repo.save_draft(chat["id"], "workspace", "member", message, chat["draft_version"])
     context = {"kind": "task", "task_id": "task", "stage": "montage", "selected_object_refs": ["clip:one"],
@@ -98,6 +98,8 @@ def original(repo, *, message="生成一张标题图片，放进当前镜头，�
     turn, inserted = repo.create_turn_idempotent(chat["id"], "workspace", "member", message,
         request_id, chat["draft_version"], request_context=context)
     assert inserted
+    if before_complete is not None:
+        before_complete(chat, turn, context)
     repo.finish_turn(turn["id"], "completed", "图片正在生成。", result={"kind": "task_turn",
         "response": {"media_job": {"job_id": "png:one", "status": "queued"}, "edit_request": None}})
     if register:
@@ -1160,12 +1162,23 @@ def test_home_resume_recorded_request_reconciles_its_job_before_ready(tmp_path,r
 
 
 def test_slow_pending_input_does_not_block_other_goal_receipt_reconciliation(repo):
-    chat, turn, _, context = original(repo)
-    current=repo.get(chat['id'],'workspace','member')
-    draft=repo.save_draft(chat['id'],'workspace','member','只查进度',current['draft_version'])
-    repo.enqueue_input(chat['id'],'workspace','member',target_turn_id=turn['id'],client_request_id='query',
-        message='只查进度',mode='steer',expected_draft_version=draft['draft_version'],expected_reference_version=0,
-        request_context={**context,'selected_reference':None})
+    from app.assistant.inputs import AssistantInputTurnEnded
+
+    def enqueue_while_running(chat, turn, context):
+        current = repo.get(chat['id'], 'workspace', 'member')
+        draft = repo.save_draft(chat['id'], 'workspace', 'member', '只查进度', current['draft_version'])
+        repo.enqueue_input(chat['id'], 'workspace', 'member', target_turn_id=turn['id'], client_request_id='query',
+            message='只查进度', mode='steer', expected_draft_version=draft['draft_version'], expected_reference_version=0,
+            request_context={**context, 'selected_reference': None})
+
+    chat, turn, _, context = original(repo, before_complete=enqueue_while_running)
+    finished = repo.get(chat['id'], 'workspace', 'member')
+    late = repo.save_draft(chat['id'], 'workspace', 'member', '迟到补充', finished['draft_version'])
+    with pytest.raises(AssistantInputTurnEnded):
+        repo.enqueue_input(chat['id'], 'workspace', 'member', target_turn_id=turn['id'], client_request_id='late',
+            message='迟到补充', mode='steer', expected_draft_version=late['draft_version'], expected_reference_version=0,
+            request_context={**context, 'selected_reference': None})
+    repo.save_draft(chat['id'], 'workspace', 'member', '', late['draft_version'])
     _,later,_,_=original(repo)
     entered,release=threading.Event(),threading.Event()
     business=SimpleNamespace(claim_pending_input=lambda candidate:repo.claim_pending_goal_input(candidate,

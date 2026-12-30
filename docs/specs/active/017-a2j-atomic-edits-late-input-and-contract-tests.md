@@ -100,18 +100,21 @@ verify_commands:
 
 ## 验收勾选清单
 
-- [ ] 第 1 条 `pytest` 命令（8 个完整测试文件）全绿（`0 failed`）
-- [ ] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
-- [ ] `corepack pnpm run check:docs` 通过
-- [ ] `git diff --name-only origin/main -- apps/api/app/ apps/api/agent_tools/ apps/api/agent_runtime/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/` 输出为空
-- [ ] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
+- [x] 第 1 条 `pytest` 命令（8 个完整测试文件）全绿（`0 failed`）
+- [x] `uv --directory apps/api tool run ruff==0.15.7 check .` 输出 `All checks passed!`
+- [x] `corepack pnpm run check:docs` 通过
+- [x] `git diff --name-only origin/main -- apps/api/app/ apps/api/agent_tools/ apps/api/agent_runtime/ apps/web/ apps/desktop/ apps/mobile/ AGENTS.md GEMINI.md docs/archive/` 输出为空
+- [x] 完工交付严格按 `.agents/roles/executor.md` 使用「两段式汇报」（`【给主理人的 3 句话】` + `【AI 间技术交接块】`）
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。本单后续由主控在宿主机统一执行硬门禁并同步更新验收勾选与证据口径。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
+- [x] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：21 条失败全部按现行生产契约纯测试对齐（`54ca9355` 原子写事务与 `inputs.py:223` 已结束轮次拒收追加输入、`004-r1a` PR #525 当前回合委托 `current_turn_delegation`、`trace.py:145-149` 缺模型尝试证据标记、`host_resource_probes.py:132-133` 无方向画幅边界）；生产代码零改动，受保护路径 `git diff --name-only origin/main` 为空；仅修改授权 8 个测试文件（另回填本施工单）。
+- [x] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据（分轮如实记录）：
+  - 第 1 轮施工方自检（2026-12-30 本机）：三条 verify_commands 全部 `exit=0`：① 8 文件完整 pytest `262 passed in 56.32s`（real 60.57s；基线 `21 failed, 241 passed`）；② `ruff==0.15.7 check .` `All checks passed!`（real 0.16s）；③ `check:docs` 通过（real 0.38s）。
+  - 第 1 轮主控宿主机 3 项硬门禁实测（2026-12-30）：`verify1` `262 passed in 58.86s` / `elapsed=63.27s`；`ruff` `All checks passed!` / `elapsed=0.22s`；`check:docs` `[check-docs] 检查通过 ✓` / `elapsed=0.36s`；三项均 `exit=0`。
+  - 第 2 轮返工施工方本机自检（2026-12-30；仅返工 `test_fresh_home_requires_the_same_idle_history_and_member` 与回填本施工单）：① `tests/test_companion_commands_http.py` `74 passed in 32.95s`（real 37.78s）；② `ruff==0.15.7 check .` `All checks passed!`（real 0.18s）；③ `check:docs` 通过（real 0.38s）；均 `exit=0`。待主控宿主机第 2 轮复跑与 Tab 2 复审。全部 CAS、并发、`403`/`409`、零写入、脱敏、回执与三态预算断言保留。
 - [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据（纯测试对齐，未做桌面/手机真人交互）：
 - [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据（仅离线测试对齐，无生产持久化变更）：
 - [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据（纯测试对齐，无真实端到端产物）：
@@ -120,5 +123,44 @@ verify_commands:
 ### 验证命令与结果
 
 ```text
-待执行
+第 1 轮施工方自检（本机 2026-12-30）：
+
+1) uv run --directory apps/api --locked python -m pytest -q tests/test_clip_edit_use_cases.py tests/test_assistant_direct_edits.py tests/test_first_source_subtitle.py tests/test_assistant_goal_source_delivery.py tests/test_assistant_goal_continuation.py tests/test_companion_commands_http.py tests/test_assistant_turn_receipt_failure.py tests/test_creation_resource_contract.py
+   exit=0；262 passed in 56.32s；real 60.57s（基线 21 failed, 241 passed）
+
+2) uv --directory apps/api tool run ruff==0.15.7 check .
+   exit=0；All checks passed!；real 0.16s
+
+3) corepack pnpm run check:docs
+   exit=0；[check-docs] 检查通过 ✓；real 0.38s
+   （活动 Markdown 73 个；292 条相对链接全部存在；131 处锚点可解析；归档隔离/README 登记/体积阈值/.env 入库检查均通过）
+
+第 1 轮主控宿主机 3 项硬门禁实测（2026-12-30）：
+
+1) verify1（8 文件完整 pytest）：exit=0；262 passed in 58.86s；elapsed=63.27s
+2) ruff==0.15.7 check .：exit=0；All checks passed!；elapsed=0.22s
+3) corepack pnpm run check:docs：exit=0；[check-docs] 检查通过 ✓；elapsed=0.36s
+
+第 2 轮返工施工方本机自检（2026-12-30，待主控宿主机第 2 轮复跑与 Tab 2 复审）：
+
+1) uv run --directory apps/api --locked python -m pytest -q tests/test_companion_commands_http.py
+   exit=0；74 passed in 32.95s；real 37.78s
+
+2) uv --directory apps/api tool run ruff==0.15.7 check .
+   exit=0；All checks passed!；real 0.18s
+
+3) corepack pnpm run check:docs
+   exit=0；[check-docs] 检查通过 ✓；real 0.38s
+   活动 Markdown: 73 个（归档区 6 个已排除校验）
+   相对链接/锚点: 292 条链接全部存在；131 处章节/显式锚点全部可解析
+   归档隔离: 通过（无活动文档链接 docs/archive/）
+   docs/README.md 登记: 通过
+   体积阈值: 通过（AGENTS.md 119/120 行；docs/README.md 45/80 行；单份权威文档最大 docs/cli.md 281/400 行）
+   .env 入库检查: 通过（2370 个已跟踪文件中无真实 .env）
+
+边界核对：
+- 第 1 轮 git status --short：仅 8 个授权测试文件与本施工单
+- 第 2 轮累计 git status --short：仍为 8 个授权测试文件与本施工单（本轮增量仅 test_companion_commands_http.py 与本施工单）
+- git ls-files --others --exclude-standard：空
+- 受保护路径 git diff --name-only origin/main：空
 ```
