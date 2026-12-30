@@ -25,12 +25,12 @@ def _bound_source(case):
     return goal, event
 
 
-def _append_input(case):
+def _append_input(case, *, target_turn_id=None):
     chat = case.conversations.get(case.chat['id'], 'local', case.actor.member_id)
     draft = case.conversations.save_draft(chat['id'], 'local', case.actor.member_id,
         '先保留作品，等我补充要求再出片。', chat['draft_version'])
     item, created = case.conversations.enqueue_input(chat['id'], 'local', case.actor.member_id,
-        target_turn_id=case.turn['id'], client_request_id=str(uuid4()), message=draft['draft_text'],
+        target_turn_id=target_turn_id or case.turn['id'], client_request_id=str(uuid4()), message=draft['draft_text'],
         mode='steer', expected_draft_version=draft['draft_version'], expected_reference_version=0,
         request_context=case.home_context)
     assert created and item['status'] == 'accepted'
@@ -41,12 +41,17 @@ def _append_input(case):
 @pytest.mark.parametrize('at_commit', [False, True])
 def test_source_delivery_does_not_commit_after_a_same_turn_append_is_accepted(goal_case, at_commit):  # noqa: F811 (shared pytest fixture)
     case = goal_case
+    pending = None if at_commit else _append_input(case)
     goal, event = _bound_source(case)
     submitted, appended = [], []
 
     def submit(_operation, arguments, _actor, _task, _goal, _origin, guard):
         if at_commit and not appended:
-            appended.append(_append_input(case))
+            candidate, = case.conversations.goal_event_candidates()
+            claimed = case.conversations.claim_goal_event(candidate, goal['target_snapshot'], max_rounds=1)
+            assert claimed is not None and 'turn_id' in claimed
+            assert case.conversations.get_turn(claimed['turn_id'])['status'] == 'running'
+            appended.append(_append_input(case, target_turn_id=claimed['turn_id']))
         with case.repo._connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             guard(conn)
@@ -61,8 +66,8 @@ def test_source_delivery_does_not_commit_after_a_same_turn_append_is_accepted(go
         execution=SimpleNamespace(execution=SimpleNamespace(latest=lambda *args: None),
             preview=lambda *args, **kwargs: {'requirements': {'can_continue': True},
                 'script_id': None, 'input_digest': 'original-input'}))
-    if not at_commit:
-        appended.append(_append_input(case))
+    if pending is not None:
+        appended.append(pending)
 
     with pytest.raises(AssistantUnavailable, match='补充要求'):
         continue_adopted_source(business, {'turn_id': goal['current_turn_id']}, event, Event())
@@ -145,11 +150,11 @@ def _service(case, verify):
 @pytest.mark.parametrize('goal_case', [('只保存这份选段。', 'save_only')], indirect=True)
 def test_save_only_waits_for_append_then_reuses_original_event_after_withdrawal(goal_case):  # noqa: F811 (shared pytest fixture)
     case = goal_case
+    pending = _append_input(case)
     goal, event = _bound_source(case)
     root_id = goal['original_turn_id']
     bind(case, [root_id])
     candidate, = case.conversations.goal_event_candidates()
-    pending = _append_input(case)
     assert case.conversations.claim_goal_event(candidate, goal['target_snapshot'], max_rounds=1) is None
     wait = case.conversations.get_turn(root_id)
     assert wait['result']['goal_continuation']['waiting_reason'] == 'await_source_delivery_input'

@@ -52,7 +52,7 @@ def test_rejected_final_receipt_persists_failed_turn_and_sdk_evidence(tmp_path, 
     assert saved['result']['reason'] == 'final_receipt_rejected'
     assert saved['result']['response'] == before['response']
     assert saved['result']['provider_usage'] == runtime['provider_usage']
-    assert saved['result']['trace_events'] == runtime['trace_events']
+    assert saved['result']['trace_events'] == [*runtime['trace_events'], {'type': '_model_attempt_evidence_missing'}]
     assert 'foreign' not in str(saved['result']['response'])
     trace = project_turn_trace(saved)
     assert trace['usage_status'] == 'known'
