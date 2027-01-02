@@ -1,6 +1,6 @@
 # T1 · 制作轨迹检查器
 
-[打开离线样板](../prototypes/trace/T1/曜核-轨迹-T1.html) · [整屏与复测](acceptance.md) · [施工单](../../specs/active/021-t1-trace-inspector-design.md) · [A6 原件](../agent-chat/README.md)
+[打开离线样板](../prototypes/trace/T1/曜核-轨迹-T1.html) · [整屏与复测](acceptance.md) · [映射与缺口](mapping.md) · [A6 原件](../agent-chat/README.md)
 
 桌面设计候选。主理人已选定四条业务泳道，具体交互和视觉待试走。适用[工作台 §4](../../product/workbench.md#4-轨迹回答这条片为什么这样做)。数据和权限切换均为本地示例，正式产品没有接入本样板。
 
