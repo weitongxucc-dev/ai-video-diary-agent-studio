@@ -111,6 +111,7 @@ corepack pnpm run lint:web
 corepack pnpm run test:design-system
 corepack pnpm run test:web-contract
 corepack pnpm --dir apps/web exec vitest run --no-file-parallelism src/components/agent-chat src/lib/api/__tests__/creation-transport-final.test.ts src/components/__tests__/{AssistantConversationPanel,TaskLlmConnectionPicker,HomeCommandComposer,ReferencePicker,useAssistantConversationReadRaces,AssistantSendControl}.test.tsx
+corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTaskWorkspace.test.tsx -t "refreshes task dialogue access|keeps the real shell proposal"
 corepack pnpm run build:web
 corepack pnpm run check:docs
 ```
@@ -118,4 +119,8 @@ corepack pnpm run check:docs
 冻结安装、设计契约及每文件样式预算、Web 契约和生产构建通过。ESLint 为 0 错误、65 警告。
 上列 11 个测试文件串行运行，529 项通过，未调整超时。首次与构建并行运行时一个用例超时并影响同组后续用例。文档校验通过。
 
-额外抽测 `corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTaskWorkspace.test.tsx -t "refreshes task dialogue access"` 有 3 例失败。旧测试在加载时保存禁用的 textarea 引用，编辑器加载后旧节点已卸载，未到达业务断言。已提交范围外测试迁移申请 `msg_ef7dcb11aa13`，待主控授权，未修改该文件。
+### 工作台额外回归与限制
+
+- 无选区服务的嵌入入口不能核验句中对象，沿用普通文本框。作品主对话在成员及选区服务就绪后启用 ProseMirror。初测失败的 3 项对话权限用例复测通过，另 3 项提案弹窗用例通过。
+- 旧工作台测试 `keeps an unconfirmed workbench send separate from a known local edit rejection` 仍失败。它把输入写入加载时保存的旧 textarea，实际编辑器收到的草稿为空。单测文件 `apps/web/src/components/__tests__/CreationTaskWorkspace.test.tsx` 不在原白名单内。范围申请 `msg_ef7dcb11aa13` 和询问 `msg_73490dc87698` 未获明确放行，主控停止后按 `msg_16ee2c98a983` 自行裁定保留原边界，未改动该文件。
+- 仅在临时 Vitest 配置中使用内存转换，将完整工作台用例的输入定位切换到可编辑节点，改用粘贴事件及正文全等读回，保留原业务断言。16 项通过，覆盖本机编辑、校验拒绝、结果未知和持久化失败。此为诊断证据，仓库原脚本仍需迁移后重跑，未宣称全套工作台测试通过。

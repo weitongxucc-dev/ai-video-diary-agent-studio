@@ -5469,7 +5469,7 @@ it("keeps the draft during a default model refresh and never sends an unbound ta
   expect(send).not.toHaveBeenCalled();
   await act(async () => finish({...capabilities, default_llm:null}));
   expect(screen.getByRole("button", {name:"发送"})).toBeDisabled();
-  expect(screen.getByRole("textbox").textContent).toBe("保留草稿");
+  expect(screen.getByRole("textbox")).toHaveValue("保留草稿");
 });
 
 it("allows only local edits when the default is missing and no override was requested", async () => {
@@ -5570,6 +5570,7 @@ describe("A6 作品对话",()=>{
       materialUsage={{taskId:task.scope_id,taskName:"作品",versionId,clips:[],selectedClipId:null}}/></AssistantConversationProvider>;
     const view=render(renderPanel("v1"));
     const preview=await screen.findByRole("button",{name:"仅预览"});
+    expect(screen.getByRole("textbox",{name:"对话要求"})).toHaveAttribute("contenteditable","true");
     await waitFor(()=>expect(preview).toBeEnabled());
     fireEvent.click(preview);
     const payload={selected_references:[shot],content_parts:[{type:"text",text:"换成夜景"}]};

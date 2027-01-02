@@ -1142,8 +1142,8 @@ export function AssistantConversationPanel({
   };
   const conversationId = conversation?.id;
   const structured = taskModel && conversation?.scope_kind === "task";
-  // Never persist inline positions under an unresolved member identity.
-  const editorReady = structured && Boolean(taskModelMember);
+  // Standalone hosts without a selection provider cannot authorize or restore inline objects.
+  const editorReady = structured && Boolean(taskModelMember && selection);
   const draftScope = JSON.stringify(["chat-positions",workspaceId,taskModelMember,conversation?.scope_id,conversationId]);
   const references = selection?.items ?? [];
   const positions = structured && documentDraft?.message === input ? documentDraft.positions : [];
@@ -1747,6 +1747,9 @@ export function AssistantConversationPanel({
   const sessionTitle = conversation?.title?.trim() || (state.currentConversationLoadFailed ? "当前对话" : "新对话");
   const workActions = isValidElement<{children: ReactNode}>(composerActions) && composerActions.type === Fragment
     ? Children.toArray(composerActions.props.children) : Children.toArray(composerActions);
+  const modelPicker = taskModel ? <TaskLlmConnectionPicker combined={editorReady} model={model}
+    defaultLlm={capabilities?.default_llm} disabled={state.loading || compacting || currentRunning || Boolean(state.inputRecovery)}
+    allowOverride={taskModelAvailable}/> : null;
   const capacity = <AssistantContextUsage key={model.preferenceScope} conversation={model.preferenceScope ? conversation : null}
             binding={capacityBinding}
             bindingUnavailable={checkingDefault || model.selectionBlocked || model.blocked || Boolean(model.original && !currentRunning)}
@@ -1977,8 +1980,7 @@ export function AssistantConversationPanel({
             onInput(input.slice(0,focus.selectionStart-1)+input.slice(focus.selectionStart));
           }}}
         disabled={inputDisabled} skillDisabled={Boolean(skillDisabled)} append={appendDraft}
-        model={taskModel ? <TaskLlmConnectionPicker combined={editorReady} model={model} defaultLlm={capabilities?.default_llm}
-            disabled={state.loading || compacting || currentRunning || Boolean(state.inputRecovery)} allowOverride={taskModelAvailable} /> : null} capacity={capacity}>
+        model={modelPicker} capacity={capacity}>
         {actions}
       </ChatToolbar> :
       <div className="assistant-conversation-actions">
@@ -1987,6 +1989,7 @@ export function AssistantConversationPanel({
           {selection ? <Tooltip label="添加制作技能"><Button type="button" variant="ghost" size="icon" aria-label="添加制作技能"
             aria-expanded={skillMenuOpen} aria-controls={skillMenuOpen ? `${diagnosticsId}-commands` : undefined}
             disabled={skillDisabled} onClick={() => { setSkillMenuOpen(!skillMenuOpen); setMenuClosedFor(input); setReferencePickerOpen(false); focus?.focus(); }}><Slash size={15} aria-hidden/></Button></Tooltip> : null}
+          {modelPicker}
         </div>
         <div className="assistant-composer-right">{capacity}{actions}</div>
       </div>}
