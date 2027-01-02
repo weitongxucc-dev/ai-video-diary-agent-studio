@@ -15,6 +15,7 @@
 | 运行责任、Pi 接入与交付、跨平台实现、编排、媒体、观测、模型预算 | [系统架构](system-architecture.md) |
 | 双视图、可见状态组、视觉、交互和用户文案 | [设计规范](../DESIGN.md)、[体验架构与需求覆盖](design/experience.md)、[桌面原型试走](design/prototypes/README.md)、[设计目录与样板状态](design/README.md) |
 | 作品主对话与组件复用 | [A6 基准与适用范围](design/agent-chat/README.md) · [组件复用](design/agent-chat/components.md) · [交互验收](design/agent-chat/acceptance.md) |
+| 制作轨迹设计候选 | [T1 四泳道](design/trace/README.md) · [离线试走](design/trace/acceptance.md) |
 | 设计系统分项 | [基础尺度](design/foundations.md) · [共享组件](design/components.md) · [布局](design/layouts.md) · [交互](design/interactions.md) · [业务场景](design/patterns.md) |
 | 身份、授权、隔离、安全与外发 | [认证边界](auth-workspace-boundary.md) |
 | 素材、强过滤标签、知识溯源和索引生命周期 | [数据治理](data-governance.md) |

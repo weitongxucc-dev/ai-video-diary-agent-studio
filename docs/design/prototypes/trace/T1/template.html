@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>曜核 · 制作轨迹 · 离线样板</title>
+<style>/*STYLE*/</style>
+<body>
+<div id="demo" class="line">
+  <strong>曜核</strong><span>离线样板 · 示例数据</span>
+  <select id="scene" aria-label="示例场景"></select>
+  <span class="grow"></span>
+  <select id="access" aria-label="模拟查看权限"><option>普通成员</option><option>获准查看技术详情</option><option>原文权限已撤销</option></select>
+  <button id="theme">深色</button>
+</div>
+<div id="shell">
+  <nav aria-label="作品导航"><img src="ICON_DATA" alt="曜核"><div id="navicons"></div></nav>
+  <section id="chat">
+    <header><strong>封箱机工作流程</strong><span class="muted" id="edition"></span><button id="dismiss">返回轨迹</button></header>
+    <div id="feed"></div>
+    <div id="composer">
+      <textarea id="draft" aria-label="对话草稿" placeholder="写下你的剪辑想法，@ 引用，/ 选技能"></textarea>
+      <div id="tools" class="line muted" title="离线样板只保留本页草稿"></div>
+    </div>
+  </section>
+  <main>
+    <header>
+      <div class="segment"><button id="other">剪辑</button><button id="trace">轨迹</button></div>
+      <span class="grow"></span><span id="authors" class="muted"></span>
+      <button id="full"></button>
+    </header>
+    <section id="editor" hidden>
+      <img src="CLOSE_DATA" alt="第 4 版出箱近景">
+      <div>第 4 版 · 结尾 12–16 秒</div>
+      <label>播放位置 <input id="playhead" type="range" min="12" max="16" value="14" step=".1"> <output id="position">14 秒</output></label>
+    </section>
+    <div id="conversation" hidden></div>
+    <section id="workspace">
+      <div id="old" hidden>正在查看第 3 版记录 · 当前剪辑第 4 版</div>
+      <div class="line" id="summary">
+        <strong>制作轨迹</strong><span id="count" class="muted"></span><span class="grow"></span>
+        <select id="version" aria-label="查看版本"><option value="4">第 4 版</option><option value="3">第 3 版</option></select>
+        <select id="scope" aria-label="轮次范围"><option>全部轮次</option><option>本轮</option></select>
+      </div>
+      <div class="line" id="stats"></div>
+      <div class="line" id="filter">
+        <div id="lanes" class="line"></div>
+        <select id="type" aria-label="事件类型"></select>
+        <div class="grow"></div>
+        <div id="find" class="line"><input type="search" id="search" placeholder="搜索步骤" aria-label="搜索步骤"><small id="hits"></small><button id="prev"></button><button id="next"></button></div>
+        <button id="reset">清除筛选</button>
+      </div>
+      <div class="line" id="axisHead">
+        <button id="fold"></button><select id="mode" aria-label="时间轴模式"></select>
+        <span id="rangeText"></span><span class="grow"></span>
+        <button id="left"></button><button id="minus"></button><button id="scale">100%</button><button id="plus"></button><button id="right"></button>
+      </div>
+      <div id="timeline">
+        <div id="labels"></div>
+        <div id="track" tabindex="0" aria-label="时间轴，拖动框选，滚轮缩放，按住换档键拖动平移"></div>
+      </div>
+      <div id="body">
+        <section id="records">
+          <div class="line" id="listhead"><strong>事件记录</strong><span class="muted" id="matches"></span><span class="grow"></span><button id="expand">全部展开</button><button id="collapse">全部折叠</button></div>
+          <div id="list" aria-label="按轮次查看步骤" tabindex="0"><div id="rows"></div></div>
+        </section>
+        <div id="split" role="separator" aria-label="步骤列表宽度" aria-controls="records" aria-orientation="vertical" tabindex="0"></div>
+        <aside id="detail" aria-label="步骤详情"></aside>
+      </div>
+    </section>
+  </main>
+</div>
+<dialog id="source"></dialog>
+<div id="tip" hidden></div><div id="announce" role="status" class="sr"></div>
+<script>/*SCRIPT*/</script>
+</body></html>
