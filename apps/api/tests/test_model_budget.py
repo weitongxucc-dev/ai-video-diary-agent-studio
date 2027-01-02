@@ -38,6 +38,20 @@ def request(admission, **kwargs):
                              connection=admission.connection), **{"context_window": 100, "max_output": 10, **kwargs})
 
 
+def test_real_input_estimate_replaces_capacity_but_does_not_bypass_admin_cap(tmp_path):
+    repo = ConversationRepository(tmp_path / "estimated.db")
+    scope = start(repo)
+    admission = ModelAdmission.from_settings(settings())
+    small = dict(context_window=1_000_000, estimated_input=100, max_output=10)
+    for invalid in [None, 0, False, -1, 1.5]:
+        assert not repo.reserve_model_attempt(*scope, admission, request(admission, **{**small, "estimated_input": invalid}))
+    too_large = request(admission, **{**small, "estimated_input": 101})
+    assert repo.reserve_model_attempt(*scope, admission, too_large, detailed=True).reason == "limit_exceeded"
+    events = [request(admission, **small) for _ in range(2)]
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(lambda event: repo.reserve_model_attempt(*scope, admission, event), events)) == [False, True]
+
+
 def test_concurrent_reservations_and_restarts_share_one_cap(tmp_path):
     repo = ConversationRepository(tmp_path / "budget.db")
     scope = start(repo)
@@ -509,7 +523,7 @@ def test_alias_ceiling_never_reduces_a_known_context_window(tmp_path):
 
 def test_every_builtin_default_flagship_reserves_within_default_budget(tmp_path):
     """The default Pi-derived rates must admit every built-in flagship's first
-    reservation for a normal-size request, and still block a truly oversized one."""
+    reservation and never inject a fixed spending limit."""
     from app.assistant.provider_catalog import _DEFAULT_MODEL_FLAGSHIPS, provider_spec
 
     repo = ConversationRepository(tmp_path / "budget.db")
@@ -523,13 +537,19 @@ def test_every_builtin_default_flagship_reserves_within_default_budget(tmp_path)
             *scope, admission, request(admission, context_window=8_000, max_output=1_400), detailed=True)
         assert decision.allowed is True, f"{provider} {model} first reservation denied: {decision.reason}"
 
-    over_budget = ModelAdmission.from_settings(Settings.from_env({
+    flagship = ModelAdmission.from_settings(Settings.from_env({
         "LLM_PROVIDER": "openai", "LLM_MODEL": "gpt-6.3-astra",
         "LLM_BASE_URL": provider_spec("openai").base_url}))
     scope = start(repo)
-    denied = repo.reserve_model_attempt(
-        *scope, over_budget, request(over_budget, context_window=20_000_000, max_output=1_400), detailed=True)
-    assert denied.allowed is False and denied.reason == "limit_exceeded"
+    for size in (1000, 750_000):
+        event = request(flagship, context_window=1_000_000, estimated_input=size, max_output=8192)
+        assert repo.reserve_model_attempt(*scope, flagship, event)
+        assert not repo.reserve_model_attempt(*scope, flagship, event)
+    with repo._connect() as conn:
+        holds = conn.execute("SELECT reserved_tokens, reserved_micros FROM assistant_model_reservations "
+                             "WHERE turn_id=? ORDER BY reserved_tokens", (scope[-1],)).fetchall()
+    assert [row["reserved_tokens"] for row in holds] == [9192, 758192]
+    assert holds[1]["reserved_micros"] > 5_000_000
 
 
 def test_unbound_legacy_cloud_entry_points_do_not_spend_from_a_capped_goal():

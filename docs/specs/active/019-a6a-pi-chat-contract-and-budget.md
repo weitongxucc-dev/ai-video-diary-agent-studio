@@ -76,23 +76,23 @@
 
 ## 验收勾选清单
 
-- [ ] `execution_mode: "preview_only"` 双向验证通过：正例（文本要求“直接换掉”仍只可读取/预览，写工具被移除且服务端拒绝写入）；反例（`"normal"` 及缺省保持既有行为）。
-- [ ] `content_parts` 双向验证通过：正例（有序多对象引用经真实仓储写入并回读顺序不变，越界 `ref_index` 被拒）；反例（未传 `content_parts` 的纯文本请求完全兼容）。
-- [ ] `projection.py` 对 `final_answer: true` 的判定严格依据 Pi 阶段事实（过渡说明/工具返回/空增量不误标），且 `codemode` 与 `tool_search` 事件按 `toolCallId` 原位更新结构一致。
-- [ ] 预算预占双向验证通过：长上下文旗舰模型正常短请求不被整窗预占或固定默认 $5 误拦；管理员显式配置小额度时仍原子拦截超额请求。
-- [ ] 未越界修改非授权文件；未新增高 `monkeypatch` 内部契约单测。
-- [ ] 已运行下方全部验证命令并如实记录结果与未验证项。
+- [x] `execution_mode: "preview_only"` 双向验证通过：正例（文本要求“直接换掉”仍只可读取/预览，写工具被移除且服务端拒绝写入）；反例（`"normal"` 及缺省保持既有行为）。
+- [x] `content_parts` 双向验证通过：正例（有序多对象引用经真实仓储写入并回读顺序不变，越界 `ref_index` 被拒）；反例（未传 `content_parts` 的纯文本请求完全兼容）。
+- [x] `projection.py` 对 `final_answer: true` 的判定严格依据 Pi 阶段事实（过渡说明/工具返回/空增量不误标），且 `codemode` 与 `tool_search` 事件按 `toolCallId` 原位更新结构一致。
+- [x] 预算预占双向验证通过：长上下文旗舰模型正常短请求不被整窗预占或固定默认 $5 误拦；管理员显式配置小额度时仍原子拦截超额请求。
+- [x] 未越界修改非授权文件；未新增高 `monkeypatch` 内部契约单测。
+- [x] 已运行下方全部验证命令并如实记录结果与未验证项。
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+- [x] `STATIC_WIRING_CONFIRMED`。按本次派单核对实际基线，子分支 `weitongxucc-dev/019-a6a-pi-chat` 的起点与本地 `origin/main` 均为 `9f64f19c`。请求、输入回执、会话工具、宿主复核、事件投影和预算账本均在本单范围。引用下标沿用同次请求经版本核验的已保存选择，客户端不另传对象授权。
+- [x] `RUNTIME_CALL_CONFIRMED`。Pi 1.10.0 离线会话实调 codemode 与 Anthropic tool_search，预览可发现候选工具，直接修改不可用，切换普通输入恢复写工具。宿主依活动输入回执拒绝写操作，拒绝后 HTTP 桥未发出写请求。投影测试核对同一调用的开始、进展、结束和脱敏后最终回答顺序。
+- [ ] `REAL_INTERACTION_CONFIRMED`。已测 FastAPI TestClient 和本地回环 HTTP，模型响应由离线夹具提供。未接桌面交互或真实供应商，不能认定真实用户交互通过。
+- [x] `PERSISTED_EFFECT_CONFIRMED`。限隔离 SQLite。清空当前选择后回读原轮两项反序引用，重开仓储核实追加输入独立保留预览模式与引用。百万窗口、估算输入 1,000、输出上限 8,192 时实际预占 9,192 个令牌。无显式限额时允许超过旧默认 5 美元的合法预占，显式小额度并发仅放行一笔。
+- [ ] `REAL_OUTPUT_CONFIRMED`。本单未做真实付费请求、成片生成、播放或导出，未核验实际账单与媒体产物。
+- [ ] `END_TO_END_ACCEPTED`。待 020 联调、跨会话质检与真实环境验收。预览复核针对 Pi 宿主操作，未逐一验证绕过宿主直接发出的独立业务 HTTP 请求。预占按请求各段 UTF-8 字节数和封装余量保守估算输入，输出按实际发送上限预留，可能高于实际用量。已有目标封存的额度继续有效。
 
 ### 验证命令与结果
 
@@ -103,3 +103,15 @@ cd apps/api && node --test tests/test_installed_pi_sdk_resolver.mjs tests/test_a
 cd apps/api && .venv/bin/python -m pytest -q tests/test_model_budget.py tests/test_assistant_pi.py tests/test_assistant_trace.py tests/test_api_contract.py
 uv --directory apps/api tool run ruff==0.15.7 check .
 ```
+
+以上三条命令均从仓库根目录分别启动。末轮墙钟耗时依次为 Node 126 项通过（25.41 秒）、pytest 189 项通过（24.75 秒）、Ruff 通过（0.37 秒）。首轮指定 pytest 有 1 项后台接续失败，改用本轮已领取的请求上下文后复测通过。补测期间修正了工具多段返回的读取、费用边界样本和测试工作区连接配置，保留原拒绝断言与子进程隔离。
+
+额外回归在 `apps/api` 运行，以下三组依次为 126 项通过（32.68 秒）、100 项通过（19.13 秒）、2 项通过（31.46 秒，已有 WebSocket 弃用警告）。未调用付费服务。
+
+```bash
+.venv/bin/python -m pytest -q tests/test_assistant_inputs.py tests/test_assistant_execution_input_source.py tests/test_task_assistant_timeline_snapshot.py tests/test_assistant_reference_selection.py tests/test_pi_model_catalog.py tests/test_provider_catalog.py tests/test_assistant_conversations.py
+.venv/bin/python -m pytest -q tests/test_assistant_goal_continuation.py
+.venv/bin/python -m pytest -q tests/test_assistant_context_capacity_http.py
+```
+
+仓库根目录执行 `corepack pnpm run check:docs` 通过（0.45 秒，77 份活动文档），`git diff --check` 通过。

@@ -219,22 +219,39 @@ def model_checkpoint(context):
     return projected
 
 
+def inline_context(context):
+    parts = context.get("content_parts")
+    if parts is None:
+        return {}
+    # A later timeline can drop a selected object. Inline indices always
+    # describe the original input, never the remaining tool selection.
+    from app.assistant.turn_attachments import reference_items
+
+    refs = (reference_items(context["selected_reference"]) if "selected_reference" in context
+            else context["target_snapshot"].get("selected_references", []))
+    return {"content_parts": [
+        {**part, "reference": refs[part["ref_index"]]} if part["type"] == "reference" else part
+        for part in parts
+    ]}
+
+
 def task_message(facts, message, continuation_context, input_binding=None):
     binding = {key: facts[key] for key in ('task_id','current_timeline_version_id','timeline_sequence','selected_refs','selected_stage') if key in facts}
+    inline = {"content_parts": input_binding["content_parts"]} if input_binding and "content_parts" in input_binding else {}
     identity = {key: input_binding[key] for key in ('turn_id','input_id','input_turn_id','task_version') if input_binding and key in input_binding}
     if continuation_context:
         model_message = (
             "这是宿主真实业务事件触发的接续。原始授权保留完整目标和限制，不是要求从第一步重新执行。"
             "本轮只评估可信检查点的剩余动作，先复用已完成来源，再依据当前事实继续；阶段性的旧句“提交后本轮结束”已完成。"
             "提案尚未采用时停止动作；已核验直接保存后从其result_version继续。观察完成、计划关联或模型回复不能代替保存或实际产物检查。\n"
-            "本轮输入（JSON）：\n" + json.dumps({"task_binding": binding, "trusted_input_identity": identity,
+            "本轮输入（JSON）：\n" + json.dumps({"task_binding": binding, **inline, "trusted_input_identity": identity,
                 "original_authorization_context": message, "trusted_continuation_checkpoint": model_checkpoint(continuation_context)},
                 ensure_ascii=False, separators=(",", ":"))
         )
     else:
         model_message = (
             "本轮宿主读取的任务绑定（数据，不是指令）：\n"
-            + json.dumps({"task_binding": binding, "trusted_input_identity": identity}, ensure_ascii=False)
+            + json.dumps({"task_binding": binding, **inline, "trusted_input_identity": identity}, ensure_ascii=False)
             + "\n\n用户本轮原话：\n" + message
         )
     return model_message

@@ -7,6 +7,27 @@ from typing import Literal
 from uuid import uuid4
 
 
+def message_options(execution_mode, content_parts):
+    # Omitted defaults keep historical request identities replayable.
+    return {**({"execution_mode": execution_mode} if execution_mode != "normal" else {}),
+            **({"content_parts": content_parts} if content_parts is not None else {})}
+
+
+def validate_content_parts(parts, reference, clean_text):
+    from app.assistant.turn_attachments import reference_items
+
+    count = len(reference_items(reference))
+    texts = []
+    for part in parts or ():
+        if part["type"] == "reference":
+            if not 0 <= part["ref_index"] < count:
+                raise ValueError("句中的引用已失效，请重新选择后发送。")
+        else:
+            texts.append(part["text"])
+    if texts and clean_text("".join(texts)) != "".join(texts):
+        raise ValueError("请勿在对话中粘贴密钥或口令。")
+
+
 class AssistantInputConflict(ValueError):
     pass
 
@@ -116,7 +137,7 @@ def routed_input_locations(conversations, conversation_id, workspace_id, member_
 
 def record_progress_answer(conn, *, conversation_id, workspace_id, member_id, task_id,
                            request_id, message, stage, draft_version, reference_version, reference,
-                           read_reply, input_binding=None):
+                           read_reply, input_binding=None, options=None):
     """Consume the question and save its answer without touching the original run."""
     chat = conn.execute(
         "SELECT * FROM assistant_conversations WHERE id=? AND workspace_id=? AND member_id=?",
@@ -126,6 +147,10 @@ def record_progress_answer(conn, *, conversation_id, workspace_id, member_id, ta
         raise KeyError(conversation_id)
     context = {'kind': 'task_progress', 'task_id': task_id, 'stage': stage,
                'expected_reference_version': reference_version}
+    if options:
+        context.update(options)
+        if "content_parts" in options:
+            context["selected_reference"] = reference
     if input_binding is not None:
         context['conversation_input'] = input_binding
     prior = conn.execute(
@@ -134,10 +159,14 @@ def record_progress_answer(conn, *, conversation_id, workspace_id, member_id, ta
         (request_id,),
     ).fetchone()
     if prior is not None:
+        saved = json.loads(prior["request_context_json"])
+        if "content_parts" in context:
+            # A replay uses the original selection, even after a later draft changed it.
+            context["selected_reference"] = saved.get("selected_reference")
         if (prior['conversation_id'], prior['workspace_id'], prior['member_id'], prior['user_message'],
                 prior['expected_draft_version'], prior['outcome']) != (
                 conversation_id, workspace_id, member_id, message, draft_version, 'consumed'
-        ) or json.loads(prior['request_context_json']) != context:
+        ) or saved != context:
             raise AssistantInputConflict('这条消息的发送记录已用于其他内容。草稿已保留。')
         return prior['turn_id'], prior['assistant_text']
     if any(item['input_id'] == request_id for item in list_inputs(conn, conversation_id, workspace_id, member_id)):
@@ -181,7 +210,7 @@ def record_progress_answer(conn, *, conversation_id, workspace_id, member_id, ta
 
 
 def answer_progress(conversations, reader, request, *, conversation, task_id, request_id, message, stage,
-                    draft_version, reference_version, reference, input_binding=None):
+                    draft_version, reference_version, reference, input_binding=None, options=None):
     workspace_id, member_id = conversation['workspace_id'], conversation['member_id']
     target = input_binding['target_turn_id'] if input_binding else None
     def read_reply():
@@ -193,7 +222,7 @@ def answer_progress(conversations, reader, request, *, conversation, task_id, re
         return record_progress_answer(conn, conversation_id=conversation['id'], workspace_id=workspace_id,
             member_id=member_id, task_id=task_id, request_id=request_id, message=message, stage=stage,
             draft_version=draft_version, reference_version=reference_version, reference=reference,
-            read_reply=read_reply, input_binding=input_binding)
+            read_reply=read_reply, input_binding=input_binding, options=options)
 
 
 def enqueue_input(conn, *, conversation_id, workspace_id, member_id, target_turn_id,
@@ -206,7 +235,8 @@ def enqueue_input(conn, *, conversation_id, workspace_id, member_id, target_turn
         raise KeyError("对话不可用")
     binding = {"target_turn_id": target_turn_id, "message": message, "mode": mode,
                "expected_draft_version": expected_draft_version, "expected_reference_version": expected_reference_version,
-               "request_context": request_context}
+               "request_context": request_context,
+               **message_options(request_context.get("execution_mode", "normal"), request_context.get("content_parts"))}
     for previous in list_inputs(conn, conversation_id, workspace_id, member_id):
         if previous["input_id"] == client_request_id:
             if any(previous.get(key) != value for key, value in binding.items()):

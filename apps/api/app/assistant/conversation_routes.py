@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from app.assistant.inputs import (
     AssistantInputConflict, AssistantInputTurnEnded, answer_progress, is_progress_question, routed_input_locations,
+    message_options, validate_content_parts,
 )
 from app.assistant.turn_attachments import PDF_KIND, VIDEO_KIND, attachment_items, reference_items, without_attachments
 from app.assistant.turn_pdf import MAX_PDF_BASE64, TurnPdfError, TurnPdfStore, TurnPdfUpload
@@ -154,6 +155,9 @@ class ConversationHTTPAdapter:
             for turn in turns:
                 for kind, source in sources.get(turn['id'], {}).items():
                     turn[kind] = {**source, 'label': redact(source['label'])}
+                if turn.get("content_parts") is not None:
+                    turn["selected_references"] = [{**ref, "label": redact(ref["label"])}
+                                                   for ref in references.get(turn["id"], [])]
                 catalog = [ref for ref in references.get(turn['id'], []) if ref['kind'] == 'catalog_resource']
                 if catalog:
                     turn['catalog_references'] = [{**ref, 'label': redact(ref['label'])} for ref in catalog]
@@ -456,17 +460,30 @@ class ConversationHTTPAdapter:
             raise HTTPException(status_code=404, detail='目标轮次不存在或当前不可访问。')
         if context.get('kind') == 'context_compaction':
             raise HTTPException(status_code=409, detail='正在整理对话。草稿已保留，可以稍后发送。')
-        binding = dict(input_id=input_id, target_turn_id=target_id, message=payload.message, mode=payload.mode,
+        options = message_options(payload.execution_mode, payload.model_dump()["content_parts"])
+        if options and context.get("kind") not in {"task", "task_progress"}:
+            raise HTTPException(422, "请在作品对话中使用这项操作。")
+        binding = dict(**options, input_id=input_id, target_turn_id=target_id, message=payload.message, mode=payload.mode,
                        expected_draft_version=payload.expected_draft_version,
                        expected_reference_version=payload.expected_reference_version)
         previous = next((item for item in conversations.list_inputs(conversation_id, workspace_id, member_id)
                          if item['input_id'] == input_id), None)
         if previous is not None:
-            if any(previous[key] != value for key, value in binding.items()):
+            if (any(previous.get(key) != value for key, value in binding.items())
+                    or any(previous.get(key) != options.get(key) for key in ("content_parts", "execution_mode"))):
                 raise HTTPException(409, '这条消息的发送记录已用于其他内容。草稿已保留。')
             return {'input': previous, 'draft_version': payload.expected_draft_version + 1}
         if conversation['reference_version'] != payload.expected_reference_version:
             raise HTTPException(status_code=409, detail='选中引用已变化，请重新读取后发送。')
+        try:
+            validate_content_parts(options.get("content_parts"), conversation["selected_reference"],
+                                   lambda text: self._clean_text(text, workspace_id))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        # Each newly consumed input owns its mode and inline ordering.
+        for key in ("content_parts", "execution_mode", "conversation_input"):
+            context.pop(key, None)
+        context.update(options)
         task_id = conversation['scope_id'] if conversation['scope_kind'] == 'task' else None
         if task_id and context.get('task_id') == task_id and is_progress_question(payload.message):
             self._validate_scope(request, 'task', task_id)
@@ -474,7 +491,7 @@ class ConversationHTTPAdapter:
                 answer_progress(conversations, self._read_task_progress, request, conversation=conversation,
                     task_id=task_id, request_id=input_id, message=payload.message, stage=context.get('stage', 'montage'),
                     draft_version=payload.expected_draft_version, reference_version=payload.expected_reference_version,
-                    reference=conversation['selected_reference'], input_binding=binding)
+                    reference=conversation['selected_reference'], input_binding=binding, options=options)
             except AssistantInputConflict as exc:
                 raise HTTPException(409, str(exc)) from exc
             except KeyError as exc:
@@ -501,6 +518,7 @@ class ConversationHTTPAdapter:
             if len(payload.message) > 1000:
                 raise HTTPException(422, '请把补充要求缩短到 1000 字以内。草稿已保留。') from exc
             follow_up = CreationTaskAssistantTurnRequest(
+                **options,
                 conversation_id=conversation_id, client_request_id=payload.client_request_id,
                 message=payload.message, expected_draft_version=payload.expected_draft_version,
                 expected_reference_version=payload.expected_reference_version,

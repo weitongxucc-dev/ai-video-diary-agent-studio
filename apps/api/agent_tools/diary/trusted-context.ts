@@ -13,8 +13,10 @@ export function readAgentContext(environment: Record<string, string | undefined>
   const selectedKnowledge = environment.AI_VIDEO_DIARY_AGENT_KNOWLEDGE_REFERENCE ? JSON.parse(environment.AI_VIDEO_DIARY_AGENT_KNOWLEDGE_REFERENCE) : null;
   const selectedTaskVersion = environment.AI_VIDEO_DIARY_AGENT_TASK_VERSION ? JSON.parse(environment.AI_VIDEO_DIARY_AGENT_TASK_VERSION) : null;
 
+  const previewOnly = selectedTaskVersion?.execution_mode === "preview_only";
+  if (selectedTaskVersion) delete selectedTaskVersion.execution_mode;
   return {
-    apiBase, taskId, stage, selectedRefs, selectedReferences, playheadMs, selectedProfile, selectedKnowledge, selectedTaskVersion,
+    previewOnly, apiBase, taskId, stage, selectedRefs, selectedReferences, playheadMs, selectedProfile, selectedKnowledge, selectedTaskVersion,
     initialTaskRead: environment.AI_VIDEO_DIARY_AGENT_TASK_READ_READY === '1',
     initialScriptDraftUpdatedAt: environment.AI_VIDEO_DIARY_AGENT_SCRIPT_DRAFT_UPDATED_AT || null,
     initialEditCapabilities: environment.AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES ? JSON.parse(environment.AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES) : null,

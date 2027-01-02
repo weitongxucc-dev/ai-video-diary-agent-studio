@@ -1,7 +1,7 @@
 import {readAgentContext, verifyTaskVersion as verifyVersion} from './trusted-context.ts';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createBusinessRequest, BusinessRequestError, BusinessResultUnknown, RequestNotSubmitted, safeBusinessFailure, safeFailureText, credentialSecrets} from './transport.ts';
-import type {BusinessFailure, HostBusinessCall} from './transport.ts';
+import type {AuthorizeWrite, BusinessFailure, HostBusinessCall} from './transport.ts';
 import {typedRequestId as requestIdentity} from './request-identity.ts';
 import {createToolCallScope} from './registration.ts';
 import {createPreviewBudget, createExecutionGuards} from './turn-actions.ts';
@@ -30,7 +30,7 @@ import {registerExecutionTools} from './execution-tools.ts';
 import {registerControlledCodemode} from '../controlled_codemode.ts';
 import type {ToolRegistrar} from './contracts.ts';
 
-export function createDiaryTools(environment: Record<string, string | undefined>, declarations = readAgentContext(environment), businessCall?: HostBusinessCall) {
+export function createDiaryTools(environment: Record<string, string | undefined>, declarations = readAgentContext(environment), businessCall?: HostBusinessCall, authorizeWrite?: AuthorizeWrite) {
   const {apiBase, taskId, stage, selectedRefs, selectedReferences, playheadMs, selectedProfile, selectedKnowledge,
     selectedTaskVersion, readCredentials, readActionSource, readMaterialSelection,
     initialTaskRead, initialScriptDraftUpdatedAt,
@@ -41,7 +41,7 @@ export function createDiaryTools(environment: Record<string, string | undefined>
   const failures = new AsyncLocalStorage<{first?: BusinessFailure}>();
   const {getSignal, getToolCallId} = callScope;
   const request = createBusinessRequest({apiBase, taskId, selectedTaskVersion, verifyTaskVersion,
-    readCredentials, readActionSource, getSignal,
+    readCredentials, readActionSource, getSignal, authorizeWrite,
     getToolCallId: environment.AI_VIDEO_DIARY_AGENT_HOST_PROTOCOL === "phase-v1" ? getToolCallId : undefined,
     fetchRequest: (input, init) => fetch(input, init), businessCall,
     onFailure: failure => {

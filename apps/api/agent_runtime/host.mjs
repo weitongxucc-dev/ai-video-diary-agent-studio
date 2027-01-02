@@ -236,7 +236,9 @@ const compacting = input.capacityMode === "compact";
 if (compacting && (!modelBudgetEnabled || typeof input.contextBeforeEntryId !== "string")) {
   throw new Error("这次压缩缺少原对话或费用授权。");
 }
-const opened = await openCreationSession({ ...input, businessCall,
+const authorizeWrite = input.inputEnabled && !businessCall && process.env.AI_VIDEO_DIARY_AGENT_TASK_ID
+  ? (inputId, operation) => ask("authorize_write", inputId, operation) : undefined;
+const opened = await openCreationSession({ ...input, businessCall, authorizeWrite,
   nativeCall:input.nativeEnabled?callBusiness:undefined,instrumentRuntime:result.instrumentRuntime,
   extensionFactories:[limitTools, ...(input.inputEnabled ? [inputExtension] : [])] });
 ({ session, rebindTools } = opened);

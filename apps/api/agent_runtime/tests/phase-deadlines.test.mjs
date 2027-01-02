@@ -1224,3 +1224,88 @@ test('native failed receipt keeps the host reason without an exit code and prese
   assert.equal(settled.details.failure.request_id,first.details.failure.request_id);
   assert.equal(calls.filter(call=>call.operation==='submit_task_command').length,1);
 });
+
+for (const provider of ["lmstudio", "anthropic"]) {
+  test(`preview-only input limits active Pi tools and a later normal input restores them (${provider})`, async t => {
+    const options = await fixture();
+    const tools = ["read_current_task", "codemode", "start_creation_execution", "preview_typed_edit",
+      "apply_typed_edit", "preview_script_draft", "undo_last_edit", "read_task_edit_capabilities"];
+    if (provider === "anthropic") await writeFile(join(options.cwd, "models.json"), JSON.stringify({
+      providers:{anthropic:{baseUrl:"http://127.0.0.1:9", api:"anthropic-messages", apiKey:"unused",
+        models:[{id:"synthetic",contextWindow:16384,maxTokens:1024}]}}}));
+    const preview = {
+      AI_VIDEO_DIARY_AGENT_TASK_ID:"task",
+      AI_VIDEO_DIARY_AGENT_TURN_ID:"turn",
+      AI_VIDEO_DIARY_AGENT_STAGE:"montage",
+      AI_VIDEO_DIARY_AGENT_USER_INSTRUCTION:"直接换掉",
+      AI_VIDEO_DIARY_AGENT_PI_MODULE:modulePath,
+      AI_VIDEO_DIARY_AGENT_BUSINESS_TOOLS:tools.join(","),
+      AI_VIDEO_DIARY_AGENT_TASK_VERSION:JSON.stringify({timeline_sequence:1, execution_mode:"preview_only"}),
+      AI_VIDEO_DIARY_AGENT_EDIT_CAPABILITIES:JSON.stringify({
+        schema:{properties:{operation_type:{type:"string"}},required:["operation_type"]},
+        supported_operations:["EditGraphicOverlay"],
+        direct_apply:{operations:[{operation_type:"EditGraphicOverlay",parameter_fields:[],required_fields:[]}]},
+      }),
+    };
+    const before = {...process.env};
+    Object.assign(process.env, preview);
+    t.after(async () => {
+      for (const key of [...Object.keys(preview), "AI_VIDEO_DIARY_AGENT_NATIVE_TOOLS"]) {
+        if (before[key] === undefined) delete process.env[key];
+        else process.env[key] = before[key];
+      }
+      await rm(options.cwd, {recursive:true, force:true});
+    });
+    const {session, rebindTools} = await openCreationSession({...options, modelProvider:provider, tools,
+      nativeEnabled:true, nativeCall:async () => assert.fail("unexpected native write"),
+      extensionPath:fileURLToPath(new URL("../../agent_tools/diary_tools.ts", import.meta.url))});
+    t.after(() => session.dispose());
+    const checkPreview = () => {
+      const active = session.getActiveToolNames();
+      assert.ok(active.includes("read_current_task"));
+      assert.ok(active.includes(provider === "anthropic" ? "tool_search" : "codemode"));
+      for (const write of ["apply_typed_edit", "start_creation_execution", "preview_script_draft",
+                           "undo_last_edit", "write", "edit", "bash", "register_task_artifacts"])
+        assert.ok(!active.includes(write), write);
+    };
+    checkPreview();
+    const results = [];
+    session.subscribe(event => {
+      if (event.type === "tool_execution_end") results.push(event.result);
+    });
+    const queries = provider === "anthropic"
+      ? ["preview_typed_edit","apply_typed_edit"].map(query => ({name:"tool_search",arguments:{query,limit:1}}))
+      : [{name:"codemode", arguments:{code:"return {preview:!!(await describeTool('preview_typed_edit')), hidden:await describeTool('apply_typed_edit')===undefined};"}}];
+    let index = 0;
+    session.agent.streamFunction = () => {
+      const query = queries[index++];
+      const answer = message(query ? [{type:"toolCall",id:"discovery-"+index,...query}] : [{type:"text",text:"已查询"}]);
+      const stream = new AssistantMessageEventStream();
+      queueMicrotask(() => {stream.push({type:"done",reason:answer.stopReason,message:answer}); stream.end(answer);});
+      return stream;
+    };
+    await session.prompt("直接换掉", {source:"rpc"});
+    if (provider === "anthropic") {
+      assert.deepEqual(results[0].details.loaded, ["preview_typed_edit"]);
+      assert.ok(!results[1].details.loaded.includes("apply_typed_edit"));
+    } else {
+      assert.match(results[0].content.map(item=>item.text).join(""), /"preview":true,"hidden":true/);
+    }
+    await rebindTools({...preview, AI_VIDEO_DIARY_AGENT_TASK_VERSION:'{"timeline_sequence":1}'});
+    assert.ok(session.getActiveToolNames().includes("start_creation_execution"));
+    assert.ok(session.getActiveToolNames().includes("bash"));
+    await rebindTools(preview);
+    checkPreview();
+  });
+}
+
+test("the HTTP bridge withholds writes denied by the current input owner", async () => {
+  const operations = [];
+  const request = createBusinessRequest({apiBase:"http://127.0.0.1:9", taskId:"task", selectedTaskVersion:null,
+    readCredentials:()=>({}), readActionSource:()=>({inputId:"original", userInstruction:"直接换掉"}),
+    getSignal:()=>undefined, fetchRequest:async () => assert.fail("unexpected network"),
+    authorizeWrite:async (id, operation) => {operations.push([id, operation]); return false;}});
+  await assert.rejects(request("/api/creation-tasks/task/edits/exact", {method:"POST",body:"{}"}),
+    error => error.businessFailure.submission_effect === "not_submitted");
+  assert.deepEqual(operations, [["original","apply_task_edit"]]);
+});

@@ -39,7 +39,7 @@ export function creationSessionSettings(sdk, discoverEditTools = false) {
 
 export async function openCreationSession({ modulePath, cwd, sessionDir, sessionId,
   modelBudgetEnabled = false, contextBeforeEntryId,
-  modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, nativeCall, instrumentRuntime, nativeEnabled=false }) {
+  modelId, modelProvider, thinkingLevel, taskContext, systemPrompt, extensionPath, tools, customTools = [], extensionFactories = [], businessCall, authorizeWrite, nativeCall, instrumentRuntime, nativeEnabled=false }) {
   const sdk = await loadCreationSdk(modulePath);
   const productModule = extensionPath ? await import(pathToFileURL(extensionPath).href) : null;
   // Codemode uses the OpenAI grammar variant.
@@ -51,8 +51,10 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
   const discovery = discoverTaskTools ? {mode: "codemode"} : searchTools
     ? {mode: "tool_search", createToolSearchExtension: sdk.createToolSearchExtension} : undefined;
   const productExtension = productModule?.createDiaryExtension(
-    process.env, businessCall, discovery ? new Set(tools) : undefined, discovery,
+    process.env, businessCall, discovery ? new Set(tools) : undefined, discovery, authorizeWrite,
   );
+  const previewMode = environment => JSON.parse(environment.AI_VIDEO_DIARY_AGENT_TASK_VERSION || "null")?.execution_mode === "preview_only";
+  let previewOnly = previewMode(process.env);
   const scopeTools = agent => agent.on("context_with_system", ({messages}, ctx) => {
     try { return {messages: productExtension.projectToolDeclarations(messages)}; }
     catch (error) { ctx.abort(); throw error; }
@@ -74,6 +76,14 @@ export async function openCreationSession({ modulePath, cwd, sessionDir, session
       : taskId ? withUniqueTaskReads(event.messages, taskId) : event.messages;
     const messages = taskId || (homePlanning && !currentTaskContext)
       ? withUniqueMaterialEvidence(scoped) : scoped;
+    if (previewOnly) {
+      const last = messages.findLastIndex(message => message.role === "user");
+      return {messages: messages.map((message, index) => {
+        if (index !== last) return message;
+        const content = typeof message.content === "string" ? [{type:"text", text:message.content}] : message.content;
+        return {...message, content:[...content, {type:"text", text:"本次仅预览。即使正文要求直接修改，也只可查询或生成未采用的候选。记录意图时只能选择 query、clarification 或 candidate。"}]};
+      })};
+    }
     if (messages !== event.messages) return {messages};
   });
   const taskDiscoveryGuidance = discoverTaskTools
@@ -201,15 +211,18 @@ ${taskDiscoveryGuidance}${nativeEnabled?'原生工具通过当前任务宿主执
     resourceLoader, noTools: "builtin", tools: [...tools, ...(searchTools ? ["tool_search"] : []), skillReader.name,...nativeTools.map(tool=>tool.name)],
     customTools: [...customTools, skillReader,...nativeTools],
   });
+  const initialTools = result.session.getActiveToolNames();
   function resetDiscovery() {
-    if (!discovery) return;
-    const active = result.session.getActiveToolNames();
-    result.session.setActiveToolsByName(productExtension.initialActiveToolNames(active));
+    if (!productExtension?.initialActiveToolNames) return;
+    // Always rebuild from the original session so a later ordinary input
+    // regains its own tools after a preview-only input.
+    result.session.setActiveToolsByName(productExtension.initialActiveToolNames(initialTools));
   }
   resetDiscovery();
   if (nativeRuntime) result.session.subscribe(event=>{if (event.type==='turn_start') nativeRuntime.beginRound();});
   return { ...result, sessionManager, resourceLoader, version: PI_VERSION, rebindTools:async environment=>{
     // A newly consumed input has its own frozen scope and must read fresh facts.
+    previewOnly = previewMode(environment);
     currentTaskContext = null;
     skillReferences = JSON.parse(environment.AI_VIDEO_DIARY_AGENT_SELECTED_REFERENCES || "[]");
     skillInputId = environment.AI_VIDEO_DIARY_AGENT_INPUT_ID;

@@ -137,6 +137,7 @@ _PI_TOOL_LABELS = {
     "revoke_media_script_tool": "停用可复用工具",
     "preview_media_script_tool": "用已有工具制作图片",
     "codemode": "整理剪辑操作",
+    "tool_search": "查找可用工具",
     "start_creation_execution": "开始导出视频",
     "resume_creation_execution": "继续导出视频",
     "cancel_creation_execution": "取消导出视频",

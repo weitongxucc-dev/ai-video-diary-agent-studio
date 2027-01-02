@@ -978,3 +978,57 @@ def test_usage_route_finds_only_verified_original_production_interruptions(tmp_p
     by_model = client.get('/api/assistant/usage', params={**query, 'group_by': 'model',
         'selected': 'model-proof', 'failure_reason': 'production_interrupted'})
     assert by_model.json()['details'] == [rows[recovered]]
+
+
+def test_pi_final_answer_requires_real_stop_and_no_pending_discovery():
+    import json
+    from app.assistant.projection import _PiStreamProjector, public_history_turn
+    from app.schemas import AssistantStreamEvent
+
+    for tool in ("codemode", "tool_search"):
+        projector = _PiStreamProjector()
+
+        def project(kind, **fields):
+            return projector.project(json.dumps(dict(type=kind, **fields)))
+
+        def end(reason, *blocks):
+            return project("message_end", message=dict(role="assistant", stopReason=reason, content=list(blocks)))
+
+        text = dict(type="text", text="已核对")
+        assert not end("toolUse", text).get("final_answer")
+        assert not end("stop", text, dict(type="toolCall", id="nested")).get("final_answer")
+        assert not end("stop", dict(type="text", text=" "))
+        call = dict(toolName=tool, toolCallId="discovery-1")
+        start = project("tool_execution_start", **call)
+        update = project("tool_execution_update", **call, partialResult={"details": {"progress": 0.4}})
+        assert not end("stop", text).get("final_answer")
+        finish = project("tool_execution_end", **call, result={})
+        assert start["tool_id"] == update["tool_id"] == finish["tool_id"]
+        assert [item["type"] for item in (start, update, finish)] == ["tool_start", "tool_progress", "tool_end"]
+        assert not finish.get("final_answer")
+        assert not project("message_update", assistantMessageEvent=dict(type="text_delta", delta=""))
+        assert not end("length", text).get("final_answer")
+        final = end("stop", text)
+        assert final["final_answer"] is True
+        settled = project("agent_end")
+        assert settled["final_answer"] is True
+        events = [AssistantStreamEvent.model_validate(e).model_dump(exclude_none=True) for e in [final, settled]]
+        history = public_history_turn({"events": events}, lambda value: value)
+        assert all(e["final_answer"] for e in history["events"])
+        assert not project("agent_end", willRetry=True)
+
+
+def test_pi_stream_flushes_visible_text_before_final_phase():
+    import json
+    from app.assistant.projection import _PiStreamProjector, _business_event_lines
+    from app.assistant.stream_response import AssistantStreamTextSanitizer
+
+    projector = _PiStreamProjector()
+    sanitizer = AssistantStreamTextSanitizer("qa", known_secrets=[], safe_text=lambda text, _: text)
+    message = {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "已完成"}]}
+    raw = [{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "已完成"}},
+           {"type": "message_end", "message": message}, {"type": "agent_end", "messages": [message]}]
+    lines = _business_event_lines("\n".join(map(json.dumps, raw)))
+    events = [safe for line in lines if (event := projector.project(line)) and (safe := sanitizer.activity_event(event))]
+    assert events == [{"type": "text_delta", "delta": "已完成"},
+                      {"type": "message_end", "final_answer": True}, {"type": "agent_end", "final_answer": True}]

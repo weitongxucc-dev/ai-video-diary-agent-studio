@@ -142,10 +142,14 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
           retryAllowed = false;
           const identity = {id: `${invocationId}:${++sequence}`, provider, model: model.id,
             connection, retry_of: current?.id ?? null};
+          const sections = promptSections(init?.body);
           if (reserve) {
             const signals = [options.signal, init?.signal, request?.signal].filter(Boolean);
             const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
             const allowed = !signal?.aborted && await reserve({attempt: identity,
+              // UTF-8 bytes conservatively cover short tokens, tool schemas,
+              // non-Latin content and history. Include chat framing overhead.
+              estimated_input: sections ? Object.values(sections).reduce((sum, bytes) => sum + bytes, 256) : null,
               context_window: positiveInteger(contextWindowFor?.(model)), max_output: outputLimit(init)}, signal);
             if (allowed !== true || signal?.aborted) {
               denied = true;
@@ -157,7 +161,7 @@ export function modelAttempts(invocationId, provider, publish = () => {}, connec
           anthropicStopped = false;
           current = {...identity, started_at_ms: now, status: "unknown",
             response_model: null, latency_ms: null, first_text_ms: null, provider_usage: null,
-            estimated_usd: null, http_status: null, prompt_sections_bytes: promptSections(init?.body)};
+            estimated_usd: null, http_status: null, prompt_sections_bytes: sections};
           rows.push(current);
           publish(current);
           const attempt = current;

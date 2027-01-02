@@ -407,3 +407,85 @@ def test_turn_control_scope_preserves_shutdown_and_restores_original_owner(monke
         with pytest.raises(AssistantStopped):
             closed.register("old-stays-closed")
     assert pi._turn_control is original and pi._turn_stop_events is view
+
+
+def test_inline_preview_uses_frozen_selection_and_rejects_rebinding(task_client):
+    from app.assistant.model_context import task_message
+
+    create, _, conversations, calls, member = task_client
+    client, headers, payload = create(0, task_scope=True, message="把礼炮直接换掉，换成爱心")
+    url = f"/api/assistant/conversations/{payload['conversation_id']}"
+    endpoint = "/api/creation-tasks/task/assistant/turn"
+    selection = {"kind": "selection", "items": [
+        {"kind": "catalog_resource", "resource_id": "fluent:sticker-" + name, "version": 1, "label": name}
+        for name in ("red-heart", "party-popper")]}
+    saved = client.patch(url + "/reference", headers=headers,
+                         json={"expected_reference_version": 0, "selected_reference": selection})
+    assert saved.status_code == 200, saved.text
+    refs = saved.json()["selected_reference"]["items"]
+    parts = [{"type": "text", "text": "把"}, {"type": "reference", "ref_index": 1},
+             {"type": "text", "text": "直接换掉，换成"}, {"type": "reference", "ref_index": 0}]
+    payload.update(execution_mode="preview_only", content_parts=parts, expected_reference_version=1)
+    for invalid in (-1, 2, True, "0", 1.5):
+        bad = {**payload, "content_parts": [{"type": "reference", "ref_index": invalid}]}
+        assert client.post(endpoint, headers=headers, json=bad).status_code == 422
+    assert not calls and client.get(url, headers=headers).json()["draft_text"] == payload["message"]
+    response = client.post(endpoint, headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert calls[0]["task_version"]["execution_mode"] == "preview_only"
+    prompt = task_message({}, payload["message"], None, calls[0]["source_binding"])
+    inline = json.loads(prompt.splitlines()[1])["content_parts"]
+    assert [part["reference"] for part in inline if part["type"] == "reference"] == refs[::-1]
+    assert client.patch(url + "/reference", headers=headers,
+                        json={"expected_reference_version": 1, "selected_reference": None}).status_code == 200
+    history = client.get(url, headers=headers).json()["turns"][0]
+    assert [ref["resource_id"] for ref in history["selected_references"]] == [ref["resource_id"] for ref in refs]
+    for turn in [history, ConversationRepository(conversations.database_path).get_turn(response.json()["turn_id"])]:
+        assert turn["content_parts"] == parts and turn["execution_mode"] == "preview_only"
+    assert client.post(endpoint, headers=headers, json=payload).status_code == 200
+    for changed in ({"execution_mode": "normal"}, {"content_parts": parts[::-1]}):
+        assert client.post(endpoint, headers=headers, json={**payload, **changed}).status_code == 409
+    assert len(calls) == 1
+
+
+def test_appended_inline_preview_survives_reopen_without_changing_original(task_client, monkeypatch, tmp_path):
+    from app.llm_connections import snapshot_workspace_default
+    from app.assistant.model_context import inline_context
+    from app.workspace_settings import save_workspace_config, workspace_settings
+
+    create, _, repo, calls, member = task_client
+    client, headers, payload = create(0, task_scope=True)
+    cid = payload["conversation_id"]
+    url = f"/api/assistant/conversations/{cid}"
+    monkeypatch.setenv("AI_VIDEO_DIARY_WORKSPACE_CONFIG_ROOT", str(tmp_path / "settings"))
+    save_workspace_config("qa", dict(llm_provider="lmstudio", llm_model="fixture", llm_base_url="http://127.0.0.1:1234/v1"))
+    _, connection = snapshot_workspace_default("qa", lambda ws: workspace_settings(ws, main.settings).settings)
+    turn, created = repo.create_turn_idempotent(cid, "qa", member, payload["message"],
+        payload["client_request_id"], 1, {"kind": "task", "task_id": "task", "stage": "topic",
+        "implicit_llm_connection": connection})
+    assert created
+    reference = {"kind": "catalog_resource", "resource_id": "fluent:sticker-red-heart", "version": 1, "label": "爱心"}
+    response = client.patch(url + "/reference", headers=headers,
+                            json={"expected_reference_version": 0, "selected_reference": reference})
+    assert response.status_code == 200, response.text
+    message = "直接换掉，换成爱心"
+    assert client.patch(url, headers=headers,
+                        json={"expected_draft_version": 2, "draft_text": message}).status_code == 200
+    parts = [{"type": "text", "text": "直接换掉，换成"}, {"type": "reference", "ref_index": 0}]
+    body = dict(target_turn_id=turn["id"], client_request_id=str(uuid4()), message=message, mode="steer",
+                content_parts=parts, execution_mode="preview_only", expected_draft_version=3, expected_reference_version=1)
+    invalid = {**body, "content_parts": [{"type": "reference", "ref_index": 1}]}
+    assert client.post(url + "/inputs", headers=headers, json=invalid).status_code == 422
+    response = client.post(url + "/inputs", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert client.post(url + "/inputs", headers=headers, json=body).status_code == 200
+    changed = {**body, "execution_mode": "normal"}
+    assert client.post(url + "/inputs", headers=headers, json=changed).status_code == 409
+    reopened = ConversationRepository(repo.database_path)
+    [item] = reopened.list_inputs(cid, "qa", member)
+    assert item["content_parts"] == parts and item["execution_mode"] == "preview_only"
+    assert inline_context(item["request_context"])["content_parts"][1]["reference"]["resource_id"] == reference["resource_id"]
+    assert reopened.get_turn(turn["id"])["execution_mode"] == "normal"
+    [stored] = client.get(url + "/inputs", headers=headers).json()["items"]
+    assert stored["content_parts"] == parts and stored["execution_mode"] == "preview_only"
+    assert not calls
