@@ -21,7 +21,8 @@ import type {
 } from "@/lib/types";
 
 import { AssistantConversationContext } from "./AssistantConversationContext";
-import { enqueueAssistantInput, promoteAssistantInput, readAssistantInput, withdrawAssistantInput } from "@/lib/api/assistant";
+import type { AssistantTurnContent } from "@/lib/types/assistant";
+import { bindTurnContent, enqueueAssistantInput, promoteAssistantInput, readAssistantInput, withdrawAssistantInput } from "@/lib/api/assistant";
 import { getCreationTaskScriptWindowRequest } from "@/lib/api/creation-tasks";
 import { CreationPlanApiError } from "@/lib/api";
 import {
@@ -893,6 +894,20 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     }, 450);
   }, [matchesScope, saveEditedDraft]);
 
+  const submitting = useRef<{content: AssistantTurnContent; release?: () => void} | null>(null);
+  const sendWithContent = useCallback(async (content: AssistantTurnContent, send: () => Promise<void>) => {
+    const intent: NonNullable<typeof submitting.current> = {content};
+    // Both task hosts call beginTurn synchronously before awaiting draftCheckpoint.
+    submitting.current = intent;
+    try {
+      const operation = send();
+      submitting.current = null;
+      await operation;
+    } finally {
+      submitting.current = null;
+      intent.release?.();
+    }
+  }, []);
   const beginTurn = useCallback((message: string) => {
     const current = conversationRef.current;
     if (!current) throw new Error("对话尚未恢复，请稍后重试。");
@@ -907,9 +922,11 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       draftTimer.current = null;
     }
     revision.current += 1;
-    const turn = localTurn(message);
+    const intent = submitting.current;
+    const turn = {...localTurn(message), ...intent?.content};
     const draftRevision = advanceDraftRevision(draftRevisionByConversation.current, current.id);
     const clientRequestId = crypto.randomUUID();
+    if (intent) intent.release = bindTurnContent(current.id, clientRequestId, intent.content);
     const recovery = {
       conversationId: current.id,
       userMessage: message,
@@ -1250,7 +1267,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       if (ownsView()) setInputRecovery({key, state: "unavailable"});
     }
   }, [refresh, clearPendingInput]);
-  const sendInput = useCallback(async (message: string, mode: "steer" | "follow_up", referenceVersion: number) => {
+  const sendInput = useCallback(async (message: string, mode: "steer" | "follow_up", referenceVersion: number, content?: AssistantTurnContent) => {
     const current = conversationRef.current;
     if (current?.turns.some(turn => turn.status === "running" && isAssistantCompactionTurn(turn))) {
       return { status: "not_submitted" } as const;
@@ -1282,7 +1299,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
       let receipt;
       try {
         receipt = await enqueueAssistantInput(current.id, {
-          client_request_id: requestId, target_turn_id: target.id, message, mode,
+          ...content, client_request_id: requestId, target_turn_id: target.id, message, mode,
           expected_draft_version: saved.draft_version, expected_reference_version: referenceVersion,
         });
       } catch (cause) {
@@ -1436,7 +1453,7 @@ export function useScopedAssistantConversation(scope: AssistantConversationScope
     draftError: scopeReady ? draftError : null,
     currentConversationLoadFailed, reloadCurrentConversation,
     inputRecovery: scopeReady && conversation && inputRecovery?.key === assistantInputStorageKey(conversation) ? inputRecovery.state : null,
-    queryPendingInput, beginTurn, bindTurnEvents, sendWithImplicitSelection, isCurrentConversation, failUnpersistedTurn, forgetUnconfirmedLocalTurn, sendInput, changeQueuedInput,
+    queryPendingInput, sendWithContent, beginTurn, bindTurnEvents, sendWithImplicitSelection, isCurrentConversation, failUnpersistedTurn, forgetUnconfirmedLocalTurn, sendInput, changeQueuedInput,
     flushDraft, refresh, scriptWindowReadErrors, refreshAfterTaskAdoption, createNew, resume, rename, stop, loadList, historyScrollPositions, historyExpandedDetails, historyFollowBottom,
     businessRefreshPaused,
   };

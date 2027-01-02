@@ -6,7 +6,21 @@ import { creationPlanRequest, assistantStreamRequest } from './creation-transpor
 import type { AssistantInputReceipt, AssistantVideoProbe, AssistantVideoRange } from '../types/assistant';
 import { API_BASE, authorizedFetch } from './transport';
 
-export async function enqueueAssistantInput(conversationId: string, input: {
+import type { AssistantTurnContent } from "../types/assistant";
+
+// Existing task hosts checkpoint drafts before dispatch. Keep the exact same
+// request id through that await, without sharing a mutable "current draft".
+const pendingContent = new Map<string, AssistantTurnContent>();
+export function bindTurnContent(conversationId: string, requestId: string, content: AssistantTurnContent) {
+    const key = JSON.stringify([conversationId, requestId]);
+    pendingContent.set(key, content);
+    return () => pendingContent.delete(key);
+}
+export function turnContent(conversationId: string, requestId: string) {
+    return pendingContent.get(JSON.stringify([conversationId, requestId]));
+}
+
+export async function enqueueAssistantInput(conversationId: string, input: AssistantTurnContent & {
     client_request_id: string; target_turn_id: string; message: string; mode: "steer" | "follow_up";
     expected_draft_version: number; expected_reference_version: number;
 }): Promise<AssistantInputReceipt> {
@@ -210,6 +224,6 @@ export function sendWorkspaceAssistantPlanTurn(message: string, conversationId: 
     return creationPlanRequest<WorkspaceAssistantPlanTurnResponse>("/api/assistant/plan/turn", { method: "POST", body: JSON.stringify(input) });
 }
 export function sendMaterialAssistantTurn(message: string, conversationId: string, selection: MaterialAssistantSelection | null, clientRequestId: string, expectedDraftVersion: number, onEvent: (event: AssistantStreamEvent) => void, expectedReferenceVersion?: number): Promise<MaterialAssistantTurnResponse> {
-    return assistantStreamRequest<MaterialAssistantTurnResponse>("/api/assistant/material/turn", { message, conversation_id: conversationId, selection, client_request_id: clientRequestId,
+    return assistantStreamRequest<MaterialAssistantTurnResponse>("/api/assistant/material/turn", { ...turnContent(conversationId, clientRequestId), message, conversation_id: conversationId, selection, client_request_id: clientRequestId,
         expected_draft_version: expectedDraftVersion, expected_reference_version: expectedReferenceVersion }, onEvent);
 }

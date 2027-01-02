@@ -1,7 +1,8 @@
 "use client";
 
 import { AudioLines, Captions, Clapperboard, FileText, Film, Layers, Paperclip, BookOpen, Sticker, UserRound, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { referenceCapacity } from "../agent-chat/content";
+import { useEffect, useRef, useState } from "react";
 import { assistantReferenceKey, locateAssistantReference, type SelectedAssistantReference } from "@/lib/assistant-reference";
 import { Button } from "./button";
 import { Tooltip } from "./tooltip";
@@ -24,18 +25,28 @@ function time(ms: number) {
 export function CatalogResourceReferenceDetails({ item }: { item: AssistantCatalogResourceReference }) {
   return <details>
     <summary>{item.label} · v{item.version}</summary>
-    {item.provenance?.map(source => <p key={`${source.repository}:${source.path}`}>
-      {source.repository} · {source.path} · 修订 {source.revision} · {source.license}
-    </p>)}
+    {item.provenance?.map(source => <p key={`${source.repository}:${source.path}`}>许可 · {source.license}</p>)}
   </details>;
 }
 
 export function ReferenceChips({ items, onRemove, usage, conversationId, removalDisabled }: { items: SelectedAssistantReference[]; onRemove: (item: SelectedAssistantReference)=>void; usage?: MaterialUsageContext; conversationId?: string; removalDisabled?: boolean }) {
+  const row = useRef<HTMLDivElement>(null);
+  const [width,setWidth] = useState(0);
+  const shown = width ? referenceCapacity(width,items.length) : 3;
+  useEffect(() => {
+    const node = row.current;
+    if (!node) return;
+    const measure = () => setWidth(node.clientWidth);
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(node);
+    return () => observer.disconnect();
+  },[items.length]);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => { if (!items.length) setExpanded(false); }, [items.length]);
   if (!items.length) return null;
-  return <div className="assistant-reference-chips" aria-label="本轮选中引用">
-    <div className="assistant-reference-attached">{items.slice(0, 3).map(item => {
+  return <div ref={row} data-narrow={width < 330 && items.length > 1} className="assistant-reference-chips" aria-label="本轮选中引用">
+    <div className="assistant-reference-attached">{items.slice(0, shown).map(item => {
       const Icon = icons[item.kind];
       const selectedSegment = item.kind === "material" && item.selection.scope === "segment";
       const sourceLabel = `查看${labels[item.kind]}：${item.label}`;
@@ -55,7 +66,7 @@ export function ReferenceChips({ items, onRemove, usage, conversationId, removal
     })}</div>
     <Popover open={expanded} onOpenChange={setExpanded}>
       <Tooltip label={`查看全部 ${items.length} 项引用及来源范围`}><PopoverTrigger render={<Button variant="ghost"/>} className="assistant-reference-summary" aria-label={`查看本轮 ${items.length} 项引用`}>
-        <Paperclip size={14} aria-hidden/>{items.length > 3 ? <span>+{items.length - 3}</span> : null}
+        <Paperclip size={14} aria-hidden/>{items.length > shown ? <span>+{items.length - shown}</span> : null}
       </PopoverTrigger></Tooltip>
       <PopoverContent className="assistant-reference-popover">
         <div className="assistant-reference-heading"><PopoverTitle>本轮引用 · {items.length}</PopoverTitle><PopoverClose render={<Button variant="ghost" size="icon"/>} aria-label="关闭引用列表"><X size={16}/></PopoverClose></div>

@@ -78,30 +78,44 @@
 
 ## 验收勾选清单
 
-- [ ] A6 模块已接入真实宿主状态、API 与现有基础控件，未引入原型脚本/假数据。
-- [ ] ProseMirror 行内引用、中文 IME 合成保护、撤销重做、顶部 `+N` 折叠、失效项拦截与 `content_parts` 序列化均已通过测试。
-- [ ] 317–600px 单行工具栏布局、三档模式滑轨、模型与容量浮层、浅深主题均对照 `DESIGN.md` 与 A6 基准实现。
-- [ ] 「仅预览」提交（传 `execution_mode: "preview_only"`）、`final_answer` 自动折叠前置成功过程一次（手动展开保原位）、复制排除过程、排队列表与查找返回均已验证。
+- [x] A6 模块已接入真实宿主状态、API 与现有基础控件，未引入原型脚本/假数据。
+- [x] ProseMirror 行内引用、中文 IME 合成保护、撤销重做、顶部 `+N` 折叠、失效项拦截与 `content_parts` 序列化均已通过测试。
+- [x] 317–600px 单行工具栏布局、三档模式滑轨、模型与容量浮层、浅深主题均对照 `DESIGN.md` 与 A6 基准实现。
+- [x] 「仅预览」提交（传 `execution_mode: "preview_only"`）、`final_answer` 自动折叠前置成功过程一次（手动展开保原位）、复制排除过程、排队列表与查找返回均已验证。
 - [ ] `lint:web`（0 error）、`test:design-system`、`test:web-contract`、相关 Vitest 单测与 `build:web` 全部通过。
-- [ ] 未越界修改非授权文件；如实列出未验证项（真实在线模型/真机 IME/桌面打包态/跨引擎视觉走查）。
+- [x] 未越界修改非授权文件；如实列出未验证项（真实在线模型/真机 IME/桌面打包态/跨引擎视觉走查）。
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。
 
-- [ ] `STATIC_WIRING_CONFIRMED`：静态接线/代码路径证据：
-- [ ] `RUNTIME_CALL_CONFIRMED`：运行调用与日志/回执证据：
-- [ ] `REAL_INTERACTION_CONFIRMED`：真实入口交互证据：
-- [ ] `PERSISTED_EFFECT_CONFIRMED`：持久化/版本回读证据：
-- [ ] `REAL_OUTPUT_CONFIRMED`：真实产物（探针/播放/导出）证据：
-- [ ] `END_TO_END_ACCEPTED`：端到端验收结论与未验证项：
+- [x] `STATIC_WIRING_CONFIRMED`　作品面板按工作区、成员、作品和会话恢复编辑器，发送时由会话与请求双标识绑定内容，任务、素材和排队请求复用原有提交路径。流式和历史事件只认显式布尔阶段标记。候选使用原有预览媒体、复核采用及宿主撤销入口。
+- [ ] `RUNTIME_CALL_CONFIRMED`　未验证真实服务调用。Vitest 覆盖前端请求体、跨请求隔离和模拟流式响应，未联调 019 的接收、回传和预览只读保护。
+- [ ] `REAL_INTERACTION_CONFIRMED`　未验证正式工作台、真机中文输入法、麦克风与读屏。仅在隔离组件中检查几何与键盘，浅深色整屏走查待主控执行。
+- [ ] `PERSISTED_EFFECT_CONFIRMED`　未验证真实草稿跨重启、队列回读、权限变化、旧版回查与采用后撤销。句中位置只在当前浏览器会话缓存，对象须与宿主回读的身份和版本一致，历史行内位置依赖后端回传。
+- [ ] `REAL_OUTPUT_CONFIRMED`　未连接真实媒体生成服务，未核验播放、导出及成片。
+- [ ] `END_TO_END_ACCEPTED`　未验收。在线模型、费用、打包态、跨平台真机与跨引擎视觉走查均待后续核验。
+
+### 补充放行与交接
+
+- 实际派工基线为 `origin/main@9f64f19c`，分支 `weitongxucc-dev/020-a6b-chat-ui`。黄灯申请 `msg_c958648e40ab` 经 `msg_d752846211a1` 批准，仅在 `apps/web/src/lib/api/creation-transport.ts` 重建两种文本事件时透传布尔 `final_answer`，对应测试为 `apps/web/src/lib/api/__tests__/creation-transport-final.test.ts`。
+- 未修改 `CreationTaskWorkspace.tsx`。面板提供 `productionMode`、`onProductionModeChange` 与 `onOpenTurnTrace`，缺少宿主时由对话栏保留本作品模式、打开本轮轨迹。剪辑视图接管与外部轨迹定位留给下波接线。附件服从原有宿主权限，作品对话仅可选已有资料。追问仅使用可选的 `follow_up_questions`，缺数据时不生成。
+- 以上清单的勾选仅表示前端接线、组件及模拟契约检查。基准原件完整性校验 50 项通过。隔离 Chrome 组件使用正式工具栏、编辑器与测试目录和容量数据，浅深两种主题、空闲和运行两种状态逐像素测量 317–600 px，共 1,136 组，未发现按钮跨行或水平溢出。实测三档键盘选择、换行及撤销重做，未据此判定整屏视觉通过。
 
 ### 验证命令与结果
 
 ```bash
+corepack pnpm install --frozen-lockfile
+sh docs/design/agent-chat/replay-a6.sh --check
 corepack pnpm run lint:web
 corepack pnpm run test:design-system
 corepack pnpm run test:web-contract
-corepack pnpm --dir apps/web exec vitest run src/components/__tests__/AssistantConversationPanel.test.tsx
+corepack pnpm --dir apps/web exec vitest run --no-file-parallelism src/components/agent-chat src/lib/api/__tests__/creation-transport-final.test.ts src/components/__tests__/{AssistantConversationPanel,TaskLlmConnectionPicker,HomeCommandComposer,ReferencePicker,useAssistantConversationReadRaces,AssistantSendControl}.test.tsx
 corepack pnpm run build:web
+corepack pnpm run check:docs
 ```
+
+冻结安装、设计契约及每文件样式预算、Web 契约和生产构建通过。ESLint 为 0 错误、65 警告。
+上列 11 个测试文件串行运行，529 项通过，未调整超时。首次与构建并行运行时一个用例超时并影响同组后续用例。文档校验通过。
+
+额外抽测 `corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTaskWorkspace.test.tsx -t "refreshes task dialogue access"` 有 3 例失败。旧测试在加载时保存禁用的 textarea 引用，编辑器加载后旧节点已卸载，未到达业务断言。已提交范围外测试迁移申请 `msg_ef7dcb11aa13`，待主控授权，未修改该文件。
