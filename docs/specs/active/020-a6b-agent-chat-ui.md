@@ -63,6 +63,8 @@
 - `apps/web/src/components/ui/chain-of-thought.tsx`
 - `apps/web/src/lib/api/assistant.ts`
 - `apps/web/src/lib/api/creation-tasks.ts`
+- `apps/web/src/lib/api/creation-transport.ts`（黄灯补充放行：仅限透传流式事件中的 `final_answer?: boolean` 明确布尔标记，不改无关解析逻辑）
+- `apps/web/src/lib/api/__tests__/`（黄灯补充放行：仅限新增/更新上述 `final_answer` 透传单测）
 - `apps/web/src/lib/types/assistant.ts`
 - `apps/web/src/lib/types/creation-tasks.ts`
 - `apps/web/scripts/style-budget.json`（仅登记必要新模块 CSS 并严守预算）
@@ -74,6 +76,7 @@
 - 不把原型目录里的 `app.jsx`、`style.css`、`scenarios.js`、示例媒体或模拟计时器引入正式代码。
 - 不新增“展开对话”演示按钮或第二排顶栏。
 - 不改变既有会话隔离、权限核验、身份切换清草稿与本地成员边界。
+- 暂不修改 `apps/web/src/components/CreationTaskWorkspace.tsx`；由 `AssistantConversationPanel` 对外暴露受控制作模式（`"simple" | "auto" | "pro"`）与轮次轨迹定位（`onOpenTurnTrace`）回调接口，无宿主传入时局部受控可用，宿主接线留待下一波剪辑台/轨迹施工。
 - 不向 `main` 提交或合并，不推送远端；改动保留在独立子 Worktree 分支上等待审查。
 
 ## 验收勾选清单
