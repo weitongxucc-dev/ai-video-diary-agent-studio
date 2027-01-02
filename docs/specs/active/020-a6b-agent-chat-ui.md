@@ -69,6 +69,7 @@
 - `apps/web/src/lib/types/creation-tasks.ts`
 - `apps/web/scripts/style-budget.json`（仅登记必要新模块 CSS 并严守预算）
 - `apps/web/src/components/__tests__/AssistantConversationPanel.test.tsx` 及新增 A6 单测文件
+- `apps/web/src/components/__tests__/CreationTaskWorkspace.test.tsx`（黄灯补充放行：仅限将旧 `<textarea>` 的等待、输入、粘贴、读取辅助函数与断言迁移至 ProseMirror `contenteditable`，100% 保留原有业务断言，不得削弱覆盖）
 
 ## 明确不做什么
 
@@ -77,6 +78,7 @@
 - 不新增“展开对话”演示按钮或第二排顶栏。
 - 不改变既有会话隔离、权限核验、身份切换清草稿与本地成员边界。
 - 暂不修改 `apps/web/src/components/CreationTaskWorkspace.tsx`；由 `AssistantConversationPanel` 对外暴露受控制作模式（`"simple" | "auto" | "pro"`）与轮次轨迹定位（`onOpenTurnTrace`）回调接口，无宿主传入时局部受控可用，宿主接线留待下一波剪辑台/轨迹施工。
+- 黄灯补充放行修复 `apps/web/src/components/agent-chat/ComposerEditor.tsx`（第 36–45 行 `insertObject` 在 `start === 0` 或句首非折叠选区插入行内引用时只删不插的缺陷），需补对应单测确认不吞文字且正确插入引用节点。
 - 不向 `main` 提交或合并，不推送远端；改动保留在独立子 Worktree 分支上等待审查。
 
 ## 验收勾选清单
