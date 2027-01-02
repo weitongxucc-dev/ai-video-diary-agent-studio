@@ -1013,6 +1013,30 @@ describe("CreationTaskWorkspace", () => {
     return input;
   }
 
+  async function readyWorkbenchInput() {
+    // The initial loading control is replaced after the member and conversation resolve.
+    const editor = await screen.findByLabelText("任务对话要求", { selector: '[contenteditable="true"]' });
+    expect(editor).toBeEnabled();
+    expect(editor).toHaveAttribute("aria-disabled", "false");
+    return editor;
+  }
+
+  function enterDraft(input: HTMLElement, message: string) {
+    if (input instanceof HTMLTextAreaElement) {
+      fireEvent.change(input, { target: { value: message } });
+    } else {
+      // Replace an existing offline draft just as a user would with Select All + Paste.
+      if (input.textContent) fireEvent.keyDown(input, { key: "a", ctrlKey: true });
+      fireEvent.paste(input, { clipboardData: { getData: (type: string) => type === "text/plain" ? message : "" } });
+    }
+    expectDraft(input, message);
+  }
+
+  function expectDraft(input: HTMLElement, message: string) {
+    if (input instanceof HTMLTextAreaElement) expect(input).toHaveValue(message);
+    else expect(input.textContent).toBe(message);
+  }
+
   function renderWorkbenchTask(initial: WorkspaceState) {
     mocks.realShell = true;
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
@@ -1317,15 +1341,15 @@ describe("CreationTaskWorkspace", () => {
     request.mockRejectedValueOnce(new TransportError(422, code, "Raw value error", null, null, null, "not_submitted"));
     if (entry === "workbench") renderWorkbenchTask(initial);
     else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
-    fireEvent.change(input, { target: { value: message } });
+    const input = entry === "workbench" ? await readyWorkbenchInput() : await readyInput("局部修改要求");
+    enterDraft(input, message);
     const send = screen.getByRole("button", {name: "发送"});
     await waitFor(() => expect(send).toBeEnabled());
     send.focus();
     fireEvent.click(send);
 
     expect(await screen.findByText(feedback)).toBeVisible();
-    expect(input).toHaveValue(message);
+    expectDraft(input, message);
     expect(input).toHaveFocus();
     expect(screen.queryByText(/local_edit_|Raw value error|暂时无法确认本次发送/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith(initial.task.id, expect.objectContaining({message}), expect.any(Function));
@@ -1341,9 +1365,9 @@ describe("CreationTaskWorkspace", () => {
     const request = vi.mocked(sendCreationTaskAssistantTurn);
     request.mockRejectedValueOnce(new TransportError(422, "local_edit_invalid_parameters", "暂时无法确认本次发送。请先查看当前对话中的结果。", null, null, null, "unknown"));
     renderWorkbenchTask(initial);
-    const input = await readyInput("任务对话要求");
+    const input = await readyWorkbenchInput();
     const message = "把第99个镜头移到第2个";
-    fireEvent.change(input, {target: {value: message}});
+    enterDraft(input, message);
     const send = screen.getByRole("button", {name: "发送"});
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
@@ -1382,14 +1406,14 @@ describe("CreationTaskWorkspace", () => {
     });
     if (entry === "workbench") renderWorkbenchTask(initial);
     else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
-    fireEvent.change(input, {target: {value: message}});
+    const input = entry === "workbench" ? await readyWorkbenchInput() : await readyInput("局部修改要求");
+    enterDraft(input, message);
     const send = screen.getByRole("button", {name: "发送"});
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
 
     expect(await screen.findByText(feedback)).toBeVisible();
-    await waitFor(() => expect(input).toHaveValue(message));
+    await waitFor(() => expectDraft(input, message));
     expect(screen.getByText(message, {selector: ".assistant-message-content"})).toBeVisible();
     if (cause === "model_budget_blocked") expect(screen.getByRole("link", {name: "查看费用设置"})).toHaveAttribute("href", "/settings?section=runtime");
     expect(screen.queryAllByRole("button", {name: /复制原要求|查看原要求|恢复到输入框/})).toHaveLength(0);
@@ -1425,9 +1449,9 @@ describe("CreationTaskWorkspace", () => {
       timeline_action: "apply", edit_preview: null });
     if (entry === "workbench") renderWorkbenchTask(initial);
     else renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
-    const input = await readyInput(entry === "workbench" ? "任务对话要求" : "局部修改要求");
+    const input = entry === "workbench" ? await readyWorkbenchInput() : await readyInput("局部修改要求");
     if (stage === "subtitle_cover") fireEvent.click(getWorkspaceViewControl(/^字幕与封面：/));
-    fireEvent.change(input, { target: { value: message } });
+    enterDraft(input, message);
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
     expect(screen.getByRole("link", { name: /可在本机编辑.*连接文字模型/ })).toHaveAttribute("href", "/settings");
     expect(screen.queryByText("对话未连接")).not.toBeInTheDocument();
@@ -1446,8 +1470,8 @@ describe("CreationTaskWorkspace", () => {
     mocks.getWorkspace.mockResolvedValue(initial);
     mocks.getRuntimeSettings.mockResolvedValue({ status: { llm: { configured: false } } });
     renderWorkbenchTask(initial);
-    const input = await readyInput("任务对话要求");
-    fireEvent.change(input, { target: { value: "把第2条字幕改成「新文字」" } });
+    const input = await readyWorkbenchInput();
+    enterDraft(input, "把第2条字幕改成「新文字」");
     const send = screen.getByRole("button", { name: "发送" });
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(openStoryboardClip(1));
@@ -2691,7 +2715,7 @@ describe("CreationTaskWorkspace", () => {
         previewReadRestores.push(() => mocks.askAssistant.mockReset());
         Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
         closeWorkbench = renderWorkbench(initial).unmount;
-        await screen.findByLabelText("任务对话要求");
+        await readyWorkbenchInput();
       } else {
         renderTaskSubject(<CreationTaskWorkspace initialTasks={[]} initialTopics={null} initialWorkspace={initial} />);
       }
@@ -2730,9 +2754,9 @@ describe("CreationTaskWorkspace", () => {
       previewReadRestores.push(() => { mocks.getTimelineVersion.mockReset(); });
 
       async function enterMessage(message: string) {
-        const input = await readyInput("任务对话要求");
+        const input = await readyWorkbenchInput();
         const form = input.closest("form")!;
-        fireEvent.change(input, { target: { value: message } });
+        enterDraft(input, message);
         return waitFor(() => {
           const submit = within(form).getByRole("button", { name: "发送" });
           expect(submit).toBeEnabled();
@@ -2956,7 +2980,7 @@ describe("CreationTaskWorkspace", () => {
           expect(play).not.toHaveBeenCalled();
           expect(rendered.currentTime).toBe(6);
         } else {
-          fireEvent.change(await readyInput("任务对话要求"), { target: { value: "标题提前半秒，改完后回放" } });
+          enterDraft(await readyWorkbenchInput(), "标题提前半秒，改完后回放");
           expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
         }
         await send(requestReplay);

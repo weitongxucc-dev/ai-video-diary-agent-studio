@@ -1,3 +1,4 @@
+import { turnContent } from "./assistant";
 import type { CreationTaskScriptGenerationInput, CreationTaskScriptGenerationReceipt } from "../types/creation-tasks";
 import type { CreationTaskStoryboardRegenerationInput, CreationTaskStoryboardRegenerationReceipt } from '../types/creation-tasks';
 import type { TaskMediaJob } from '../types/task-edits';
@@ -267,7 +268,7 @@ export function previewCreationTaskEdit(taskId: string, input: {
 }): Promise<CreationTaskEditPreviewResponse | TaskMediaJob> {
     return creationPlanRequest<CreationTaskEditPreviewResponse | TaskMediaJob>(`/api/creation-tasks/${encodeURIComponent(taskId)}/edits/preview?draft=true`, { method: "POST", body: JSON.stringify(input) });
 }
-export function sendCreationTaskAssistantTurn(taskId: string, input: {
+export function sendCreationTaskAssistantTurn(taskId: string, input: import("../types/assistant").AssistantTurnContent & {
     conversation_id: string;
     message: string;
     client_request_id: string;
@@ -293,6 +294,7 @@ export function sendCreationTaskAssistantTurn(taskId: string, input: {
     selected_object_refs: string[];
     playhead_ms: number | null;
 }, onEvent?: (event: AssistantStreamEvent) => void): Promise<CreationTaskAssistantTurnResponse> {
+    input = { ...input, ...turnContent(input.conversation_id, input.client_request_id) };
     if (onEvent)
         return assistantStreamRequest<CreationTaskAssistantTurnResponse>(`/api/creation-tasks/${encodeURIComponent(taskId)}/assistant/turn`, input, onEvent);
     return creationPlanRequest<CreationTaskAssistantTurnResponse>(`/api/creation-tasks/${encodeURIComponent(taskId)}/assistant/turn`, { method: "POST", body: JSON.stringify(input) });

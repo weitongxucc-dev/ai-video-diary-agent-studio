@@ -184,7 +184,7 @@ type AssistantActivityEvent = (
         | { type: "confirmation_wait"; message: string }
         | { type: "tool_end"; ok: boolean; summary: string; activity_label?: string; failure?: AssistantToolFailure }
     ))
-) & { at?: string };
+) & { at?: string; final_answer?: boolean };
 export type AssistantStreamEvent = AssistantActivityEvent | {
     type: "workspace_saved";
     status: "saved";
@@ -227,7 +227,13 @@ export type AssistantTurnActivity = {
         event_id: string;
     })[];
 };
-export type AssistantInputReceipt = {
+export type AssistantContentPart = {type: "text"; text: string} | {type: "reference"; ref_index: number};
+export type AssistantTurnContent = {
+    execution_mode?: "normal" | "preview_only";
+    content_parts?: AssistantContentPart[];
+    selected_references?: AssistantSavedReferenceItem[];
+};
+export type AssistantInputReceipt = AssistantTurnContent & {
     type: "assistant_input";
     input_id: string;
     target_turn_id: string;
@@ -255,7 +261,8 @@ export type TaskLlmConnectionBinding = {
     | { connection_id: "default"; provider: string; thinking_level?: TaskLlmThinkingLevel }
     | { connection_id: string; provider?: never; thinking_level?: TaskLlmThinkingLevel }
 );
-export type AssistantConversationTurn = {
+export type AssistantConversationTurn = AssistantTurnContent & {
+    follow_up_questions?: string[];
     id: string;
     sequence: number;
     user_message: string;

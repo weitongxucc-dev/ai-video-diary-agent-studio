@@ -212,12 +212,13 @@ export async function assistantStreamRequest<T>(path: string, body: unknown, onE
         }
         else {
             const time = typeof value.at === "string" ? { at: value.at } : {};
+            const phase = typeof value.final_answer === "boolean" ? {final_answer: value.final_answer} : {};
             if (value.type === "agent_start" || value.type === "agent_end") {
                 onEvent({ type: value.type, ...time });
             } else if (value.type === "text_delta" && typeof value.delta === "string") {
-                onEvent({ type: "text_delta", delta: value.delta, ...time });
+                onEvent({ type: "text_delta", delta: value.delta, ...phase, ...time });
             } else if (value.type === "assistant_text" && typeof value.text === "string") {
-                onEvent({ type: "assistant_text", text: value.text, ...time });
+                onEvent({ type: "assistant_text", text: value.text, ...phase, ...time });
             } else if ((value.type === "unknown" || value.type === "error") && typeof value.message === "string") {
                 onEvent({ type: value.type, message: value.message, ...time });
             } else if (typeof value.tool_id === "number" && typeof value.label === "string") {

@@ -23,7 +23,7 @@ type TurnTool = {
 };
 
 type TurnBlock =
-  | { kind: "text"; key: string; text: string }
+  | { kind: "text"; key: string; text: string; final?: boolean }
   | { kind: "tools"; key: string; tools: TurnTool[] }
   | { kind: "result"; key: string }
   | { kind: "input"; key: string; item: AssistantInputReceipt }
@@ -45,10 +45,11 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
   const tools = new Map<number, TurnTool>();
   let text = "";
   let textStart = 0;
+  let final = false;
   let placedResult = false;
 
   function flushText() {
-    if (text.trim()) blocks.push({kind: "text", key: `text:${textStart}`, text});
+    if (text.trim()) blocks.push({kind: "text", key: `text:${textStart}`, text, final});
     text = "";
   }
 
@@ -64,6 +65,10 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
         pendingInputs.delete(item.input_id);
       }
       continue;
+    }
+    if ((event.type === "assistant_text" || event.type === "text_delta") && event.final_answer === true && !final) {
+      flushText();
+      final = true;
     }
     if (event.type === "assistant_text") {
       flushText();
@@ -143,7 +148,7 @@ export function turnBlocks(turn: AssistantConversationTurn, resultEventId?: stri
       .map(block => block.kind === "text" ? block.text : "").join("");
     const final = workText.trim() && persisted.trimStart().startsWith(workText.trimStart())
       ? persisted.trimStart().slice(workText.trimStart().length) : persisted;
-    const finalBlock = { kind: "text", key: last?.kind === "text" ? last.key : "text:saved", text: final } as const;
+    const finalBlock = { kind: "text", key: last?.kind === "text" ? last.key : "text:saved", text: final, final: last?.kind === "text" && last.final } as const;
     if (last?.kind === "text") blocks.splice(finalIndex, 1, ...(final.trim() ? [finalBlock] : []));
     else if (final.trim()) blocks.push(finalBlock);
   }
@@ -209,6 +214,9 @@ export function TurnActivity({ turn, tools, trajectory }: { turn: AssistantConve
   const current = active.at(-1);
   const waiting = !current && openWait;
   if (!current && !waiting && recent && ["unknown", "error", "agent_end"].includes(recent.type)) return null;
+  if (!current && !waiting && turn.events.some(event =>
+    event.type === "text_delta" && event.final_answer === true && event.delta.trim()
+    || event.type === "assistant_text" && event.final_answer === true && event.text.trim())) return null;
   const status = trajectory ? publicAgentRunStatus(trajectory) : null;
   const progress = current?.progress === undefined ? status?.progress : Math.round(current.progress * 100);
   const note = receiptText(current ? current.summary : openWait?.summary);
@@ -363,14 +371,15 @@ function stepNote(tool: TurnTool, reply: string) {
   return note && !reply.includes(note) ? note : null;
 }
 
-export function TurnToolActivity({ tools, turn, reading, surfacedElsewhere = "" }: {
+export function TurnToolActivity({ tools, turn, reading, surfacedElsewhere = "", expanded = false, group }: {
+  expanded?: boolean; group?: string;
   tools: TurnTool[]; turn: AssistantConversationTurn; reading?: TurnReadingState; surfacedElsewhere?: string;
 }) {
   const running = turn.status === "running";
   const visible = running ? tools.filter(tool => tool.state !== "running") : tools;
-  const readingKey = `${turn.id}:process`;
+  const readingKey = `${turn.id}:process` + (group ?? "");
   const [manualOpen, setManualOpen] = useState<boolean>();
-  const open = manualOpen ?? reading?.get(readingKey, false) ?? false;
+  const open = manualOpen ?? reading?.get(readingKey, expanded) ?? expanded;
   if (!visible.length) return null;
   const start = Date.parse(eventTime(turn.events.find(event => event.type === "agent_start")) ?? "");
   const end = Date.parse(eventTime([...turn.events].reverse().find(event => event.type === "agent_end")) ?? "");

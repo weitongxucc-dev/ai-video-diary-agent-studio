@@ -5484,3 +5484,104 @@ it("allows only local edits when the default is missing and no override was requ
   expect(local).toHaveBeenCalledWith("调整字号");
   expect(send).not.toHaveBeenCalled();
 });
+
+describe("A6 作品对话",()=>{
+  const task=conversation("task");
+  const process:AssistantConversationTurn["events"]=[
+    {type:"text_delta",delta:"准备核对"},
+    {type:"tool_start",tool_id:1,label:"查看文案"},
+    {type:"tool_end",tool_id:1,label:"查看文案",ok:true,summary:"已读取文案"},
+  ];
+  const send=vi.fn();
+  const edit=vi.fn();
+  function panel(events:AssistantConversationTurn["events"],status:AssistantConversationTurn["status"]="running", trace?:()=>void) {
+    const text=events.map(event=>event.type==="text_delta"?event.delta:"").join("");
+    const turn={...task.turns[0],status,assistant_text:text,events,result:null,follow_up_questions:["如何缩短？"]};
+    return <AssistantConversationPanel state={state({conversation:{...task,turns:[turn]}})} taskModel taskModelMember="a6"
+      input="已有草稿" onInput={edit} onSend={send} onOpenTurnTrace={trace} busy={false} configured scopeLabel="作品"/>;
+  }
+  it("只在首段明确正文收起一次，追问只追加草稿，复制排除过程", async()=>{
+    const writeText=vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+    const view=render(panel(process));
+    expect(screen.getByText("准备核对")).toBeVisible();
+    view.rerender(panel([...process,{type:"text_delta",delta:"",final_answer:true}]));
+    expect(screen.getByText("准备核对")).toBeVisible();
+    const final=[...process,{type:"text_delta" as const,delta:"结论",final_answer:true}];
+    view.rerender(panel(final));
+    expect(screen.getByText("准备核对")).not.toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"已完成 1 项步骤"}));
+    const trace=vi.fn();
+    view.rerender(panel([...final,{type:"text_delta",delta:"完成"}],"completed",trace));
+    expect(screen.getByText("准备核对")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"复制回复"}));
+    await waitFor(()=>expect(writeText).toHaveBeenCalledWith("结论完成"));
+    fireEvent.click(screen.getByRole("button",{name:"查看本轮轨迹"}));
+    expect(trace).toHaveBeenCalledWith(expect.objectContaining({id:"turn-one"}));
+    fireEvent.click(screen.getByText("如何缩短？"));
+    expect(edit).toHaveBeenCalledWith("已有草稿\n如何缩短？");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("保留手动展开与无标记的原序，查找后可以返回", async()=>{
+    const view=render(panel([...process,{type:"text_delta",delta:"继续检查"}]));
+    expect(screen.getByText("准备核对")).toBeVisible();
+    const details=screen.getByLabelText("本轮操作");
+    fireEvent.click(details.querySelector("summary")!);
+    view.rerender(panel([...process,{type:"text_delta",delta:"正文",final_answer:true}]));
+    expect(screen.getByText("准备核对")).toBeVisible();
+    expect(screen.getByRole("button",{name:"查看回答"})).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"查找当前对话"}));
+    const search=await screen.findByLabelText("查找消息或引用");
+    fireEvent.change(search,{target:{value:"正文"}});
+    fireEvent.keyDown(search,{key:"Enter"});
+    fireEvent.click(await screen.findByRole("button",{name:"返回查找前的位置"}));
+    expect(screen.getByRole("textbox",{name:"对话要求"}).textContent).toBe("已有草稿");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("保留正在选读的过程，失败操作不收起",()=>{
+    const view=render(panel(process));
+    const range=document.createRange();
+    range.selectNodeContents(screen.getByText("准备核对"));
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    expect(window.getSelection()?.toString()).toBe("准备核对");
+    const final={type:"text_delta" as const,delta:"正文",final_answer:true};
+    view.rerender(panel([...process,final]));
+    expect(screen.getByText("准备核对")).toBeVisible();
+    window.getSelection()!.removeAllRanges();
+    view.rerender(panel([...process.slice(0,2),{type:"tool_end",tool_id:1,label:"查看文案",ok:false,summary:"没有读到文案"},final]));
+    expect(screen.queryByRole("button",{name:"收起过程"})).toBeNull();
+    expect(screen.getByText("准备核对")).toBeVisible();
+  });
+  it("仅预览绑定选区，普通发送不带预览标志，过期版本禁止两种提交",async()=>{
+    const current=conversation();
+    const shot={kind:"shot" as const,task_id:task.scope_id,object_id:"shot",version:"v1",label:"开场镜头"};
+    api.getCurrentAssistantConversation.mockResolvedValue(current);
+    api.listAssistantConversations.mockResolvedValue({items:[current]});
+    api.referenceSaved.set(current.id,{selected_reference:{kind:"selection",items:[shot]},reference_version:1,status:"ready",reason:null});
+    const capabilities=await api.getAssistantCapabilities();
+    api.getAssistantCapabilities.mockResolvedValueOnce({...capabilities,default_llm:{connection_id:"default",provider:"deepseek",model:"deepseek-v4-flash",revision:"a".repeat(64),configured:true}});
+    const sendWithContent=vi.fn((_content,submit)=>submit());
+    const onSend=vi.fn();
+    const renderPanel=(versionId:string)=><AssistantConversationProvider><AssistantConversationPanel
+      state={state({conversation:task,sendWithContent})} taskModel taskModelMember="a6"
+      input="换成夜景" onInput={vi.fn()} onSend={onSend} busy={false} configured scopeLabel="作品"
+      materialUsage={{taskId:task.scope_id,taskName:"作品",versionId,clips:[],selectedClipId:null}}/></AssistantConversationProvider>;
+    const view=render(renderPanel("v1"));
+    const preview=await screen.findByRole("button",{name:"仅预览"});
+    expect(screen.getByRole("textbox",{name:"对话要求"})).toHaveAttribute("contenteditable","true");
+    await waitFor(()=>expect(preview).toBeEnabled());
+    fireEvent.click(preview);
+    const payload={selected_references:[shot],content_parts:[{type:"text",text:"换成夜景"}]};
+    expect(sendWithContent.mock.calls[0][0]).toEqual({...payload,execution_mode:"preview_only"});
+    fireEvent.click(screen.getByRole("button",{name:"发送"}));
+    expect(sendWithContent.mock.calls[1][0]).toEqual(payload);
+    view.rerender(renderPanel("v2"));
+    expect(preview).toBeDisabled();
+    expect(screen.getByRole("button",{name:"发送"})).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("textbox",{name:"对话要求"}),{key:"Enter"});
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("textbox",{name:"对话要求"})).toHaveTextContent("换成夜景");
+  });
+});
