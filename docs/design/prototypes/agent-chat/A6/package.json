@@ -1,0 +1,13 @@
+{
+  "dependencies": {
+    "prosemirror-commands": "^1.7.3",
+    "prosemirror-history": "^1.5.3",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.26.0",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.46.0"
+  },
+  "name": "yaohe-a6",
+  "version": "1.0.0",
+  "private": true
+}

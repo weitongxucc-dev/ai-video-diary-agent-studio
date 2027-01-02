@@ -14,7 +14,7 @@
 
 ## 评审步骤与四类定级
 
-1. 读取 Issue 原文并核对当前代码库、[产品需求](../../docs/product-requirements.md)与[活动合同](../../.project-control/active-contract.md)中的冻结范围。
+1. 读取 Issue 原文并核对当前代码库、[产品需求](../../PRD.md)与[活动合同](../../.project-control/active-contract.md)中的冻结范围。
 2. 对照真实代码与现行定位，将 Issue 明确归为以下 4 类之一：
    - **确认真 Bug**：代码可复现或存在明确缺陷，定位受影响入口与严重级别。
    - **高价值需求**：符合《曜核》定位且未落入冻结区，说明用户价值与前置边界（必要时先补[微型 PRD 模板](../../docs/templates/prd-lite.md)）。

@@ -4,7 +4,7 @@ design (Phase 1: Script Control and Feedback Foundations).
 
 These tests validate the backward compatibility guarantees and
 active-only feedback learning rules retained by the current product
-requirements in docs/product-requirements.md.
+requirements in PRD.md.
 """
 
 from datetime import UTC, date, datetime

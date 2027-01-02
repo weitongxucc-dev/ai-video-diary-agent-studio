@@ -1,13 +1,13 @@
 # 曜核 · Yaohe Studio
 
-面向企业一线业务、销售、客服和专业运营的私有化 AI 视频工作室，支持自主制作与专业剪辑接管。长期产品形态及当前主线见[产品需求](docs/product-requirements.md)。
+面向企业一线业务、销售、客服和专业运营的私有化 AI 视频工作室，支持自主制作与专业剪辑接管。长期产品形态及当前主线见[产品需求](PRD.md)。
 
 ## 当前开发入口
 
 | 要了解什么 | 入口 |
 | --- | --- |
-| 波次、平台顺序与冻结范围 | [活动合同](.project-control/active-contract.md) |
-| 产品流程、模式 A/B 和设备交付 | [产品需求](docs/product-requirements.md) |
+| 当前授权、在途施工与冻结范围 | [活动合同](.project-control/active-contract.md) |
+| 产品需求、功能地图和分阶段验收 | [产品总纲](PRD.md) · [功能地图](PRD.md#产品功能地图) · [链接导入](PRD.md#31-从一条链接到下一条作品) |
 | 版本、运行、媒体作业和产物 | [领域模型](docs/domain-model.md) |
 | 双视图共编与用户可见状态 | [设计规范](DESIGN.md) |
 | Pi、业务用例、模型和媒体存储 | [系统架构](docs/system-architecture.md) |

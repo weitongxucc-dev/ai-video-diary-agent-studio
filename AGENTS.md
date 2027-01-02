@@ -46,12 +46,12 @@ CI 另行运行：`node --test scripts/yaohe.test.mjs`、`node --test tests/test
 
 ## 4 文档与阅读
 
-优先级：用户最新明确决定 > 对应权威文档 > 现有代码与测试。总索引见[权威地图](docs/README.md#权威地图)；除追溯历史外不读 `docs/archive/`。
+优先级：用户最新明确决定 > 对应权威文档 > 现有代码与测试。总索引见[权威地图](docs/README.md#权威地图)；界面任务先核对 [PRD 功能地图](PRD.md#产品功能地图)与对应模块，再查设计。除追溯历史外不读 `docs/archive/`、`docs/specs/archive/` 和 `output/` 中的旧材料。
 
 | 涉及 | 读 |
 | --- | --- |
-| 需求、费用 | [产品需求](docs/product-requirements.md) |
-| 界面、对话交互 | [设计规范](DESIGN.md)、[设计资产索引](docs/design/README.md) |
+| 需求、费用 | [产品需求](PRD.md) |
+| 界面、对话交互 | [设计规范](DESIGN.md)、[桌面 v6 整页试走](docs/design/prototypes/README.md)、[设计分项与样板状态](docs/design/README.md) |
 | 对象、状态、版本 | [领域模型](docs/domain-model.md) |
 | 架构、Pi、模型调用、打包 | [系统架构](docs/system-architecture.md) |
 | 权限外发、素材知识 | [身份边界](docs/auth-workspace-boundary.md)、[数据治理](docs/data-governance.md) |

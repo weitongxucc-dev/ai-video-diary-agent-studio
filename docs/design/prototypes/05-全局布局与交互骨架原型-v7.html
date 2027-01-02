@@ -1,0 +1,2427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>曜核 Studio · v7 低保真原型</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-shell: #f6f6f5;
+      --bg-canvas: #ffffff;
+      --bg-subtle: #fafaf9;
+      --bg-hover: rgba(0, 0, 0, 0.04);
+      --bg-active: rgba(0, 0, 0, 0.065);
+      --border-hairline: rgba(0, 0, 0, 0.08);
+      --border-strong: rgba(0, 0, 0, 0.14);
+      --text-primary: #18181b;
+      --text-secondary: #52525b;
+      --text-muted: #8a8a93;
+      --accent-solid: #18181b;
+      --accent-fg: #ffffff;
+      --badge-bg: #f4f4f5;
+      --badge-border: rgba(0, 0, 0, 0.08);
+    }
+    .dark {
+      --bg-shell: #101113;
+      --bg-canvas: #16171a;
+      --bg-subtle: #131417;
+      --bg-hover: rgba(255, 255, 255, 0.05);
+      --bg-active: rgba(255, 255, 255, 0.09);
+      --border-hairline: rgba(255, 255, 255, 0.085);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-primary: #f4f4f5;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --accent-solid: #f4f4f5;
+      --accent-fg: #18181b;
+      --badge-bg: rgba(255, 255, 255, 0.06);
+      --badge-border: rgba(255, 255, 255, 0.1);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg-shell);
+      color: var(--text-primary);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; }
+    .hairline-b { border-bottom: 1px solid var(--border-hairline); }
+    .hairline-t { border-top: 1px solid var(--border-hairline); }
+    .hairline-r { border-right: 1px solid var(--border-hairline); }
+    .hairline-l { border-left: 1px solid var(--border-hairline); }
+    .hairline { border: 1px solid var(--border-hairline); }
+    .surface-shell { background: var(--bg-shell); }
+    .surface-canvas { background: var(--bg-canvas); }
+    .surface-subtle { background: var(--bg-subtle); }
+    .txt-main { color: var(--text-primary); }
+    .txt-sub { color: var(--text-secondary); }
+    .txt-muted { color: var(--text-muted); }
+    .btn-hover:hover { background: var(--bg-hover); }
+    .btn-active { background: var(--bg-active); color: var(--text-primary); }
+    .btn-solid { background: var(--accent-solid); color: var(--accent-fg); }
+    .btn-solid:hover { opacity: 0.9; }
+    .tag-chip {
+      background: var(--badge-bg);
+      border: 1px solid var(--badge-border);
+      color: var(--text-secondary);
+    }
+    .thin-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
+    .thin-scroll::-webkit-scrollbar-track { background: transparent; }
+    .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+    .resizer {
+      width: 5px;
+      cursor: col-resize;
+      position: relative;
+      flex-shrink: 0;
+      z-index: 20;
+    }
+    .resizer::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2px;
+      width: 1px;
+      background: var(--border-hairline);
+      transition: background 0.15s ease, width 0.15s ease;
+    }
+    .resizer:hover::after, .resizer.dragging::after { background: var(--text-muted); width: 2px; }
+    .rail-tooltip { position: relative; }
+    .rail-tooltip .tip {
+      pointer-events: none;
+      opacity: 0;
+      transform: translateX(4px);
+      transition: opacity 0.12s ease, transform 0.12s ease;
+      position: absolute;
+      left: 46px;
+      top: 50%;
+      margin-top: -13px;
+      white-space: nowrap;
+      z-index: 60;
+      background: #18181b;
+      color: #ffffff;
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+    }
+    .rail-tooltip:hover .tip { opacity: 1; transform: translateX(0); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  .tools {display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px}
+    .tools button, #study button {border-radius:7px; padding:5px 9px; border:1px solid var(--border-strong); line-height:1.5; font-size:12px}
+    .tools button:hover, #study button:hover {background:var(--bg-active);color:var(--text-primary)}
+    .tools .primary, #study .primary {background:var(--accent-solid);color:var(--accent-fg)}
+    .tools .primary:hover, #study .primary:hover {background:var(--accent-solid);color:var(--accent-fg);opacity:.85}
+    #study {margin:auto; color:var(--text-primary); background:var(--bg-canvas); border:1px solid var(--border-strong); width:min(510px,92vw); max-height:87vh; border-radius:15px; padding:22px; line-height:1.65; font-size:13px; box-shadow:0 18px 60px #0002; overflow:auto}
+    #study::backdrop {background:#10111355}
+    #study header {display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px; font-weight:600; font-size:16px}
+    #study p, #study small {color:var(--text-secondary);display:block; margin:7px 0 12px; font-size:12px}
+    #study section, #study label {padding:12px 0; display:block; border-top:1px solid var(--border-hairline)}
+    #study .tools {margin-top:12px}
+    #study input:not([type=checkbox]), #study select {padding:8px; width:100%;border:1px solid var(--border-strong); background:var(--bg-subtle); color:inherit;border-radius:7px}
+    #study input[type=checkbox] {margin-right:7px;accent-color:var(--accent-solid)}
+    #study button:disabled, .tools button:disabled {opacity:.46;cursor:default}
+    .shots {display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:10px auto}
+    .shots button {color:#ddd;border:1px solid #ffffff42;padding:6px 12px;border-radius:7px;font-size:12px}
+    .shots button:hover,.shots .picked {background:white;color:#18181b}
+    .screen {font-size:13px;max-height:100%;overflow:auto}
+    .screen strong {display:block;font-size:17px;font-weight:500;margin:5px 0}
+    .screen small {color:#c8c8ce}
+    #chat-dynamic {overflow-wrap:anywhere}
+    [hidden] {display:none!important}
+    .boards {display:flex; justify-content:center; align-items:center; gap:14px; margin:8px auto}
+    .sketch {height:clamp(64px,10vh,112px); color:#dfdfe2;background:#252528;border:1px solid #ffffff21;border-radius:6px}
+    .shots button[data-act="adopt"] {background:#f7f7f7;color:#171719}
+    #standalone-left-pane {container-type:inline-size;overflow:hidden}
+    @container (max-width:900px) { #standalone-left-pane header>div:last-child>div:first-child {display:none} }
+    @container (max-width:540px) { #standalone-left-pane header>div:first-child>div:first-child {display:none} }
+    @media(max-height:790px),(max-width:1250px) {
+      .screen .boards {margin:3px auto}.screen .sketch{height:46px}.screen strong{font-size:14px}
+      .screen .shots {margin:4px auto}.screen .shots button{padding:3px 6px}
+    }
+  </style>
+</head>
+<body class="flex flex-col h-screen w-screen select-none">
+
+  <!-- 极薄顶部原型体验切换条（36px） -->
+  <div class="h-9 shrink-0 surface-shell hairline-b px-3 flex items-center justify-between gap-2 text-xs z-30">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="font-semibold txt-main truncate">曜核 Studio · v7 低保真原型</span>
+      <span class="txt-sub hidden lg:inline">示例数据 · 刷新重置 · 不调用模型、不生成或发布视频</span>
+
+    </div>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button id="demo-library" class="px-2.5 py-1 rounded-md hairline text-[11px] font-medium transition btn-hover txt-main">
+        ① 企业资料库
+      </button>
+      <button id="demo-workbench" class="px-2.5 py-1 rounded-md hairline text-[11px] font-medium transition btn-hover txt-main">
+        ② 创作工作台
+      </button>
+      <button id="demo-at" class="px-2.5 py-1 rounded-md hairline text-[11px] font-medium transition btn-hover txt-main">
+        ③ @ 引用
+      </button>
+      <button id="theme-toggle" class="px-2 py-1 rounded-md hairline text-[11px] btn-hover txt-sub">
+        <span id="theme-label">浅色</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 主应用容器 -->
+  <div class="flex-1 flex min-h-0 w-full overflow-hidden surface-shell">
+
+    <!-- 左侧栏：Linear 风格顶栏图标 + 4 行常驻入口 + 70% 最近/分组单行对话栏 + 极简底栏 -->
+    <aside id="left-sidebar" class="shrink-0 surface-shell hairline-r flex flex-col transition-all duration-150 z-20" style="width: 226px;">
+      <!-- 顶部 48px：展开态显示品牌 + 3 个极简无底框工具图标（收起/搜索/筛选），收起态居中展开图标 -->
+      <div id="sidebar-header" class="h-12 shrink-0 px-2.5 flex items-center justify-between">
+        <div id="sidebar-brand" class="flex items-center gap-2 min-w-0">
+          <div class="w-6 h-6 rounded-md btn-solid flex items-center justify-center text-[11px] font-semibold shrink-0">曜</div>
+          <span class="font-semibold text-[13px] txt-main truncate">曜核</span>
+
+        </div>
+        <div id="sidebar-top-tools" class="flex items-center gap-0.5 shrink-0">
+          <button id="btn-global-search" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="全局搜索 (Cmd+K)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <button id="toggle-sidebar-btn" class="rail-tooltip w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="收起 / 展开侧栏">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+            <span class="tip">展开侧栏</span>
+          </button>
+        </div>
+      </div>
+
+
+      <div id="sidebar-pinned" class="shrink-0 px-2 pb-2 space-y-0.5"></div>
+
+      <!-- 左中 + 左下：主体滚动区（占 70%+ 高度，单行「最近」+「分组文件夹」对话栏） -->
+      <div id="sidebar-chats" class="flex-1 min-h-0 overflow-y-auto thin-scroll px-2 py-2 hairline-t"></div>
+
+      <!-- 最底角极简一行：头像名称 + 通知 + 设备与成员 + 设置 -->
+      <div id="sidebar-footer" class="shrink-0 hairline-t px-2.5 py-2"></div>
+    </aside>
+
+    <!-- 右侧主内容区域（模式 A 创作工作台 / 模式 B 独立全宽管理页） -->
+    <main class="flex-1 flex min-w-0 min-h-0 overflow-hidden relative">
+
+      <!-- ================= 模式 A：创作工作台（中间对话 32% + 右侧剪辑/多标签 68%） ================= -->
+      <div id="mode-workbench" class="hidden flex-1 flex min-w-0 min-h-0 w-full">
+        <!-- 中间对话栏（紧凑 32%） -->
+        <section id="chat-pane" class="flex flex-col min-h-0 surface-canvas shrink-0 select-text" style="width: 32%;">
+          <header class="h-12 shrink-0 hairline-b px-3.5 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span id="chat-project-title" class="text-[13px] font-semibold txt-main truncate">ZX-410 新品 90s 讲解片</span>
+              <span id="chat-project-ver" class="text-[10px] px-1.5 py-0.5 rounded tag-chip tabular-nums shrink-0">v3</span>
+            </div>
+
+          </header>
+
+          <div id="chat-scroll" class="flex-1 overflow-y-auto thin-scroll px-3.5 py-3 space-y-3.5 text-[12.5px] leading-relaxed">
+            <div class="rounded-xl hairline surface-subtle p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                  <span class="text-[11px] font-medium txt-sub truncate">千问 VLM 4B 静默切分完成</span>
+                </div>
+                <button id="confirm-all-clips-btn" class="px-2 py-0.5 rounded-md btn-solid text-[11px] font-medium shrink-0">批量确认</button>
+              </div>
+              <div id="batch-status" class="text-[12px] font-medium txt-main">工厂实拍_03.mp4（2 段可确认 · 1 段型号存疑）</div>
+              <div id="vlm-clips-box" class="space-y-1.5"></div>
+              <div class="text-[10.5px] txt-muted">可点标签修正。存疑片段需单独审校。</div>
+            </div>
+
+            <div class="flex justify-end">
+              <div class="max-w-[92%] rounded-xl px-3 py-2 surface-subtle hairline text-[12.5px] txt-main">
+                把这条 3 分钟口播精剪成 90 秒，核对 ZX-410 参数别说错，包装段配刚入库的包装区特写。
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <button id="jump-trace-from-chat" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hairline surface-subtle btn-hover text-[11px] txt-sub tabular-nums transition">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                <span>已核对 2 份手册 · 匹配 4 段素材 · 用时 26.4 秒</span>
+                <span class="txt-muted">›</span>
+              </button>
+              <div class="txt-main space-y-1.5 text-[12.5px]">
+                <p>已完成 90 秒精剪并更新到右侧剪辑台，发现 1 处口误已标出：</p>
+                <ul class="list-disc pl-4 space-y-1 txt-sub">
+                  <li>原片 <span class="mono text-[11px] tabular-nums">01:12</span> 口述“额定功率 5.0kW”，但《ZX-410 规格手册 P12》写明为 <strong class="txt-main font-medium">4.5kW</strong>，已标注待核实；</li>
+                  <li>已将 <span class="mono text-[11px] tabular-nums">01:43–01:52</span> 包装区特写插入 V2 画面轨，保留了你刚才手调的字幕字号。</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tools" id="examples"><button data-act="idea">让 AI 推荐换镜</button><button data-act="reuse">复用上月片头</button></div>
+            <div id="chat-dynamic" class="space-y-3"></div>
+          </div>
+
+          <!-- 底部输入框 + @ 极速召唤浮层 -->
+          <div class="shrink-0 hairline-t p-2.5 surface-canvas relative">
+            <div id="at-popover" class="hidden absolute left-2.5 right-2.5 bottom-full mb-2 rounded-xl surface-canvas hairline shadow-lg overflow-hidden z-40">
+              <div class="px-3 py-2 hairline-b surface-subtle flex items-center justify-between gap-2">
+                <span class="text-[11px] font-medium txt-main">@ 召唤企业资料库（零跳转）</span>
+                <div class="flex items-center gap-1">
+                  <button data-cat="all" class="at-cat-btn px-1.5 py-0.5 rounded text-[10.5px] btn-active">全部</button>
+                  <button data-cat="video" class="at-cat-btn px-1.5 py-0.5 rounded text-[10.5px] txt-sub btn-hover">素材</button>
+                  <button data-cat="doc" class="at-cat-btn px-1.5 py-0.5 rounded text-[10.5px] txt-sub btn-hover">知识</button>
+                  <button data-cat="voice" class="at-cat-btn px-1.5 py-0.5 rounded text-[10.5px] txt-sub btn-hover">声音</button>
+                </div>
+              </div>
+              <div class="px-2.5 py-1.5 hairline-b">
+                <input id="at-search" type="text" placeholder="搜索型号、标签、手册章节、声线..." class="w-full text-xs bg-transparent outline-none txt-main placeholder:text-zinc-400" />
+              </div>
+              <div id="at-list" class="max-h-48 overflow-y-auto thin-scroll p-1.5 space-y-0.5"></div>
+            </div>
+
+            <div id="composer-refs" class="flex flex-wrap gap-1 mb-1.5"></div>
+
+            <div class="rounded-xl hairline surface-subtle p-2 focus-within:border-zinc-400 transition">
+              <textarea id="chat-input" rows="2" placeholder="说说想法，或粘贴分享链接…" class="w-full resize-none bg-transparent outline-none text-[12.5px] txt-main placeholder:text-zinc-400 leading-snug"></textarea>
+              <div class="flex flex-wrap gap-1 items-center justify-between pt-1.5 mt-1 hairline-t">
+                <div class="flex items-center gap-1">
+                  <button id="btn-trigger-at" class="px-2 py-1 rounded-md btn-hover text-[11px] txt-sub font-medium">@ 引用</button>
+                  <button id="btn-open-lib-tab" class="px-2 py-1 rounded-md btn-hover text-[11px] txt-sub">资料库</button>
+                  <button data-act="link" class="px-1 py-1 rounded-md btn-hover text-[11px] txt-sub">链接</button>
+                </div>
+                <div class="flex items-center gap-1"><button id="btn-preview" data-act="preview" class="px-2 py-1 rounded-lg hairline btn-hover text-[11.5px]">先看效果</button><button id="btn-send-chat" class="px-3 py-1 rounded-lg btn-solid text-[11.5px] font-medium">发送</button></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div id="split-resizer" class="resizer" title="拖拽调整对话与剪辑台比例"></div>
+
+        <!-- 右侧通顶多标签工作区（默认 68% 主舞台，严格单行 48px） -->
+        <section id="right-workspace" class="flex-1 flex flex-col min-w-0 min-h-0 surface-canvas relative">
+          <header class="h-12 shrink-0 hairline-b px-2 flex items-center justify-between gap-2 surface-shell">
+            <div class="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
+              <div class="flex items-center p-0.5 rounded-lg hairline surface-subtle shrink-0 mr-1">
+                <button id="tab-core-editor" class="px-3 py-1 rounded-md text-[12px] font-medium transition">剪辑</button>
+                <button id="tab-core-trace" class="px-3 py-1 rounded-md text-[12px] font-medium transition">轨迹</button>
+              </div>
+              <div class="w-px h-4 bg-black/10 dark:bg-white/10 shrink-0 mx-0.5"></div>
+              <div id="dynamic-tabs-bar" class="flex items-center gap-1 min-w-0"></div>
+              <button id="btn-new-tab" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub shrink-0" title="新建标签页">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <div class="relative">
+                <button id="status-pill-btn" class="px-2 py-1 rounded-full hairline surface-canvas btn-hover text-[11px] txt-sub flex items-center gap-1.5 tabular-nums">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                  <span class="hidden sm:inline">千问 4B 就绪</span>
+                </button>
+                <div id="status-pill-panel" class="hidden absolute right-0 top-full mt-1.5 w-64 rounded-xl surface-canvas hairline shadow-lg p-3 text-xs z-50 space-y-2">
+                  <div class="flex items-center justify-between"><span class="font-medium txt-main">后台运行与额度</span><span class="text-[10.5px] txt-muted">非阻塞</span></div>
+                  <div class="p-2 rounded-lg surface-subtle hairline space-y-1 text-[11px]">
+                    <div class="flex justify-between"><span class="txt-sub">千问 VLM 4B 分析</span><span class="txt-main font-medium">已完成 3/3</span></div>
+                    <div class="flex justify-between"><span class="txt-sub">费用策略</span><span class="txt-main tabular-nums">管理员未设限额 · 付费需授权</span></div>
+                  </div>
+                  <button id="close-pill-btn" class="w-full py-1 rounded-md hairline btn-hover text-[11px] txt-sub">收起弹片</button>
+                </div>
+              </div>
+              <button id="btn-expand-right" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="全宽展开 / 还原 (Esc)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+
+            </div>
+          </header>
+
+          <div id="right-tab-content" class="flex-1 flex flex-col min-h-0 overflow-hidden"></div>
+        </section>
+      </div>
+
+      <!-- ================= 模式 B：独立全宽管理页面 ================= -->
+      <div id="mode-standalone" class="flex-1 flex flex-col min-w-0 min-h-0 w-full surface-canvas relative"></div>
+    </main>
+  </div>
+
+  <!-- Cmd+K 全局快速跳转浮层 -->
+  <div id="cmdk-modal" class="hidden fixed inset-0 bg-black/25 backdrop-blur-[1px] z-50 flex items-start justify-center pt-20 px-4">
+    <div class="w-full max-w-lg rounded-xl surface-canvas hairline shadow-xl overflow-hidden">
+      <div class="px-3.5 py-2.5 hairline-b flex items-center gap-2">
+        <span class="txt-muted"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+        <input id="cmdk-input" placeholder="快速跳转作品对话、视频素材、知识手册或功能模块..." class="flex-1 text-xs bg-transparent outline-none txt-main" />
+        <span class="text-[10px] px-1.5 py-0.5 rounded tag-chip mono">ESC</span>
+      </div>
+      <div id="cmdk-results" class="max-h-64 overflow-y-auto thin-scroll p-1.5 space-y-0.5 text-xs"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-lg btn-solid text-xs font-medium shadow-lg opacity-0 transition-opacity duration-200 z-50"></div>
+
+  <script>
+    // ===================== 1. 左侧栏 4 行极简收口 + 最近/分组单行对话数据 =====================
+    const PINNED_NAV = [
+      { id: "home", label: "新建创作", type: "standalone", icon: "plusCircle" },
+      { id: "library", label: "企业资料库", type: "resource", icon: "bookOpen", tipWorkbench: "右侧开资料库标签" },
+      { id: "skills_conn", label: "技能与连接器", type: "resource", icon: "sparkles", tipWorkbench: "右侧开技能标签" },
+      { id: "schedule", label: "定时任务", type: "standalone", icon: "clock" },
+      { id: "publish", label: "发布与数据", type: "standalone", icon: "send" }
+    ];
+
+    const RECENT_CHATS = [
+      { id: "p_zx410", title: "ZX-410 新品 90s 讲解片", ver: "v3", time: "21分钟前" },
+      { id: "p_tag03", title: "工厂实拍_03 片段标签审校", ver: "4B", time: "2小时前" },
+      { id: "p_k800_en", title: "K800 德国展会英文双语片", ver: "v5", time: "1天前" },
+      { id: "p_cold", title: "冷链食品厂客户验收案例", ver: "v2", time: "2天前" },
+      { id: "p_zx500", title: "ZX-500 代理商招商短片", ver: "v4", time: "4天前" }
+    ];
+
+    const GROUPED_CHATS = [
+      { folder: "ZX-410 新品上市系列", open: true, items: [
+        { id: "p_zx410_hook", title: "开场 3 版 Hook 对比试剪", ver: "v2", time: "12月28日" },
+        { id: "p_zx410_faq", title: "客户高频问答 60s 竖屏", ver: "v1", time: "12月26日" }
+      ]},
+      { folder: "海外展会与双语出海", open: true, items: [
+        { id: "p_de_booth", title: "慕尼黑展位大屏循环片", ver: "v3", time: "12月21日" }
+      ]}
+    ];
+
+    const VIDEO_ASSETS = [
+      { id: "v1", title: "包装区自动封箱特写", source: "工厂实拍_03.mp4", timecode: "01:43.59–01:52.79", duration: "00:09", model: "ZX-410", scene: "包装区", shot: "特写", permission: "全员对外", status: "已入库", shared: true, fav: true, customTags: ["4.5kW", "高速封箱"], clipCount: 3, shade: "from-zinc-800 to-zinc-700" },
+      { id: "v2", title: "机身铭牌与额定功率特写", source: "工厂实拍_03.mp4", timecode: "00:18.10–00:25.40", duration: "00:07", model: "ZX-410", scene: "铭牌特写", shot: "特写", permission: "全员对外", status: "已入库", shared: true, fav: true, customTags: ["4.5kW", "IP65"], clipCount: 3, shade: "from-stone-800 to-zinc-800" },
+      { id: "v3", title: "整机产线连续运行全景", source: "工厂实拍_03.mp4", timecode: "00:02.00–00:16.50", duration: "00:14", model: "ZX-410", scene: "产线实拍", shot: "全景", permission: "全员对外", status: "待审校", shared: false, fav: false, customTags: ["120件/分", "无人值守"], clipCount: 3, shade: "from-neutral-800 to-stone-700" },
+      { id: "v4", title: "触控面板一键换型演示", source: "展厅演示_11.mp4", timecode: "00:42.00–00:58.20", duration: "00:16", model: "ZX-410", scene: "展厅", shot: "中景", permission: "全员对外", status: "已入库", shared: true, fav: true, customTags: ["30秒换型", "¥12.8万起"], clipCount: 5, shade: "from-zinc-900 to-neutral-700" },
+      { id: "v5", title: "冷链食品厂客户现场验收", source: "客户回访_宁波.mp4", timecode: "02:11.00–02:29.40", duration: "00:18", model: "ZX-410", scene: "客户现场", shot: "中景", permission: "仅内训", status: "已入库", shared: true, fav: false, customTags: ["低温-18℃", "华东案例"], clipCount: 4, shade: "from-slate-800 to-zinc-800" },
+      { id: "v6", title: "ZX-500 双工位机械臂抓取", source: "新品发布实拍.mp4", timecode: "00:35.10–00:49.00", duration: "00:14", model: "ZX-500", scene: "产线实拍", shot: "运动", permission: "全员对外", status: "已入库", shared: true, fav: true, customTags: ["6.2kW", "¥19.6万起"], clipCount: 6, shade: "from-zinc-800 to-neutral-900" },
+      { id: "v7", title: "ZX-500 伺服电机静音细节", source: "新品发布实拍.mp4", timecode: "01:12.00–01:21.30", duration: "00:09", model: "ZX-500", scene: "铭牌特写", shot: "特写", permission: "全员对外", status: "待审校", shared: false, fav: false, customTags: ["<58dB", "免维护"], clipCount: 6, shade: "from-stone-900 to-zinc-700" },
+      { id: "v8", title: "K800 视觉质检高速剔除", source: "K800_测试集.mp4", timecode: "00:08.40–00:19.80", duration: "00:11", model: "K800", scene: "产线实拍", shot: "特写", permission: "全员对外", status: "已入库", shared: true, fav: false, customTags: ["99.94%精度", "AI质检"], clipCount: 2, shade: "from-neutral-900 to-zinc-700" },
+      { id: "top", title: "俯拍纸箱队列", source: "旧厂试机_07.mp4", timecode: "03:12–03:24", duration: "00:12", model: "ZX-410", scene: "产线实拍", shot: "俯拍", permission: "全员对外", status: "已入库", shared: true, fav: false, customTags: ["连续送料"], clipCount: 1, shade: "from-zinc-800 to-zinc-700" },
+      { id: "roll", title: "胶带轮微距", source: "春季展会_02.mp4", timecode: "00:26–00:35", duration: "00:09", model: "ZX-410", scene: "展厅", shot: "微距", permission: "全员对外", status: "已入库", shared: true, fav: false, customTags: ["封箱声"], clipCount: 1, shade: "from-neutral-800 to-stone-700" }
+    ];
+
+    const KNOWLEDGE_DOCS = [
+      { id: "k1", title: "ZX-410 规格手册 v2.3", loc: "P12 · 第 3 段", model: "ZX-410", owner: "产品部 · 李工", updated: "1天前", summary: "额定功率 4.5kW，最高封箱速度 120 件/分钟，适用纸箱尺寸 200–600mm，标准报价 ¥12.8 万起。" },
+      { id: "k2", title: "出海英文术语与禁译词表", loc: "第 1 页", model: "通用规范", owner: "海外部 · Amy", updated: "3天前", summary: "品牌名 Yaohe 保持音译；ZX-410 统一称 High-Speed Case Sealer；禁止直译为 Box Closer。" },
+      { id: "k3", title: "ZX-500 与竞品参数对比白皮书", loc: "P4 · 表格", model: "ZX-500", owner: "市场部 · 周敏", updated: "12月15日", summary: "双工位切换时间 18 秒，较同类进口机型省电 22%，支持 24 小时连续冷链工况。" }
+    ];
+
+    const VOICE_PROFILES = [
+      { id: "s1", name: "陈经理 · 授权中文/英文声线", type: "已授权复刻", sample: "上传音频 42s", langs: "中文 / 英文", status: "可用" },
+      { id: "s2", name: "官方产品讲解女声（知性稳重）", type: "企业公用音色", sample: "本地录音 1m15s", langs: "中文 / 英文 / 日文", status: "可用" },
+      { id: "s3", name: "售后工程师 · 张工", type: "已授权复刻", sample: "视频提取 38s", langs: "中文", status: "待补充英文样音" }
+    ];
+
+    const BRAND_KITS = [
+      { id: "b1", name: "官方中文品牌规范包 v2.1", scope: "销售与市场部 · 已锁定", detail: "思源黑体 Medium · 底部 12% 安全线 · 2.5s 标准片头 + 右上角 80% 透明 Logo" },
+      { id: "b2", name: "出海英文展厅规范包 v1.4", scope: "海外业务部", detail: "Inter SemiBold 双语字幕 · 自动挂载禁译词表 · 16:9 / 9:16 自适应" }
+    ];
+
+    // ChatCut 式视觉化 Skills、代码动效风格包与真实品牌连接器数据
+    const SKILL_CARDS = [
+      {
+        id: "sk_tech_spec", name: "工业规格标尺 · 口播精剪", category: "口播包装", scope: "精选内置", ratio: "16:9", duration: "60–90s", uses: "团队本周用 18 次",
+        desc: "黑底点阵参数卡 + 关键数值高亮，自动去除口癖并核对知识库标出口误，按型号强过滤插 B-roll。",
+        previewType: "spec", accent: "#ef4444",
+        inputs: ["口播原片（2–5 分钟）", "关联型号（如 ZX-410）", "品牌规范包"],
+        steps: ["自动去气口与重复句", "核对手册标出口误", "自动插入 V2 规格参数动效卡", "套用企业字幕与片头片尾"]
+      },
+      {
+        id: "sk_editorial", name: "杂志级深度讲解 · 零拍摄成片", category: "产品讲解", scope: "精选内置", ratio: "16:9", duration: "90–120s", uses: "团队本周用 11 次",
+        desc: "章节页卡片 + 灰纸数据折线图 + 关键词荧光标注，零实拍也能靠知识库和企业素材库直出双语讲解片。",
+        previewType: "editorial", accent: "#eab308",
+        inputs: ["产品手册 / 卖点一句话", "授权声线（中/英）", "目标画幅"],
+        steps: ["生成带原文页码溯源的双语稿", "本地声线配音并卡点", "生成数据对比动效图层", "匹配合规实拍镜头成片"]
+      },
+      {
+        id: "sk_bilingual", name: "海外展会 · 双语硬核参数片", category: "双语出海", scope: "精选内置", ratio: "16:9 / 9:16", duration: "45–60s", uses: "海外部高频",
+        desc: "大号等宽数字排版 + 禁译词表强锁定，一键同时派生 16:9 展位大屏横版与 9:16 社媒竖版。",
+        previewType: "kinetic", accent: "#3b82f6",
+        inputs: ["型号与核心卖点", "出海禁译词表", "英文授权声线"],
+        steps: ["锁定型号与术语不误译", "大字动态排版与参数飞入", "同步派生横竖双时间线变体"]
+      },
+      {
+        id: "sk_motion_bar", name: "双型号性能对比柱状图", category: "代码动效", scope: "精选内置", ratio: "透明底 V2", duration: "5–8s", uses: "矢量可改数字",
+        desc: "纯 Web 代码驱动透明底动效，直连知识库真实数值，选中图层改数字 3 秒重渲，绝不糊字。",
+        previewType: "chart", accent: "#10b981",
+        inputs: ["对比型号 A / B", "核心指标（功率/速度/能耗）", "人像避让安全区"],
+        steps: ["读取知识库权威参数", "注入企业品牌色板与字体", "自动抽帧质检防裁切"]
+      },
+      {
+        id: "sk_team_east", name: "华东销售部 · 90 秒标准客户片", category: "团队沉淀", scope: "我的 / 团队", ratio: "16:9", duration: "90s", uses: "陈经理沉淀",
+        desc: "从 ZX-410 验收成片一键沉淀：开场 8 秒痛点钩子 + 包装区特写 + 功率对比卡 + 微信留资片尾。",
+        previewType: "team", accent: "#a855f7",
+        inputs: ["任意新机型实拍", "对应规格手册"],
+        steps: ["复用已验证 90s 节奏模板", "自动替换新机型素材与参数卡", "保留团队锁定字幕字号"]
+      },
+      {
+        id: "sk_ref_clone", name: "参考图风格复刻 · 动效包装", category: "代码动效", scope: "精选内置", ratio: "自适应", duration: "按段落", uses: "阶段二进阶",
+        desc: "上传一张喜欢的版式参考截图，自动拆解排版层级与入场节奏，并一键换成企业品牌色板。",
+        previewType: "clone", accent: "#f97316",
+        inputs: ["参考样式截图", "企业品牌规范包", "需展示的文案与数字"],
+        steps: ["提取参考图版式与动效节奏", "替换企业色板与标准字体", "生成可编辑透明底图层"]
+      }
+    ];
+
+    const CONNECTOR_APPS = [
+      { id: "conn_feishu", name: "飞书文档与知识空间", brand: "飞", brandBg: "#3370ff", cat: "知识与协作", connected: true, syncInfo: "每日 08:00 自动同步 · 42 份文档", desc: "增量同步产品规格书、话术表与合规红线至企业知识库，保留原文链接与版本。" },
+      { id: "conn_nas", name: "工厂 NAS 实拍共享盘", brand: "盘", brandBg: "#18181b", cat: "视频素材源", connected: true, syncInfo: "实时监听新增原片 · 1,284 条", desc: "车间与展厅新传入的实拍原片自动触发千问 VLM 4B 后台静默切片与预打标。" },
+      { id: "conn_wecom", name: "企业微信群消息", brand: "企", brandBg: "#07c160", cat: "协同与通知", connected: true, syncInfo: "已绑定销售部审片群", desc: "成片导出完成自动推送审片链接，支持群内回复指令远程触发改稿。" },
+      { id: "conn_douyin", name: "抖音企业号", brand: "抖", brandBg: "#111111", cat: "发布与数据", connected: true, syncInfo: "已授权 2 个矩阵号", desc: "单独确认后发布 9:16 竖屏成片并自动回流播放量、5 秒完播率与评论关键词。" },
+      { id: "conn_wxvideo", name: "微信视频号", brand: "视", brandBg: "#fa9d3b", cat: "发布与数据", connected: true, syncInfo: "已授权官方蓝 V 号", desc: "支持带产品挂链发布，定期回流完播曲线用于优化后续开场 Hook 节奏。" },
+      { id: "conn_youtube", name: "YouTube Channel", brand: "YT", brandBg: "#ff0000", cat: "发布与数据", connected: false, syncInfo: "未连接 · 适合海外业务部", desc: "自动上传 16:9 英文双语版成片及多语种字幕轨，回收海外询盘点击数据。" }
+    ];
+
+    const SCHEDULE_PIPELINES = [
+      { id: "sch_mon", name: "每周一新品动态自动粗剪", cron: "每周一 09:00", enabled: true, lastRun: "12月28日 · 生成 1 条待审", nextRun: "下周一 09:00", skill: "工业规格标尺 · 口播精剪", source: "飞书文档 + 工厂 NAS 新增素材", target: "推送至「最近」对话待人工审校", desc: "自动汇总上周入库实拍片段与手册更新，套用品牌规范包生成 90s 粗剪草稿，自动到待审片，发布需单独确认。" },
+      { id: "sch_fri", name: "海外展会周报双语快剪", cron: "每周五 17:00", enabled: true, lastRun: "12月25日 · 待审片", nextRun: "本周五 17:00", skill: "海外展会 · 双语硬核参数片", source: "出海素材目录 + 英文术语表", target: "生成中英双语横竖版草稿", desc: "面向海外代理商自动制作 60 秒英文产品亮点短片，严格执行禁译词表校验。" },
+      { id: "sch_data", name: "低完播成片自动重构开头 Hook", cron: "完播率 < 28% 时触发", enabled: false, lastRun: "暂未触发", nextRun: "按发布数据条件触发", skill: "华东销售部 · 90 秒标准客户片", source: "抖音 / 视频号数据回流", target: "生成 3 版新开头试剪方案", desc: "监测已发布视频前 5 秒流失率，自动生成 3 个更具冲击力的开场变体供运营对比。" }
+    ];
+
+    const PUBLISH_RECORDS = [
+      { id: "pub_1", title: "ZX-410 新品 90s 讲解片（横版）", platform: "微信视频号", status: "已发布", views: "42,810", completion: "38.4%", leads: "27 条询盘", time: "昨天 18:20", insight: "00:28 功率对比动效卡停留率最高，建议后续保留同款参数卡" },
+      { id: "pub_2", title: "ZX-410 包装区实拍 45s 竖版", platform: "抖音企业号", status: "已发布", views: "118,400", completion: "44.1%", leads: "63 条私信", time: "3天前", insight: "前 3 秒封箱特写完播显著高于展厅口播，已沉淀为团队 Hook 偏好" },
+      { id: "pub_3", title: "K800 德国展会英文双语片", platform: "YouTube", status: "待排期 · 明早 10:00", views: "—", completion: "—", leads: "—", time: "计划发布", insight: "已通过英文字幕与禁译词终审，等待定时上线" }
+    ];
+
+    const TRACE_STEPS = [
+      { id: 1, lane: "理解", title: "拆解 90 秒精剪与参数核对目标", start: 0, dur: 1.8, input: "用户指令 + 3 分钟口播工程", detail: "目标时长 90 秒｜强过滤型号 ZX-410｜包装段补齐 B-roll", output: "生成 3 阶段执行计划", refTab: null },
+      { id: 2, lane: "检索", title: "读取《ZX-410 规格手册 v2.3》核心参数", start: 1.8, dur: 3.2, input: "企业知识库 · P12 第 3 段", detail: "额定功率 4.5kW｜封箱速度 120 件/分", output: "提取 4 项权威参数用于核验", refTab: "library" },
+      { id: 3, lane: "检索", title: "按型号与场景检索 ZX-410 包装区素材", start: 3.0, dur: 4.1, input: "企业素材库（ZX-410 + 包装区）", detail: "命中 4 段高分素材，优先采用 01:43 包装区特写", output: "锁定 2 段 B-roll 候选", refTab: "library" },
+      { id: 4, lane: "核验与导出", title: "比对原片口播稿，发现 1 处功率口误", start: 7.1, dur: 3.4, input: "原片 01:12 vs 手册 P12", detail: "原片口述 5.0kW｜手册权威值 4.5kW", output: "在 01:12 打标「待核实口误」", refTab: "library" },
+      { id: 5, lane: "剪辑与合成", title: "剔除停顿与重复口水词，压缩至 90 秒", start: 10.5, dur: 6.2, input: "V1 口播主轨（03:04）", detail: "剔除 14 处气口与重复句，保留 3 段核心结构", output: "成片总长 01:30.00", refTab: "editor" },
+      { id: 6, lane: "剪辑与合成", title: "插入包装区特写并保留人工字幕字号", start: 16.7, dur: 5.1, input: "01:43 特写 + 人工锁定样式", detail: "插入 V2 00:32–00:41；跳过覆盖 44px 锁定字幕", output: "V2 与 T1 同步更新", refTab: "editor" },
+      { id: 7, lane: "核验与导出", title: "品牌规范与合规禁用词检查", start: 21.8, dur: 4.6, input: "官方品牌规范包 v2.1", detail: "字体、安全边距、色值合规；无极限词", output: "剪辑台预览就绪", refTab: "editor" }
+    ];
+
+    // ===================== 2. 全局状态 =====================
+    const state = {
+      theme: "light",
+      mode: "standalone",          // 默认先打开「独立页：企业资料库」方便直接对照 WorkBuddy + Linear 效果
+      standalonePage: "skills_conn",   // 'home' | 'library' | 'skills_conn' | 'schedule' | 'publish' | 'devices' | 'settings'
+      libraryMainTab: "video",     // 四合一主 Tab: 'video' | 'knowledge' | 'voices' | 'brand'
+      librarySubScope: "all",      // 轻量视角胶囊: 'all' | 'pending' | 'shared' | 'fav'
+      showLibGuide: true,          // 可点击「我知道了」永久关闭的新手引导卡
+      filterDrawerOpen: false,
+      activeThreadId: "p_zx410",
+      sidebarExpanded: true,
+      chatWidthPct: 32,
+      rightFullWidth: false,
+      standaloneLeftPct: 44,      // 独立页选中条目后，右侧通顶伸缩区默认占 56%（可拖拽 45%–74%，与剪辑台统一伸缩体系）
+      standaloneRightFull: false,
+      activeRightTab: "editor",
+      dynamicTabs: [
+        { id: "library", label: "企业资料库" }
+      ],
+      composerRefs: [
+        { id: "v1", label: "包装区自动封箱特写", meta: "01:43–01:52" }
+      ],
+      timelineV2: [
+        { id: "v1", label: "包装区特写", leftPct: 13.33, widthPct: 8.89 }
+      ],
+      playing: false,
+      playheadSec: 12,
+      vlmClips: [
+        { id: "cut1", tc: "02:12–02:20", tags: ["ZX-410", "上料", "近景"] },
+        { id: "cut2", tc: "02:24–02:33", tags: ["ZX-410", "出料", "中景"] },
+        { id: "v3", tc: "00:02–00:16", tags: ["待核型号", "产线", "全景"] }
+
+      ],
+      traceLaneFilter: "all",
+      traceSearch: "",
+      selectedTraceId: 4,
+      libSearch: "",
+      libView: "grid",             // 'grid' | 'list'
+      libGroupMode: "clips",
+      libFilterModel: "全部",
+      libSelectedIds: new Set(),
+      libInspectId: null,
+      atOpen: false,
+      atCat: "all",
+      atQuery: "",
+      tabLibSub: "video",
+      tabLibQuery: "",
+      cmdkOpen: false,
+      skillsMainTab: "skills",       // 'skills' | 'connectors'
+      skillsCategory: "全部",
+      skillsInspectId: null,         // 右侧通顶伸缩详情（与剪辑台完全统一）
+      autoMainTab: "schedules",      // 'schedules' | 'publish'
+      autoInspectId: null
+    };
+
+    // ===================== 3. 图标与工具 =====================
+    function getIcon(name, size = 14) {
+      const a = `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"`;
+      const m = {
+        plusCircle: `<svg ${a}><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`,
+        bookOpen: `<svg ${a}><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`,
+        send: `<svg ${a}><path d="m21 3-7.5 18-3-7.5L3 10.5 21 3ZM10.5 13.5 21 3"/></svg>`,
+        sparkles: `<svg ${a}><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/></svg>`,
+        clock: `<svg ${a}><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`,
+        folder: `<svg ${a}><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+        chat: `<svg ${a}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+        bell: `<svg ${a}><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
+        users: `<svg ${a}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>`,
+        settings: `<svg ${a}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+        search: `<svg ${a}><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+        grid: `<svg ${a}><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>`,
+        list: `<svg ${a}><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>`,
+        filter: `<svg ${a}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>`,
+        plus: `<svg ${a}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+        x: `<svg ${a}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+        play: `<svg ${a}><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+        pause: `<svg ${a}><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`
+      };
+      return m[name] || "";
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.opacity = "1";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.opacity = "0"; }, 2200);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function allThreads() {
+      return [...RECENT_CHATS, ...GROUPED_CHATS.flatMap(g => g.items)];
+    }
+
+    function findThread(id) {
+      return allThreads().find(t => t.id === id) || RECENT_CHATS[0];
+    }
+
+    // ===================== 4. 双模式切换与左栏渲染 =====================
+    function enterWorkbench(threadId, collapseSidebar = true) {
+      switchDraft(threadId);
+      if (threadId) state.activeThreadId = threadId;
+      state.mode = "workbench";
+      if (collapseSidebar) state.sidebarExpanded = false; // 进工作台自动缩成 54px 图标竖条
+      const th = findThread(state.activeThreadId);
+      document.getElementById("chat-project-title").textContent = th.title;
+      document.getElementById("chat-project-ver").textContent = currentVersion();
+      renderAll();
+    }
+
+    function enterStandalone(pageId) {
+      state.mode = "standalone";
+      state.standalonePage = pageId;
+      state.sidebarExpanded = true; // 非创作独立页自动展开左栏
+      state.libInspectId = null; state.skillsInspectId = null; state.autoInspectId = null; state.standaloneRightFull = false;
+      renderAll();
+    }
+
+    function openRightResourceTab(tabId, label) {
+      if (state.mode !== "workbench") {
+        enterStandalone(tabId);
+        return;
+      }
+      if (!state.dynamicTabs.some(t => t.id === tabId)) {
+        state.dynamicTabs.push({ id: tabId, label });
+      }
+      state.activeRightTab = tabId;
+      renderAll();
+      showToast(`已在右侧顶栏打开「${label}」标签，未离开剪辑台`);
+    }
+
+    function closeDynamicTab(tabId) {
+      state.dynamicTabs = state.dynamicTabs.filter(t => t.id !== tabId);
+      if (state.activeRightTab === tabId) {
+        state.activeRightTab = state.dynamicTabs.length ? state.dynamicTabs[state.dynamicTabs.length - 1].id : "editor";
+      }
+      renderAll();
+    }
+
+    function renderSidebar() {
+      const aside = document.getElementById("left-sidebar");
+      const expanded = state.sidebarExpanded;
+      aside.style.width = expanded ? "226px" : "54px";
+
+      const sh = document.getElementById("sidebar-header");
+      const sb = document.getElementById("sidebar-brand");
+      const gs = document.getElementById("btn-global-search");
+      sh.classList.toggle("justify-between", expanded);
+      sh.classList.toggle("justify-center", !expanded);
+      sb.classList.toggle("flex", expanded);
+      sb.classList.toggle("hidden", !expanded);
+      gs.classList.toggle("hidden", !expanded);
+
+      // 五个常驻入口
+      const pinned = document.getElementById("sidebar-pinned");
+      pinned.innerHTML = PINNED_NAV.map(item => {
+        const active = (state.mode === "standalone" && state.standalonePage === item.id) ||
+                       (state.mode === "workbench" && item.type === "resource" && state.activeRightTab === item.id);
+        const tipText = (state.mode === "workbench" && item.tipWorkbench) ? `${item.label}（${item.tipWorkbench}）` : item.label;
+        return `
+          <button data-nav-id="${item.id}" data-nav-type="${item.type}" data-nav-label="${item.label}"
+            class="rail-tooltip w-full flex items-center ${expanded ? "justify-between px-2.5" : "justify-center"} h-8 rounded-lg text-[12.5px] transition ${active ? "btn-active font-medium" : "txt-sub btn-hover"}">
+            <span class="flex items-center gap-2.5 min-w-0">
+              <span class="shrink-0">${getIcon(item.icon, 15)}</span>
+              ${expanded ? `<span class="truncate">${item.label}</span>` : ""}
+            </span>
+            ${!expanded ? `<span class="tip">${tipText}</span>` : ""}
+          </button>
+        `;
+      }).join("");
+
+      // 2) 左中 + 左下：单行高密度「最近」+「分组文件夹」对话栏（70%+ 高度）
+      const chats = document.getElementById("sidebar-chats");
+      if (expanded) {
+        let html = `
+          <div class="px-2 pb-1.5 text-[11px] txt-muted">最近</div>
+          <div class="space-y-0.5">
+            ${RECENT_CHATS.map(t => {
+              const active = state.mode === "workbench" && state.activeThreadId === t.id;
+              return `
+                <button data-thread-id="${t.id}" class="w-full h-7 px-2 rounded-md flex items-center justify-between gap-2 text-left transition ${active ? "btn-active" : "btn-hover"}">
+                  <span class="text-[12.5px] truncate ${active ? "font-medium txt-main" : "txt-main"}">${escapeHtml(t.title)}</span>
+                  <span class="text-[10.5px] txt-muted shrink-0 tabular-nums">${t.time}</span>
+                </button>
+              `;
+            }).join("")}
+            <button id="btn-more-chats" class="w-full h-7 px-2 rounded-md text-left text-[11.5px] txt-muted btn-hover">查看更多 (23)</button>
+          </div>
+
+          <div class="px-2 pt-4 pb-1.5 text-[11px] txt-muted">分组</div>
+          <div class="space-y-1">
+            ${GROUPED_CHATS.map((grp, idx) => `
+              <div>
+                <button data-folder-idx="${idx}" class="w-full h-7 px-2 rounded-md flex items-center gap-2 text-[12px] font-medium txt-main btn-hover">
+                  <span class="txt-sub shrink-0">${getIcon("folder", 13)}</span>
+                  <span class="truncate">${escapeHtml(grp.folder)}</span>
+                </button>
+                ${grp.open ? `
+                  <div class="pl-5 space-y-0.5 mt-0.5">
+                    ${grp.items.map(t => {
+                      const active = state.mode === "workbench" && state.activeThreadId === t.id;
+                      return `
+                        <button data-thread-id="${t.id}" class="w-full h-7 px-2 rounded-md flex items-center justify-between gap-2 text-left transition ${active ? "btn-active" : "btn-hover"}">
+                          <span class="text-[12px] truncate ${active ? "font-medium txt-main" : "txt-sub"}">${escapeHtml(t.title)}</span>
+                          <span class="text-[10px] txt-muted shrink-0 tabular-nums">${t.time}</span>
+                        </button>
+                      `;
+                    }).join("")}
+                  </div>
+                ` : ""}
+              </div>
+            `).join("")}
+          </div>
+        `;
+        chats.innerHTML = html;
+      } else {
+        chats.innerHTML = `
+          <div class="flex flex-col items-center gap-1 pt-1">
+            <button id="rail-expand-chats" class="rail-tooltip w-8 h-8 rounded-lg btn-active flex items-center justify-center txt-main">
+              ${getIcon("chat", 15)}
+              <span class="tip">展开「最近与分组对话」</span>
+            </button>
+          </div>
+        `;
+      }
+
+      // 3) 最底角极简一行（借鉴 WorkBuddy 左下角）
+      const footer = document.getElementById("sidebar-footer");
+      if (expanded) {
+        footer.innerHTML = `
+          <div class="flex items-center justify-between gap-1.5">
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="w-6 h-6 rounded-full btn-solid flex items-center justify-center text-[10.5px] font-medium shrink-0">陈</div>
+              <span class="text-[12px] font-medium txt-main truncate">陈经理</span>
+            </div>
+            <div class="flex items-center gap-0.5 shrink-0">
+              <button id="btn-footer-bell" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub relative" title="后台通知（千问 4B 分析完成）">
+                ${getIcon("bell", 14)}
+                <span class="w-1.5 h-1.5 rounded-full bg-red-500 absolute top-1.5 right-1.5"></span>
+              </button>
+              <button data-nav-id="devices" data-nav-type="standalone" data-nav-label="设备与成员" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center ${state.standalonePage === "devices" && state.mode === "standalone" ? "btn-active" : "txt-sub"}" title="设备与成员">
+                ${getIcon("users", 14)}
+              </button>
+              <button data-nav-id="settings" data-nav-type="standalone" data-nav-label="设置" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center ${state.standalonePage === "settings" && state.mode === "standalone" ? "btn-active" : "txt-sub"}" title="设置">
+                ${getIcon("settings", 14)}
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        footer.innerHTML = `
+          <div class="flex flex-col items-center gap-1">
+            <button data-nav-id="devices" data-nav-type="standalone" data-nav-label="设备与成员" class="rail-tooltip w-8 h-8 rounded-lg btn-hover flex items-center justify-center txt-sub">${getIcon("users", 14)}<span class="tip">设备与成员</span></button>
+            <button data-nav-id="settings" data-nav-type="standalone" data-nav-label="设置" class="rail-tooltip w-8 h-8 rounded-lg btn-hover flex items-center justify-center txt-sub">${getIcon("settings", 14)}<span class="tip">设置</span></button>
+          </div>
+        `;
+      }
+
+      // 事件绑定
+      aside.querySelectorAll("button[data-nav-id]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const { navId, navType, navLabel } = btn.dataset;
+          if (navType === "resource" && state.mode === "workbench") openRightResourceTab(navId, navLabel);
+          else enterStandalone(navId);
+        });
+      });
+      aside.querySelectorAll("button[data-thread-id]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          enterWorkbench(btn.dataset.threadId, true);
+
+        });
+      });
+      aside.querySelectorAll("button[data-folder-idx]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.folderIdx);
+          GROUPED_CHATS[idx].open = !GROUPED_CHATS[idx].open;
+          renderSidebar();
+        });
+      });
+      const moreBtn = document.getElementById("btn-more-chats");
+      if (moreBtn) moreBtn.addEventListener("click", () => openCmdk());
+      const railExp = document.getElementById("rail-expand-chats");
+      if (railExp) railExp.addEventListener("click", () => { state.sidebarExpanded = true; renderSidebar(); });
+      const bell = document.getElementById("btn-footer-bell");
+      if (bell) bell.addEventListener("click", () => cuts());
+    }
+
+    // ===================== 5. 独立全宽页面（重点：四合一「企业资料库」） =====================
+    function renderStandalone() {
+      const wb = document.getElementById("mode-workbench");
+      const st = document.getElementById("mode-standalone");
+      wb.classList.toggle("hidden", state.mode !== "workbench");
+      st.classList.toggle("hidden", state.mode === "workbench");
+      if (state.mode !== "standalone") return;
+
+      const p = state.standalonePage;
+      if (p === "library") renderStandaloneLibrary(st);
+      else if (p === "home") renderStandaloneHome(st);
+      else if (p === "skills_conn") renderStandaloneSkillsMarketplace(st);
+      else if (p === "schedule" || p === "publish") { state.autoMainTab = p === "schedule" ? "schedules" : "publish"; renderStandaloneAutomationHub(st); }
+      else if (p === "devices") renderStandaloneMerged(st, "设备与成员", [
+        { tab: "算力设备与成员席位", items: [
+          { title: "当前节点 · Mac 本地闭环工作站", meta: "千问 VLM 4B 就绪 · 硬件加速编码可用", desc: "阶段一单机全功能验证；阶段三无缝交付 Windows 独显私有化盒子" },
+          { title: "团队席位与隔离（5 席位）", meta: "陈经理、李运营等 5 人", desc: "按部门隔离草稿、素材对外权限与月度算力预算" }
+        ]}
+      ]);
+      else if (p === "settings") renderStandaloneMerged(st, "设置", [
+        { tab: "模型连接、费用护栏与偏好", items: [
+          { title: "多模型连接（本地 4B + 云端对话模型）", meta: "用量全程透明", desc: "明确区分本地千问 VLM 4B、云端对话模型与媒体渲染引擎" },
+          { title: "费用与授权", meta: "由管理员设置 · 当前未设限额", desc: "付费与外发需另有授权。无法核清时暂停相关步骤，仍可查看结果、继续本地编辑。" }
+        ]}
+      ]);
+    }
+
+    function renderStandaloneLibrary(container) {
+      const mainTabs = [
+        { id: "video", label: "视频素材", count: VIDEO_ASSETS.length },
+        { id: "knowledge", label: "企业知识库", count: KNOWLEDGE_DOCS.length },
+        { id: "voices", label: "人物与声音", count: VOICE_PROFILES.length + 1 },
+        { id: "brand", label: "品牌与模板", count: BRAND_KITS.length },
+      ];
+      const subScopes = [
+        { id: "all", label: "全部已入库" },
+        { id: "pending", label: "待审校 (4B)" },
+        { id: "shared", label: "与我共享" },
+        { id: "fav", label: "常用收藏" }
+      ];
+
+      const q = state.libSearch.trim().toLowerCase();
+      const filteredVideos = VIDEO_ASSETS.filter(v => {
+        if (state.librarySubScope !== "pending" && v.status !== "已入库") return false;
+        if (state.librarySubScope === "pending" && v.status !== "待审校") return false;
+        if (state.librarySubScope === "shared" && !v.shared) return false;
+        if (state.librarySubScope === "fav" && !v.fav) return false;
+        if (state.libFilterModel !== "全部" && v.model !== state.libFilterModel) return false;
+        if (q && !(v.title + v.source + v.model + v.scene + v.shot + v.customTags.join(" ")).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const inspectItem = state.libInspectId ? VIDEO_ASSETS.find(v => v.id === state.libInspectId) : null;
+
+      const hasDetail = Boolean(inspectItem);
+      const leftWidthStyle = hasDetail ? (state.standaloneRightFull ? "display:none;" : `width:${state.standaloneLeftPct}%;`) : "width:100%;";
+
+      container.innerHTML = `
+        <div class="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden">
+          <!-- 左侧独立列表主栏（未选中时 100%，选中后与右侧通顶挤压分栏） -->
+          <div id="standalone-left-pane" class="flex flex-col min-w-0 min-h-0 shrink-0" style="${leftWidthStyle}">
+            <header class="h-12 shrink-0 hairline-b px-5 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-4 min-w-0">
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="txt-sub">${getIcon("bookOpen", 15)}</span>
+                  <h1 class="text-[14px] font-semibold txt-main">企业资料库</h1>
+                </div>
+                <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  ${mainTabs.map(t => `
+                    <button data-lib-tab="${t.id}" class="px-2.5 py-1 rounded-md text-[12px] transition flex items-center gap-1 shrink-0 ${state.libraryMainTab === t.id ? "btn-active font-medium txt-main" : "txt-sub btn-hover"}">
+                      <span>${t.label}</span>
+                      <span class="text-[10px] txt-muted tabular-nums">${t.count}</span>
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <div class="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-lg hairline surface-subtle w-44">
+                  <span class="txt-muted">${getIcon("search", 13)}</span>
+                  <input id="lib-search-input" value="${escapeHtml(state.libSearch)}" placeholder="搜画面、型号、标签..." class="w-full text-xs bg-transparent outline-none txt-main placeholder:text-zinc-400" />
+                </div>
+                <button id="lib-filter-toggle" class="px-2 py-1.5 rounded-lg hairline btn-hover text-xs txt-main flex items-center gap-1 ${state.filterDrawerOpen ? "btn-active" : ""}">
+                  ${getIcon("filter", 12)}<span>筛选</span>
+                </button>
+                <button class="text-xs px-2 py-1 hairline rounded-lg btn-hover" data-act="link">导入链接</button>
+                <button id="lib-upload-btn" class="px-2.5 py-1.5 rounded-lg btn-solid text-xs font-medium flex items-center gap-1">
+                  ${getIcon("plus", 13)}<span>上传</span>
+                </button>
+              </div>
+            </header>
+
+            <div class="px-5 py-2 hairline-b flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-1">
+                ${(state.libraryMainTab === 'video' ? subScopes : []).map(sc => `
+                  <button data-lib-scope="${sc.id}" class="px-2.5 py-1 rounded-md transition ${state.librarySubScope === sc.id ? "btn-active font-medium txt-main" : "txt-sub btn-hover"}">${sc.label}</button>
+                `).join("")}
+              </div>
+              ${state.libraryMainTab === "video" ? `
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] txt-muted tabular-nums hidden sm:inline">命中 ${filteredVideos.length} / ${VIDEO_ASSETS.length} 条</span>
+                  <div class="flex items-center p-0.5 rounded-lg hairline surface-subtle text-[11px]">
+                    <button id="lib-grp-clips" class="px-2 py-0.5 rounded transition ${state.libGroupMode === "clips" ? "surface-canvas txt-main font-medium shadow-sm" : "txt-sub"}">切分片段</button>
+                    <button id="lib-grp-sources" class="px-2 py-0.5 rounded transition ${state.libGroupMode === "sources" ? "surface-canvas txt-main font-medium shadow-sm" : "txt-sub"}">按原片</button>
+                  </div>
+                  <div class="flex items-center p-0.5 rounded-lg hairline surface-subtle">
+                    <button id="lib-view-grid" class="w-6 h-6 rounded flex items-center justify-center transition ${state.libView === "grid" ? "surface-canvas txt-main shadow-sm" : "txt-sub"}" title="卡片网格">${getIcon("grid", 13)}</button>
+                    <button id="lib-view-list" class="w-6 h-6 rounded flex items-center justify-center transition ${state.libView === "list" ? "surface-canvas txt-main shadow-sm" : "txt-sub"}" title="高密度列表">${getIcon("list", 13)}</button>
+                  </div>
+                </div>
+              ` : ""}
+            </div>
+
+            ${state.filterDrawerOpen && state.libraryMainTab === "video" ? `
+              <div class="px-5 py-2 hairline-b surface-subtle flex flex-wrap items-center gap-2 text-[11.5px]">
+                <span class="txt-muted">产品型号：</span>
+                ${["全部", "ZX-410", "ZX-500", "K800"].map(m => `
+                  <button data-f-model="${m}" class="px-2 py-0.5 rounded-md transition ${state.libFilterModel === m ? "btn-solid" : "surface-canvas hairline txt-sub btn-hover"}">${m}</button>
+                `).join("")}
+              </div>
+            ` : ""}
+
+            <div class="flex-1 overflow-y-auto thin-scroll px-5 py-4 space-y-5 relative">
+              ${state.libraryMainTab === "video" ? (
+                state.libView === "grid" ? `
+                  <div class="grid ${hasDetail ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"} gap-3">
+                    ${filteredVideos.map(v => `
+                      <div data-card-id="${v.id}" class="group rounded-xl surface-canvas hairline overflow-hidden flex flex-col cursor-pointer transition ${state.libInspectId === v.id ? "ring-2 ring-zinc-900 dark:ring-white" : "hover:border-zinc-400"}">
+                        <div class="aspect-video bg-gradient-to-br ${v.shade} p-2.5 flex flex-col justify-between text-white">
+                          <div class="flex items-center justify-between">
+                            <label class="flex items-center gap-1.5 cursor-pointer" onclick="event.stopPropagation()">
+                              <input type="checkbox" data-chk-id="${v.id}" ${state.libSelectedIds.has(v.id) ? "checked" : ""} class="rounded accent-zinc-900 w-3.5 h-3.5" />
+                              <span class="text-[10px] px-1.5 py-0.5 rounded bg-black/55 font-medium">${v.model}</span>
+                            </label>
+                            <span class="text-[10px] px-1.5 py-0.5 rounded ${v.status === "待审校" ? "bg-amber-500/85 text-white" : "bg-black/55 text-zinc-200"}">${v.status}</span>
+                          </div>
+                          <div class="flex items-end justify-between gap-2">
+                            <span class="text-[10px] text-zinc-300 mono truncate">${state.libGroupMode === "sources" ? `${v.source} (${v.clipCount}段)` : v.timecode}</span>
+                            <span class="text-[10.5px] mono tabular-nums px-1.5 py-0.5 rounded bg-black/65">${v.duration}</span>
+                          </div>
+                        </div>
+                        <div class="p-2.5 space-y-1.5">
+                          <div class="text-[12.5px] font-medium txt-main truncate">${escapeHtml(v.title)}</div>
+                          <div class="flex flex-wrap gap-1">
+                            <span class="px-1.5 py-0.5 rounded tag-chip text-[10px]">${escapeHtml(v.scene)}</span>
+                            <span class="px-1.5 py-0.5 rounded tag-chip text-[10px]">${escapeHtml(v.shot)}</span>
+                            ${v.customTags.map(t => `<span class="px-1.5 py-0.5 rounded bg-zinc-900/5 dark:bg-white/10 text-[10px] txt-main">${escapeHtml(t)}</span>`).join("")}
+                          </div>
+                        </div>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : `
+                  <div class="rounded-xl hairline overflow-hidden">
+                    <table class="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr class="surface-subtle hairline-b txt-muted text-[11px]">
+                          <th class="py-2 pl-3 w-8">选</th>
+                          <th class="py-2 px-2">片段名称 / 原片来源</th>
+                          <th class="py-2 px-2">型号</th>
+                          <th class="py-2 px-2">场景与镜头</th>
+                          <th class="py-2 px-2">状态</th>
+                          <th class="py-2 pr-3 text-right">时长</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
+                        ${filteredVideos.map(v => `
+                          <tr data-card-id="${v.id}" class="cursor-pointer transition ${state.libInspectId === v.id ? "btn-active" : "btn-hover"}">
+                            <td class="py-2 pl-3" onclick="event.stopPropagation()"><input type="checkbox" data-chk-id="${v.id}" ${state.libSelectedIds.has(v.id) ? "checked" : ""} class="rounded accent-zinc-900" /></td>
+                            <td class="py-2 px-2"><div class="font-medium txt-main">${escapeHtml(v.title)}</div><div class="text-[10.5px] txt-muted mono">${v.source} · ${v.timecode}</div></td>
+                            <td class="py-2 px-2"><span class="px-1.5 py-0.5 rounded tag-chip text-[10.5px]">${v.model}</span></td>
+                            <td class="py-2 px-2 txt-sub">${escapeHtml(v.scene)} · ${escapeHtml(v.shot)}</td>
+                            <td class="py-2 px-2 text-[11px] txt-sub">${v.status}</td>
+                            <td class="py-2 pr-3 text-right mono tabular-nums txt-muted">${v.duration}</td>
+                          </tr>
+                        `).join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+              ) : state.libraryMainTab === "knowledge" ? `
+                <div class="tools mb-3"><strong>文案库</strong><button data-act="link">从参考作品摘录</button>${savedSummary()}</div>
+                <div class="rounded-xl hairline overflow-hidden">
+                  <table class="w-full text-left border-collapse text-xs">
+                    <thead><tr class="surface-subtle hairline-b txt-muted text-[11px]"><th class="py-2.5 pl-4">名称</th><th class="py-2.5 px-3">归属型号</th><th class="py-2.5 px-3">维护人</th><th class="py-2.5 pr-4 text-right">更新时间</th></tr></thead>
+                    <tbody class="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
+                      ${KNOWLEDGE_DOCS.map(d => `<tr class="btn-hover"><td class="py-3 pl-4"><div class="font-medium txt-main">${escapeHtml(d.title)}</div><div class="text-[11px] txt-muted mt-0.5">${escapeHtml(d.summary)}</div></td><td class="py-3 px-3"><span class="px-1.5 py-0.5 rounded tag-chip text-[10.5px]">${d.model}</span></td><td class="py-3 px-3 txt-sub">${d.owner}</td><td class="py-3 pr-4 text-right txt-muted tabular-nums">${d.updated}</td></tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              ` : state.libraryMainTab === "voices" ? `
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div class="p-4 rounded-xl hairline space-y-2"><strong>人物形象 · 陈经理</strong><div class="text-xs txt-sub">数字人出镜 · 仅限企业内训 · 正面半身</div><div class="tools"><button data-act="person">核对形象、声音与口型</button></div></div>
+                  <div class="text-xs font-medium">声音档案</div>
+                  ${VOICE_PROFILES.map(s => `<div class="p-4 rounded-xl hairline surface-subtle flex items-center justify-between gap-3"><div><div class="text-xs font-semibold txt-main">${escapeHtml(s.name)}</div><div class="text-[11px] txt-muted mt-1">${s.type} · ${s.sample} · ${s.langs}</div></div><span class="px-2 py-0.5 rounded tag-chip text-[10.5px]">${s.status}</span></div>`).join("")}
+                </div>
+              ` : `
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  ${BRAND_KITS.map(b => `<div class="p-4 rounded-xl hairline surface-subtle space-y-1.5"><div class="flex items-center justify-between"><span class="text-xs font-semibold txt-main">${escapeHtml(b.name)}</span><span class="px-1.5 py-0.5 rounded tag-chip text-[10px]">${b.scope}</span></div><div class="text-[11.5px] txt-sub">${escapeHtml(b.detail)}</div></div>`).join("")}
+                </div>
+              `}
+
+              ${state.showLibGuide && !hasDetail ? `
+                <div class="pt-2 space-y-2.5">
+                  <div class="flex items-center justify-between text-xs"><span class="txt-muted font-medium">了解企业活资产库</span><button id="dismiss-lib-guide" class="text-[11px] txt-muted hover:txt-main">我知道了</button></div>
+                  <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div class="p-3.5 rounded-xl hairline surface-subtle space-y-1"><div class="text-xs font-semibold txt-main">拖入原片，千问 4B 静默切片</div><div class="text-[11px] txt-muted leading-relaxed">后台自动切分 3–15 秒片段并预填标签，推送至对话框人机双向改标入库。</div></div>
+                    <div class="p-3.5 rounded-xl hairline surface-subtle space-y-1"><div class="text-xs font-semibold txt-main">型号强过滤 + 知识库防幻觉</div><div class="text-[11px] txt-muted leading-relaxed">严禁把 A 型号画面错配给 B 型号；价格与技术参数自动关联知识库原文溯源。</div></div>
+                    <div class="p-3.5 rounded-xl hairline surface-subtle space-y-1"><div class="text-xs font-semibold txt-main">全站统一右侧通顶伸缩区</div><div class="text-[11px] txt-muted leading-relaxed">点任意视频卡片，右侧按与剪辑台一致的可拖拽比例展开详情与审校画布。</div></div>
+                  </div>
+                </div>
+              ` : ""}
+
+              ${state.libSelectedIds.size > 0 ? `
+                <div class="sticky bottom-2 mx-auto w-fit px-4 py-2 rounded-xl btn-solid shadow-lg flex items-center gap-3 text-xs z-30">
+                  <span class="tabular-nums font-medium">已选 ${state.libSelectedIds.size} 条素材</span>
+                  <button id="batch-tag-btn" class="px-2 py-1 rounded bg-white/15 hover:bg-white/25">批量打标签</button>
+                  <button id="batch-clear-btn" class="px-2 py-1 rounded bg-white/10 hover:bg-white/20">取消</button>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+
+          <!-- 与剪辑台完全统一的可拖拽通顶分栏线 + 右侧宽敞详情工作区（默认占 56%，可自由拖拽 45%–74%，支持全宽展开） -->
+          ${hasDetail ? `
+            ${!state.standaloneRightFull ? `<div id="standalone-resizer" class="resizer" title="拖拽调整左右比例（与剪辑台统一交互）"></div>` : ""}
+            <section class="flex-1 flex flex-col min-w-0 min-h-0 surface-canvas">
+              <header class="h-12 shrink-0 hairline-b px-3.5 flex items-center justify-between gap-2 surface-shell">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md surface-canvas hairline text-[12px] font-medium txt-main truncate">${escapeHtml(inspectItem.title)}</span>
+                  <span class="text-[11px] txt-muted mono tabular-nums shrink-0">${state.standaloneRightFull ? "100%" : (100 - state.standaloneLeftPct) + "%"}</span>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button id="standalone-expand-right" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="全宽展开 / 还原 (Esc)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                  </button>
+                  <button id="close-inspect-btn" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="关闭详情 (Esc)">${getIcon("x", 14)}</button>
+                </div>
+              </header>
+              <div class="flex-1 overflow-y-auto thin-scroll p-5 space-y-4 text-xs">
+                <div class="w-full max-w-2xl mx-auto aspect-video rounded-xl bg-gradient-to-br ${inspectItem.shade} p-4 flex flex-col justify-between text-white shadow-sm">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] px-2 py-0.5 rounded bg-black/50">${inspectItem.model} · ${inspectItem.source}</span>
+                    <span class="text-[11px] mono tabular-nums px-2 py-0.5 rounded bg-black/50">${inspectItem.timecode}</span>
+                  </div>
+                  <div class="text-center text-sm text-zinc-200">宽敞视频切片预览（与剪辑台统一伸缩尺寸）</div>
+                  <div class="flex justify-between items-center text-[11px] text-zinc-300">
+                    <span>千问 VLM 4B 静默切片 · 共 ${inspectItem.clipCount} 段</span>
+                    <span class="mono">${inspectItem.duration}</span>
+                  </div>
+                </div>
+                <div class="max-w-2xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div class="p-3.5 rounded-xl surface-subtle hairline space-y-2">
+                    <div class="text-[11px] txt-muted font-medium">系统固定核心字段</div>
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                      <div><span class="txt-muted">型号：</span><span class="txt-main font-medium">${inspectItem.model}</span></div>
+                      <div><span class="txt-muted">场景：</span><span class="txt-main">${escapeHtml(inspectItem.scene)}</span></div>
+                      <div><span class="txt-muted">镜头：</span><span class="txt-main">${escapeHtml(inspectItem.shot)}</span></div>
+                      <div><span class="txt-muted">权限：</span><span class="txt-main">${inspectItem.permission}</span></div>
+                    </div>
+                  </div>
+                  <div class="p-3.5 rounded-xl surface-subtle hairline space-y-2">
+                    <div class="text-[11px] txt-muted font-medium">企业自定义字段与自由标签</div>
+                    <div class="flex flex-wrap gap-1">${inspectItem.customTags.map(t => `<span class="px-2 py-0.5 rounded tag-chip text-[11px]">${escapeHtml(t)}</span>`).join("")}</div>
+                    <div class="flex gap-1.5 pt-1">
+                      <input id="inspect-add-tag" placeholder="新增自定义标签..." class="flex-1 px-2 py-1 rounded hairline surface-canvas text-[11px] outline-none txt-main" />
+                      <button id="inspect-add-tag-btn" class="px-2.5 py-1 rounded btn-solid text-[11px]">添加</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="max-w-2xl mx-auto flex items-center justify-end gap-2 pt-1">
+                  <button id="inspect-go-edit" class="px-4 py-2 rounded-lg btn-solid text-xs font-medium">${inspectItem.status === "已入库" ? "引用到当前对话" : "单独审校"}</button>
+                </div>
+              </div>
+            </section>
+          ` : ""}
+        </div>
+      `;
+
+      // 事件绑定
+      container.querySelectorAll("button[data-lib-tab]").forEach(b => b.addEventListener("click", () => { state.libraryMainTab = b.dataset.libTab; state.libInspectId = null; renderStandaloneLibrary(container); }));
+      container.querySelectorAll("button[data-lib-scope]").forEach(b => b.addEventListener("click", () => { state.librarySubScope = b.dataset.libScope; renderStandaloneLibrary(container); }));
+      const sInp = document.getElementById("lib-search-input");
+      if (sInp) sInp.addEventListener("input", (e) => { state.libSearch = e.target.value; renderStandaloneLibrary(container); });
+      document.getElementById("lib-filter-toggle").addEventListener("click", () => { state.filterDrawerOpen = !state.filterDrawerOpen; renderStandaloneLibrary(container); });
+      document.getElementById("lib-upload-btn").addEventListener("click", () => showToast("已加入后台队列：千问 VLM 4B 静默切片与打标中"));
+      container.querySelectorAll("button[data-f-model]").forEach(b => b.addEventListener("click", () => { state.libFilterModel = b.dataset.fModel; renderStandaloneLibrary(container); }));
+
+      const gc = document.getElementById("lib-grp-clips");
+      if (gc) gc.addEventListener("click", () => { state.libGroupMode = "clips"; renderStandaloneLibrary(container); });
+      const gs = document.getElementById("lib-grp-sources");
+      if (gs) gs.addEventListener("click", () => { state.libGroupMode = "sources"; renderStandaloneLibrary(container); });
+      const vg = document.getElementById("lib-view-grid");
+      if (vg) vg.addEventListener("click", () => { state.libView = "grid"; renderStandaloneLibrary(container); });
+      const vl = document.getElementById("lib-view-list");
+      if (vl) vl.addEventListener("click", () => { state.libView = "list"; renderStandaloneLibrary(container); });
+      const dg = document.getElementById("dismiss-lib-guide");
+      if (dg) dg.addEventListener("click", () => { state.showLibGuide = false; renderStandaloneLibrary(container); });
+
+      container.querySelectorAll("input[data-chk-id]").forEach(chk => chk.addEventListener("change", () => {
+        if (chk.checked) state.libSelectedIds.add(chk.dataset.chkId); else state.libSelectedIds.delete(chk.dataset.chkId);
+        renderStandaloneLibrary(container);
+      }));
+      container.querySelectorAll("[data-card-id]").forEach(card => card.addEventListener("click", () => {
+        state.libInspectId = card.dataset.cardId;
+        renderStandaloneLibrary(container);
+      }));
+      const closeIns = document.getElementById("close-inspect-btn");
+      if (closeIns) closeIns.addEventListener("click", () => { state.libInspectId = null; state.standaloneRightFull = false; renderStandaloneLibrary(container); });
+      const expBtn = document.getElementById("standalone-expand-right");
+      if (expBtn) expBtn.addEventListener("click", () => { state.standaloneRightFull = !state.standaloneRightFull; renderStandaloneLibrary(container); });
+      const stResizer = document.getElementById("standalone-resizer");
+      if (stResizer) {
+        let stDrag = false;
+        stResizer.addEventListener("mousedown", () => { stDrag = true; stResizer.classList.add("dragging"); });
+        const onMove = (e) => {
+          if (!stDrag) return;
+          const rect = container.getBoundingClientRect();
+          state.standaloneLeftPct = Math.round(Math.min(55, Math.max(26, ((e.clientX - rect.left) / rect.width) * 100)));
+          const lp = document.getElementById("standalone-left-pane");
+          if (lp) lp.style.width = state.standaloneLeftPct + "%";
+        };
+        const onUp = () => {
+          if (!stDrag) return;
+          stDrag = false; stResizer.classList.remove("dragging");
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          renderStandaloneLibrary(container);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      }
+      const addTagBtn = document.getElementById("inspect-add-tag-btn");
+      if (addTagBtn && inspectItem) addTagBtn.addEventListener("click", () => {
+        const val = document.getElementById("inspect-add-tag").value.trim();
+        if (val) { inspectItem.customTags.push(val); renderStandaloneLibrary(container); showToast(`已添加标签「${val}」`); }
+      });
+      const goEdit = document.getElementById("inspect-go-edit");
+      if (goEdit && inspectItem) goEdit.onclick = () => {
+        if (inspectItem.status !== "已入库") return inspectItem.id === "v3" ? doubt() : show("型号待复核","暂无补充证明，暂不入库。");
+        enterWorkbench(state.activeThreadId, true);
+        addComposerRef(inspectItem.id, inspectItem.title, inspectItem.timecode);
+      };
+      const batchTag = document.getElementById("batch-tag-btn");
+      if (batchTag) batchTag.addEventListener("click", () => {
+        state.libSelectedIds.forEach(id => { const it = VIDEO_ASSETS.find(x => x.id === id); if (it && !it.customTags.includes("Q4主推")) it.customTags.push("Q4主推"); });
+        const cnt = state.libSelectedIds.size; state.libSelectedIds.clear(); renderStandaloneLibrary(container); showToast(`已为 ${cnt} 条素材批量添加「Q4主推」`);
+      });
+      const batchClear = document.getElementById("batch-clear-btn");
+      if (batchClear) batchClear.addEventListener("click", () => { state.libSelectedIds.clear(); renderStandaloneLibrary(container); });
+    }
+
+    // 生成 ChatCut 风格的高精致 16:9 动效/包装视觉预览缩略图（纯 CSS/SVG 矢量，零廉价感）
+    function renderSkillThumb(sk) {
+      if (sk.previewType === "spec") {
+        return `
+          <div class="w-full h-full bg-zinc-950 p-3 flex flex-col justify-between relative overflow-hidden">
+            <div class="flex items-center justify-between text-[9.5px] text-zinc-400 mono">
+              <span>REDLINE SPEC · V2</span><span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-400">4.5 kW</span>
+            </div>
+            <div class="my-auto space-y-1.5">
+              <div class="flex items-center justify-between px-2 py-1 rounded bg-white/5 border border-white/10 text-[10px] text-zinc-300">
+                <span>封箱速度</span><span class="mono text-white font-semibold">120 件/分</span>
+              </div>
+              <div class="flex items-center justify-between px-2 py-1 rounded bg-red-500/15 border border-red-500/40 text-[10px] text-white">
+                <span>额定功率（已核对）</span><span class="mono text-red-300 font-semibold">4.5 kW</span>
+              </div>
+            </div>
+            <div class="text-[9.5px] text-zinc-500 flex justify-between"><span>口播自动避让安全区</span><span>${sk.ratio}</span></div>
+          </div>`;
+      }
+      if (sk.previewType === "editorial") {
+        return `
+          <div class="w-full h-full bg-[#f4f3ef] text-zinc-900 p-3 flex flex-col justify-between relative overflow-hidden">
+            <div class="flex items-center justify-between text-[9.5px] text-zinc-500 mono">
+              <span>CHAPTER 02 · P12</span><span class="px-1.5 py-0.5 rounded bg-amber-300/60 text-zinc-900 font-medium">知识溯源</span>
+            </div>
+            <div class="my-auto space-y-1.5">
+              <div class="text-xs font-semibold leading-tight">零拍摄也能出<span class="bg-amber-200 px-1">杂志级参数讲解</span></div>
+              <div class="flex items-end gap-1 h-7 pt-1">
+                <div class="w-1/4 h-3 bg-zinc-300 rounded-t"></div>
+                <div class="w-1/4 h-4 bg-zinc-400 rounded-t"></div>
+                <div class="w-1/4 h-5 bg-zinc-600 rounded-t"></div>
+                <div class="w-1/4 h-7 bg-zinc-900 rounded-t"></div>
+              </div>
+            </div>
+            <div class="text-[9.5px] text-zinc-500 flex justify-between"><span>灰纸图表 + 双语字幕</span><span>${sk.ratio}</span></div>
+          </div>`;
+      }
+      if (sk.previewType === "kinetic") {
+        return `
+          <div class="w-full h-full bg-gradient-to-br from-slate-950 via-zinc-900 to-slate-900 p-3 flex flex-col justify-between text-white">
+            <div class="flex justify-between text-[9.5px] text-slate-400 mono"><span>GLOBAL · EN/CN</span><span>LOCKED</span></div>
+            <div class="my-auto">
+              <div class="text-xl font-bold tracking-tight leading-none">120<span class="text-xs font-normal text-blue-400 ml-1">PCS/MIN</span></div>
+              <div class="text-[10px] text-slate-300 mt-1">High-Speed Case Sealer · ZX-410</div>
+            </div>
+            <div class="text-[9.5px] text-slate-400 flex justify-between"><span>禁译词强锁定</span><span>${sk.ratio}</span></div>
+          </div>`;
+      }
+      if (sk.previewType === "chart") {
+        return `
+          <div class="w-full h-full bg-zinc-900 p-3 flex flex-col justify-between text-white relative">
+            <div class="flex justify-between text-[9.5px] text-zinc-400 mono"><span>ALPHA OVERLAY</span><span class="text-emerald-400">可改数值</span></div>
+            <div class="my-auto space-y-2">
+              <div class="space-y-0.5"><div class="flex justify-between text-[9.5px]"><span>ZX-500</span><span class="mono text-emerald-400">省电 22%</span></div><div class="h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full w-[86%] bg-emerald-400 rounded-full"></div></div></div>
+              <div class="space-y-0.5"><div class="flex justify-between text-[9.5px] text-zinc-400"><span>传统机型</span><span class="mono">基准</span></div><div class="h-2 rounded-full bg-white/10 overflow-hidden"><div class="h-full w-[60%] bg-zinc-500 rounded-full"></div></div></div>
+            </div>
+            <div class="text-[9.5px] text-zinc-500 flex justify-between"><span>HTML/SVG 透明底</span><span>${sk.ratio}</span></div>
+          </div>`;
+      }
+      if (sk.previewType === "team") {
+        return `
+          <div class="w-full h-full bg-gradient-to-br from-zinc-900 to-stone-800 p-3 flex flex-col justify-between text-white">
+            <div class="flex justify-between text-[9.5px] text-zinc-400"><span>团队沉淀模板</span><span class="px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-300">已验证</span></div>
+            <div class="my-auto space-y-1">
+              <div class="flex gap-1">
+                <span class="px-1.5 py-1 rounded bg-white/10 text-[9.5px] flex-1 text-center">8s 痛点</span>
+                <span class="px-1.5 py-1 rounded bg-white/15 text-[9.5px] flex-1 text-center">特写 B-roll</span>
+                <span class="px-1.5 py-1 rounded bg-purple-500/30 text-[9.5px] flex-1 text-center">参数卡</span>
+              </div>
+            </div>
+            <div class="text-[9.5px] text-zinc-400 flex justify-between"><span>陈经理 · 华东销售部</span><span>${sk.duration}</span></div>
+          </div>`;
+      }
+      return `
+        <div class="w-full h-full bg-zinc-950 p-3 flex flex-col justify-between text-white">
+          <div class="flex justify-between text-[9.5px] text-zinc-400 mono"><span>STYLE CLONE</span><span class="text-orange-400">参考图复刻</span></div>
+          <div class="my-auto flex items-center gap-2">
+            <div class="flex-1 h-10 rounded border border-dashed border-zinc-600 flex items-center justify-center text-[9.5px] text-zinc-400">参考截图</div>
+            <span class="text-zinc-500">→</span>
+            <div class="flex-1 h-10 rounded bg-orange-500/20 border border-orange-400/40 flex items-center justify-center text-[9.5px] text-orange-200">企业品牌色</div>
+          </div>
+          <div class="text-[9.5px] text-zinc-500 flex justify-between"><span>自动提取版式与节奏</span><span>${sk.ratio}</span></div>
+        </div>`;
+    }
+
+    function renderStandaloneSkillsMarketplace(container) {
+      const cats = ["全部", "口播包装", "产品讲解", "代码动效", "双语出海", "团队沉淀"];
+      const filteredSkills = SKILL_CARDS.filter(sk => state.skillsCategory === "全部" || sk.category === state.skillsCategory);
+      const selSkill = state.skillsMainTab === "skills" ? SKILL_CARDS.find(x => x.id === state.skillsInspectId) : null;
+      const selConn = state.skillsMainTab === "connectors" ? CONNECTOR_APPS.find(x => x.id === state.skillsInspectId) : null;
+      const hasDetail = Boolean(selSkill || selConn);
+      const leftWidthStyle = hasDetail ? (state.standaloneRightFull ? "display:none;" : `width:${state.standaloneLeftPct}%;`) : "width:100%;";
+
+      container.innerHTML = `
+        <div class="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden">
+          <div id="skills-left-pane" class="flex flex-col min-w-0 min-h-0 shrink-0" style="${leftWidthStyle}">
+            <!-- 48px 顶栏：Skills 画廊 | 信息源连接器 -->
+            <header class="h-12 shrink-0 hairline-b px-5 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-5 min-w-0">
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="txt-sub">${getIcon("sparkles", 15)}</span>
+                  <h1 class="text-[14px] font-semibold txt-main">技能与连接器</h1>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button data-sk-tab="skills" class="px-2.5 py-1 rounded-md text-[12px] transition ${state.skillsMainTab === "skills" ? "btn-active font-medium txt-main" : "txt-sub btn-hover"}">技能与动效模板 <span class="text-[10px] txt-muted tabular-nums ml-0.5">${SKILL_CARDS.length}</span></button>
+                  <button data-sk-tab="connectors" class="px-2.5 py-1 rounded-md text-[12px] transition ${state.skillsMainTab === "connectors" ? "btn-active font-medium txt-main" : "txt-sub btn-hover"}">信息源与连接器 <span class="text-[10px] txt-muted tabular-nums ml-0.5">${CONNECTOR_APPS.length}</span></button>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button id="btn-create-skill" class="px-3 py-1.5 rounded-lg btn-solid text-xs font-medium flex items-center gap-1">${getIcon("plus", 13)}<span>${state.skillsMainTab === "skills" ? "沉淀新 Skill" : "添加连接器"}</span></button>
+              </div>
+            </header>
+
+            ${state.skillsMainTab === "skills" ? `
+              <!-- 分类过滤胶囊条（ChatCut 风格） -->
+              <div class="px-5 py-2.5 hairline-b flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  ${cats.map(c => `<button data-sk-cat="${c}" class="px-2.5 py-1 rounded-md transition shrink-0 ${state.skillsCategory === c ? "btn-active font-medium txt-main" : "txt-sub btn-hover"}">${c}</button>`).join("")}
+                </div>
+                <span class="text-[11px] txt-muted hidden sm:inline">点击任意卡片在右侧通顶区预览效果、选素材并一键开剪</span>
+              </div>
+
+              <!-- 视觉化卡片画廊（16:9 真实效果缩略图，告别干巴巴的文字长条！） -->
+              <div class="flex-1 overflow-y-auto thin-scroll px-5 py-5">
+                <div class="grid ${hasDetail ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"} gap-4">
+                  ${filteredSkills.map(sk => `
+                    <div data-pick-sk="${sk.id}" class="group rounded-xl surface-canvas hairline overflow-hidden flex flex-col cursor-pointer transition ${state.skillsInspectId === sk.id ? "ring-2 ring-zinc-900 dark:ring-white" : "hover:border-zinc-400"}">
+                      <div class="aspect-video w-full overflow-hidden hairline-b">${renderSkillThumb(sk)}</div>
+                      <div class="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                        <div>
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="text-[13px] font-semibold txt-main truncate">${escapeHtml(sk.name)}</span>
+                            <span class="text-[10px] px-1.5 py-0.5 rounded tag-chip shrink-0">${sk.scope}</span>
+                          </div>
+                          <p class="text-[11.5px] txt-sub mt-1 leading-relaxed line-clamp-2">${escapeHtml(sk.desc)}</p>
+                        </div>
+                        <div class="flex items-center justify-between pt-2 hairline-t text-[11px] txt-muted">
+                          <span class="tabular-nums">${sk.uses}</span>
+                          <span class="txt-main font-medium group-hover:underline">预览与配置 ›</span>
+                        </div>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            ` : `
+              <!-- 真实品牌连接器能力市场网格 -->
+              <div class="flex-1 overflow-y-auto thin-scroll px-5 py-5">
+                <div class="grid ${hasDetail ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"} gap-3.5">
+                  ${CONNECTOR_APPS.map(app => `
+                    <div data-pick-conn="${app.id}" class="rounded-xl surface-canvas hairline p-4 flex flex-col justify-between gap-3 cursor-pointer transition ${state.skillsInspectId === app.id ? "ring-2 ring-zinc-900 dark:ring-white" : "hover:border-zinc-400"}">
+                      <div class="flex items-start justify-between gap-3">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <div class="w-9 h-9 rounded-lg text-white flex items-center justify-center text-xs font-semibold shrink-0" style="background:${app.brandBg}">${app.brand}</div>
+                          <div class="min-w-0">
+                            <div class="text-[13px] font-semibold txt-main truncate">${escapeHtml(app.name)}</div>
+                            <div class="text-[10.5px] txt-muted mt-0.5">${app.cat}</div>
+                          </div>
+                        </div>
+                        <span class="inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full shrink-0 ${app.connected ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "tag-chip"}">
+                          <span class="w-1.5 h-1.5 rounded-full ${app.connected ? "bg-emerald-500" : "bg-zinc-400"}"></span>
+                          ${app.connected ? "已连接" : "未连接"}
+                        </span>
+                      </div>
+                      <p class="text-[11.5px] txt-sub leading-relaxed">${escapeHtml(app.desc)}</p>
+                      <div class="flex items-center justify-between pt-2.5 hairline-t text-[11px] txt-muted">
+                        <span class="truncate">${escapeHtml(app.syncInfo)}</span>
+                        <span class="txt-main font-medium shrink-0">配置 ›</span>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            `}
+          </div>
+
+          <!-- 全站统一：右侧通顶可拖拽伸缩详情与启动区（与剪辑台完全同一套交互！） -->
+          ${hasDetail ? `
+            ${!state.standaloneRightFull ? `<div id="skills-resizer" class="resizer" title="拖拽调整左右比例"></div>` : ""}
+            <section class="flex-1 flex flex-col min-w-0 min-h-0 surface-canvas">
+              <header class="h-12 shrink-0 hairline-b px-3.5 flex items-center justify-between gap-2 surface-shell">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md surface-canvas hairline text-[12px] font-medium txt-main truncate">${escapeHtml(selSkill ? selSkill.name : selConn.name)}</span>
+                  <span class="text-[11px] txt-muted mono tabular-nums">${state.standaloneRightFull ? "100%" : (100 - state.standaloneLeftPct) + "%"}</span>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button id="skills-expand-right" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="全宽展开 / 还原 (Esc)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                  </button>
+                  <button id="skills-close-right" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="关闭 (Esc)">${getIcon("x", 14)}</button>
+                </div>
+              </header>
+
+              ${selSkill ? `
+                <div class="flex-1 overflow-y-auto thin-scroll p-5 space-y-4 text-xs">
+                  <div class="max-w-xl mx-auto space-y-4">
+                    <div class="aspect-video rounded-xl overflow-hidden hairline shadow-sm">${renderSkillThumb(selSkill)}</div>
+                    <div class="flex items-start justify-between gap-3">
+                      <div>
+                        <div class="text-sm font-semibold txt-main">${escapeHtml(selSkill.name)}</div>
+                        <div class="text-xs txt-sub mt-1 leading-relaxed">${escapeHtml(selSkill.desc)}</div>
+                      </div>
+                      <button id="sk-fork-btn" class="px-2.5 py-1.5 rounded-lg hairline btn-hover text-[11px] txt-main shrink-0">复制为我的技能</button>
+                    </div>
+                    <div class="p-3.5 rounded-xl surface-subtle hairline space-y-2">
+                      <div class="text-[11px] txt-muted font-medium">自动执行流程（4 步透明可查轨迹）</div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        ${selSkill.steps.map((st, i) => `<div class="px-2.5 py-1.5 rounded-lg surface-canvas hairline text-[11.5px] txt-main"><span class="mono txt-muted mr-1.5">0${i+1}</span>${escapeHtml(st)}</div>`).join("")}
+                      </div>
+                    </div>
+                    <!-- ChatCut 式极简启动表单（选型号 + 选规范包 + 备注 → 直接开剪） -->
+                    <div class="p-4 rounded-xl surface-subtle hairline space-y-3">
+                      <div class="text-[11px] txt-muted font-medium">配置示意 · 仅引用技能</div>
+                      <div class="grid grid-cols-2 gap-2.5">
+                        <div class="space-y-1">
+                          <label class="text-[11px] txt-sub">关联产品型号</label>
+                          <select class="w-full px-2.5 py-1.5 rounded-lg surface-canvas hairline text-xs txt-main outline-none"><option>ZX-410 全自动封箱机</option><option>ZX-500 双工位机型</option><option>K800 视觉质检机</option></select>
+                        </div>
+                        <div class="space-y-1">
+                          <label class="text-[11px] txt-sub">挂载品牌规范包</label>
+                          <select class="w-full px-2.5 py-1.5 rounded-lg surface-canvas hairline text-xs txt-main outline-none"><option>官方中文品牌规范包 v2.1</option><option>出海英文展厅规范包 v1.4</option></select>
+                        </div>
+                      </div>
+                      <div class="space-y-1">
+                        <label class="text-[11px] txt-sub">补充重点强调的卖点或数字（选填）</label>
+                        <input placeholder="例如：重点突出 4.5kW 低能耗与 120 件/分封箱速度..." class="w-full px-2.5 py-1.5 rounded-lg surface-canvas hairline text-xs txt-main outline-none" />
+                      </div>
+                      <button id="sk-run-now" class="w-full py-2 rounded-lg btn-solid text-xs font-medium">引用技能到当前对话</button>
+                    </div>
+                  </div>
+                </div>
+              ` : `
+                <div class="flex-1 overflow-y-auto thin-scroll p-5 space-y-4 text-xs">
+                  <div class="max-w-xl mx-auto space-y-4">
+                    <div class="flex items-center justify-between p-4 rounded-xl surface-subtle hairline">
+                      <div class="flex items-center gap-3">
+                        <div class="w-10 h-10 rounded-xl text-white flex items-center justify-center text-sm font-semibold" style="background:${selConn.brandBg}">${selConn.brand}</div>
+                        <div><div class="text-sm font-semibold txt-main">${escapeHtml(selConn.name)}</div><div class="text-[11px] txt-muted mt-0.5">${escapeHtml(selConn.syncInfo)}</div></div>
+                      </div>
+                      <button id="conn-toggle-btn" class="px-3 py-1.5 rounded-lg ${selConn.connected ? "hairline surface-canvas txt-main" : "btn-solid"} text-xs font-medium">${selConn.connected ? "立即同步" : "授权连接"}</button>
+                    </div>
+                    <div class="p-4 rounded-xl surface-subtle hairline space-y-2.5">
+                      <div class="text-[11px] txt-muted font-medium">同步策略与数据归属</div>
+                      <p class="txt-sub leading-relaxed">${escapeHtml(selConn.desc)}</p>
+                      <div class="grid grid-cols-2 gap-2 pt-1">
+                        <div class="p-2.5 rounded-lg surface-canvas hairline"><div class="txt-muted text-[10.5px]">默认写入目标</div><div class="txt-main font-medium mt-0.5">企业资料库（保留来源追溯）</div></div>
+                        <div class="p-2.5 rounded-lg surface-canvas hairline"><div class="txt-muted text-[10.5px]">权限范围</div><div class="txt-main font-medium mt-0.5">仅当前企业工作区私有</div></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `}
+            </section>
+          ` : ""}
+        </div>
+      `;
+
+      // 事件绑定
+      container.querySelectorAll("button[data-sk-tab]").forEach(b => b.addEventListener("click", () => { state.skillsMainTab = b.dataset.skTab; state.skillsInspectId = null; renderStandaloneSkillsMarketplace(container); }));
+      container.querySelectorAll("button[data-sk-cat]").forEach(b => b.addEventListener("click", () => { state.skillsCategory = b.dataset.skCat; renderStandaloneSkillsMarketplace(container); }));
+      container.querySelectorAll("[data-pick-sk]").forEach(el => el.addEventListener("click", () => { state.skillsInspectId = el.dataset.pickSk; renderStandaloneSkillsMarketplace(container); }));
+      container.querySelectorAll("[data-pick-conn]").forEach(el => el.addEventListener("click", () => { state.skillsInspectId = el.dataset.pickConn; renderStandaloneSkillsMarketplace(container); }));
+      document.getElementById("btn-create-skill").addEventListener("click", () => showToast(state.skillsMainTab === "skills" ? "可在任意满意作品中一键沉淀为团队 Skill" : "支持接入飞书、企微、NAS 及社媒企业号"));
+      const skClose = document.getElementById("skills-close-right");
+      if (skClose) skClose.addEventListener("click", () => { state.skillsInspectId = null; state.standaloneRightFull = false; renderStandaloneSkillsMarketplace(container); });
+      const skExp = document.getElementById("skills-expand-right");
+      if (skExp) skExp.addEventListener("click", () => { state.standaloneRightFull = !state.standaloneRightFull; renderStandaloneSkillsMarketplace(container); });
+      const skRun = document.getElementById("sk-run-now");
+      if (skRun && selSkill) skRun.addEventListener("click", () => { enterWorkbench(state.activeThreadId, true); addComposerRef(selSkill.id, `/${selSkill.name}`, selSkill.ratio);  });
+      const skFork = document.getElementById("sk-fork-btn");
+      if (skFork) skFork.onclick = () => showToast("本原型未演示技能复制");
+      const connBtn = document.getElementById("conn-toggle-btn");
+      if (connBtn && selConn) connBtn.addEventListener("click", () => {
+        showToast("连接器仅示意授权状态，没有连接外部账号");
+
+
+      });
+      bindUnifiedStandaloneResizer(container, "skills-resizer", "skills-left-pane", () => renderStandaloneSkillsMarketplace(container));
+    }
+
+    function renderStandaloneAutomationHub(container) {
+      const selSch = state.autoMainTab === "schedules" ? SCHEDULE_PIPELINES.find(x => x.id === state.autoInspectId) : null;
+      const selPub = state.autoMainTab === "publish" ? PUBLISH_RECORDS.find(x => x.id === state.autoInspectId) : null;
+      const hasDetail = Boolean(selSch || selPub);
+      const leftWidthStyle = hasDetail ? (state.standaloneRightFull ? "display:none;" : `width:${state.standaloneLeftPct}%;`) : "width:100%;";
+
+      container.innerHTML = `
+        <div class="flex-1 flex min-w-0 min-h-0 w-full overflow-hidden">
+          <div id="auto-left-pane" class="flex flex-col min-w-0 min-h-0 shrink-0" style="${leftWidthStyle}">
+            <header class="h-12 shrink-0 hairline-b px-5 flex items-center justify-between gap-3">
+              <div class="flex min-w-0 items-center gap-5">
+                <h1 class="text-[14px] font-semibold">${state.autoMainTab === "schedules" ? "定时任务" : "发布与数据"}</h1>
+                <span class="text-xs txt-sub truncate">${state.autoMainTab === "schedules" ? "按计划授权做到待审片" : releaseLabel()}</span>
+
+
+
+
+              </div>
+              <button id="btn-new-auto" class="shrink-0 px-3 py-1.5 rounded-lg btn-solid text-xs font-medium flex items-center gap-1">${getIcon("plus", 13)}<span>${state.autoMainTab === "schedules" ? "核对计划授权" : "核对发布"}</span></button>
+            </header>
+
+            <div class="flex-1 overflow-y-auto thin-scroll px-5 py-5 space-y-4">
+              ${state.autoMainTab === "schedules" ? `
+                <div class="space-y-3">
+                  ${SCHEDULE_PIPELINES.map(sp => `
+                    <div data-pick-sch="${sp.id}" class="rounded-xl surface-canvas hairline p-4 cursor-pointer transition ${state.autoInspectId === sp.id ? "ring-2 ring-zinc-900 dark:ring-white" : "hover:border-zinc-400"} space-y-3">
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <span class="w-2 h-2 rounded-full ${sp.enabled ? "bg-emerald-500" : "bg-zinc-400"} shrink-0"></span>
+                          <span class="text-[13px] font-semibold txt-main truncate">${escapeHtml(sp.name)}</span>
+                          <span class="px-2 py-0.5 rounded tag-chip text-[10.5px] mono shrink-0">${sp.cron}</span>
+                        </div>
+                        <button data-toggle-sch="${sp.id}" onclick="event.stopPropagation()" class="px-2.5 py-1 rounded-md text-[11px] ${sp.enabled ? "btn-active txt-main" : "hairline txt-muted"}">${sp.enabled ? "已开启" : "已暂停"}</button>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5 text-[11px] txt-sub">
+                        <span class="px-2 py-0.5 rounded surface-subtle hairline">${escapeHtml(sp.source)}</span>
+                        <span class="txt-muted">→</span>
+                        <span class="px-2 py-0.5 rounded surface-subtle hairline">${escapeHtml(sp.skill)}</span>
+                        <span class="txt-muted">→</span>
+                        <span class="px-2 py-0.5 rounded surface-subtle hairline">${escapeHtml(sp.target)}</span>
+                      </div>
+                      <div class="flex items-center justify-between text-[11px] txt-muted pt-1 hairline-t tabular-nums">
+                        <span>上次：${sp.lastRun}</span><span>下次：${sp.nextRun}</span>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              ` : `
+                <!-- 发布数据概览 KPI（等宽数字对齐） -->
+                <div class="grid grid-cols-3 gap-3">
+                  <div class="p-3.5 rounded-xl surface-subtle hairline"><div class="text-[11px] txt-muted">近 7 天累计播放</div><div class="text-lg font-semibold txt-main tabular-nums mt-1">161,210</div></div>
+                  <div class="p-3.5 rounded-xl surface-subtle hairline"><div class="text-[11px] txt-muted">平均完播率</div><div class="text-lg font-semibold txt-main tabular-nums mt-1">41.3%</div></div>
+                  <div class="p-3.5 rounded-xl surface-subtle hairline"><div class="text-[11px] txt-muted">回流线索 / 询盘</div><div class="text-lg font-semibold txt-main tabular-nums mt-1">90 条</div></div>
+                </div>
+                <div class="rounded-xl hairline overflow-hidden">
+                  <table class="w-full text-left border-collapse text-xs">
+                    <thead><tr class="surface-subtle hairline-b txt-muted text-[11px]"><th class="py-2.5 pl-4">作品名称</th><th class="py-2.5 px-2">平台</th><th class="py-2.5 px-2">状态</th><th class="py-2.5 px-2 text-right">播放</th><th class="py-2.5 pr-4 text-right">完播 / 询盘</th></tr></thead>
+                    <tbody class="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
+                      ${PUBLISH_RECORDS.map(r => `
+                        <tr data-pick-pub="${r.id}" class="cursor-pointer transition ${state.autoInspectId === r.id ? "btn-active" : "btn-hover"}">
+                          <td class="py-3 pl-4 font-medium txt-main">${escapeHtml(r.title)}</td>
+                          <td class="py-3 px-2"><span class="px-1.5 py-0.5 rounded tag-chip text-[10.5px]">${r.platform}</span></td>
+                          <td class="py-3 px-2 txt-sub">${r.status}</td>
+                          <td class="py-3 px-2 text-right mono tabular-nums txt-main">${r.views}</td>
+                          <td class="py-3 pr-4 text-right mono tabular-nums txt-sub">${r.completion} · ${r.leads}</td>
+                        </tr>
+                      `).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            </div>
+          </div>
+
+          ${hasDetail ? `
+            ${!state.standaloneRightFull ? `<div id="auto-resizer" class="resizer" title="拖拽调整左右比例"></div>` : ""}
+            <section class="flex-1 flex flex-col min-w-0 min-h-0 surface-canvas">
+              <header class="h-12 shrink-0 hairline-b px-3.5 flex items-center justify-between gap-2 surface-shell">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md surface-canvas hairline text-[12px] font-medium txt-main truncate">${escapeHtml(selSch ? selSch.name : selPub.title)}</span>
+                  <span class="text-[11px] txt-muted mono tabular-nums">${state.standaloneRightFull ? "100%" : (100 - state.standaloneLeftPct) + "%"}</span>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button id="auto-expand-right" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub" title="全宽展开 / 还原 (Esc)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                  </button>
+                  <button id="auto-close-right" class="w-7 h-7 rounded-md btn-hover flex items-center justify-center txt-sub">${getIcon("x", 14)}</button>
+                </div>
+              </header>
+              <div class="flex-1 overflow-y-auto thin-scroll p-5 text-xs">
+                <div class="max-w-xl mx-auto space-y-4">
+                  ${selSch ? `
+                    <div class="p-4 rounded-xl surface-subtle hairline space-y-2">
+                      <div class="text-sm font-semibold txt-main">${escapeHtml(selSch.name)}</div>
+                      <p class="txt-sub leading-relaxed">${escapeHtml(selSch.desc)}</p>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <div class="p-3 rounded-xl surface-subtle hairline"><div class="txt-muted text-[10.5px]">触发周期</div><div class="txt-main font-medium mt-0.5 mono">${selSch.cron}</div></div>
+                      <div class="p-3 rounded-xl surface-subtle hairline"><div class="txt-muted text-[10.5px]">绑定 Skill</div><div class="txt-main font-medium mt-0.5">${escapeHtml(selSch.skill)}</div></div>
+                    </div>
+                    <button id="sch-run-once" class="w-full py-2 rounded-lg btn-solid text-xs font-medium">试跑到待审片</button>
+                  ` : `
+                    <div class="p-4 rounded-xl surface-subtle hairline space-y-2">
+                      <div class="text-sm font-semibold txt-main">${escapeHtml(selPub.title)}</div>
+                      <div class="text-[11px] txt-muted">${selPub.platform} · ${selPub.status} · ${selPub.time}</div>
+                    </div>
+                    <div class="p-4 rounded-xl surface-subtle hairline space-y-1.5">
+                      <div class="text-[11px] txt-muted font-medium">AI 数据回流诊断与优化建议</div>
+                      <p class="txt-main leading-relaxed">${escapeHtml(selPub.insight)}</p>
+                    </div>
+                    <button id="pub-open-wb" class="w-full py-2 rounded-lg btn-solid text-xs font-medium">在工作台基于此数据生成优化变体</button>
+                  `}
+                </div>
+              </div>
+            </section>
+          ` : ""}
+        </div>
+      `;
+
+
+      container.querySelectorAll("[data-pick-sch]").forEach(el => el.addEventListener("click", () => { state.autoInspectId = el.dataset.pickSch; renderStandaloneAutomationHub(container); }));
+      container.querySelectorAll("[data-pick-pub]").forEach(el => el.addEventListener("click", () => { state.autoInspectId = el.dataset.pickPub; renderStandaloneAutomationHub(container); }));
+      container.querySelectorAll("button[data-toggle-sch]").forEach(b => b.addEventListener("click", () => {
+        const it = SCHEDULE_PIPELINES.find(x => x.id === b.dataset.toggleSch);
+        if (it) { it.enabled = !it.enabled; showToast(`已${it.enabled ? "开启" : "暂停"}「${it.name}」`); renderStandaloneAutomationHub(container); }
+      }));
+      document.getElementById("btn-new-auto").onclick = () => state.autoMainTab === "schedules" ? planReview(selSch || SCHEDULE_PIPELINES[0]) : reviewRelease();
+      const ac = document.getElementById("auto-close-right");
+      if (ac) ac.addEventListener("click", () => { state.autoInspectId = null; state.standaloneRightFull = false; renderStandaloneAutomationHub(container); });
+      const ae = document.getElementById("auto-expand-right");
+      if (ae) ae.addEventListener("click", () => { state.standaloneRightFull = !state.standaloneRightFull; renderStandaloneAutomationHub(container); });
+      const sr = document.getElementById("sch-run-once");
+      if (sr) sr.onclick = () => planReview(selSch);
+      const po = document.getElementById("pub-open-wb");
+      if (po) po.onclick = () => showToast("历史发布记录仅供查阅，本原型演示新计划的交付。");
+      bindUnifiedStandaloneResizer(container, "auto-resizer", "auto-left-pane", () => renderStandaloneAutomationHub(container));
+    }
+
+    function bindUnifiedStandaloneResizer(container, resizerId, leftPaneId, rerender) {
+      const r = document.getElementById(resizerId);
+      if (!r) return;
+      let drag = false;
+      r.addEventListener("mousedown", () => { drag = true; r.classList.add("dragging"); });
+      const onMove = (e) => {
+        if (!drag) return;
+        const rect = container.getBoundingClientRect();
+        state.standaloneLeftPct = Math.round(Math.min(55, Math.max(26, ((e.clientX - rect.left) / rect.width) * 100)));
+        const lp = document.getElementById(leftPaneId);
+        if (lp) lp.style.width = state.standaloneLeftPct + "%";
+      };
+      const onUp = () => {
+        if (!drag) return;
+        drag = false; r.classList.remove("dragging");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        rerender();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    }
+
+    function renderStandaloneHome(container) {
+      container.innerHTML = `
+        <header class="h-12 shrink-0 hairline-b px-6 flex items-center justify-between">
+          <h1 class="text-[14px] font-semibold txt-main">新建创作</h1>
+          <span class="text-xs txt-muted">选择左侧对话可继续已有创作</span>
+        </header>
+        <div class="flex-1 flex items-center justify-center p-6">
+          <div class="w-full max-w-2xl space-y-4">
+            <div class="text-lg font-semibold txt-main text-center">今天要做什么企业视频？</div>
+            <div class="rounded-2xl hairline surface-subtle p-3 space-y-2.5">
+              <textarea id="home-prompt" rows="3" placeholder="写下创作目标，或粘贴参考链接…" class="w-full resize-none bg-transparent outline-none text-xs txt-main leading-relaxed">${escapeHtml(homeText)}</textarea>
+              <div class="flex items-center justify-between pt-2 hairline-t">
+                <div class="flex items-center gap-1.5 text-[11px] txt-sub">
+                  <div class="tools"><button data-act="link">导入链接</button><button data-act="batch">批量制作</button></div>
+
+                </div>
+                <button id="home-start-btn" class="px-3.5 py-1.5 rounded-lg btn-solid text-xs font-medium">带入工作台草稿</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      const prompt = byId('home-prompt');
+      prompt.oninput = () => {homeText = prompt.value;};
+      prompt.addEventListener('paste',()=>setTimeout(()=>{if(urlOf(prompt.value))openLink(prompt.value);}));
+      document.getElementById("home-start-btn").onclick = homeDraft;
+    }
+
+    function renderStandaloneMerged(container, title, sections) {
+      container.innerHTML = `
+        <header class="h-12 shrink-0 hairline-b px-6 flex items-center justify-between">
+          <h1 class="text-[14px] font-semibold txt-main">${escapeHtml(title)}</h1>
+          <button id="merged-back-wb" class="px-2.5 py-1.5 rounded-lg hairline btn-hover text-xs txt-main">返回当前剪辑 ›</button>
+        </header>
+        <div class="flex-1 overflow-y-auto thin-scroll p-6">
+          <div class="max-w-4xl space-y-6">
+            ${sections.map(sec => `
+              <div class="space-y-2.5">
+                <div class="text-xs font-medium txt-muted">${escapeHtml(sec.tab)}</div>
+                <div class="space-y-2">
+                  ${sec.items.map(it => `
+                    <div class="p-4 rounded-xl hairline surface-subtle flex items-center justify-between gap-4">
+                      <div>
+                        <div class="text-[13px] font-semibold txt-main">${escapeHtml(it.title)}</div>
+                        <div class="text-[11px] txt-muted mt-0.5">${escapeHtml(it.meta)}</div>
+                        <div class="text-xs txt-sub mt-1">${escapeHtml(it.desc)}</div>
+                      </div>
+                      <button class="merged-go-wb px-3 py-1.5 rounded-lg hairline surface-canvas btn-hover text-xs txt-main shrink-0">去工作台使用</button>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+      document.getElementById("merged-back-wb").addEventListener("click", () => enterWorkbench(state.activeThreadId, true));
+      container.querySelectorAll(".merged-go-wb").forEach(b => b.addEventListener("click", () => enterWorkbench(state.activeThreadId, true)));
+    }
+
+    // ===================== 6. 工作台模式渲染 =====================
+    function renderWorkbench() {
+      if (state.mode !== "workbench") return;
+      const chatPane = document.getElementById("chat-pane");
+      const resizer = document.getElementById("split-resizer");
+      const rightWs = document.getElementById("right-workspace");
+      if (state.rightFullWidth) {
+        chatPane.classList.add("hidden"); resizer.classList.add("hidden");
+        rightWs.classList.remove("hidden");
+      } else {
+        chatPane.classList.remove("hidden"); chatPane.style.width = state.chatWidthPct + "%";
+        resizer.classList.remove("hidden"); rightWs.classList.remove("hidden");
+      }
+
+      syncWork();
+      renderVlmClips();
+      renderComposerRefs();
+      renderRightTopTabs();
+      renderRightTabContent();
+    }
+
+    function renderVlmClips() {
+      const box = document.getElementById("vlm-clips-box");
+      box.innerHTML = state.vlmClips.map((c, idx) => `
+        <div class="rounded-lg surface-canvas hairline px-2.5 py-1.5 flex items-center justify-between gap-2">
+          <div class="flex items-center flex-wrap gap-1 min-w-0">
+            <span class="mono text-[10.5px] txt-sub tabular-nums mr-1">${c.tc}</span>
+            ${c.tags.map((t, ti) => `<button data-edit-tag="${idx}:${ti}" class="px-1.5 py-0.5 rounded tag-chip text-[10.5px] hover:border-zinc-400 transition">${escapeHtml(t)}</button>`).join("")}
+          </div>
+          <button class="text-[11px] txt-sub btn-hover shrink-0" data-act="${c.id === 'v3' ? 'doubt' : 'cuts'}">${cutLabel(c.id)}</button>
+        </div>
+      `).join("");
+      box.querySelectorAll("button[data-edit-tag]").forEach(btn => btn.addEventListener("click", () => {
+        const [ci, ti] = btn.dataset.editTag.split(":").map(Number);
+        const c = state.vlmClips[ci];
+        if(ti===0) return showToast("型号需要核对来源，不能直接改写");
+        show('修正片段标签',`<p>${c.tc}　仅修改这个片段的标注</p><input id="edit-tag" maxlength="24" value="${escapeHtml(c.tags[ti])}">${row('<button id="tag-ok" class="primary">确认修改</button>')}`);
+        byId('tag-ok').onclick = () => {
+          const val = byId('edit-tag').value.trim();
+          if(!val) return;
+          c.tags[ti]=val;
+          const target=asset(c.id);
+          if(target){target.customTags=c.tags;if(ti===1)target.scene=val;else target.shot=val;}
+          closeSheet();renderAll();
+        };
+
+
+
+      }));
+
+
+
+
+    }
+
+    function addComposerRef(id, label, meta) {
+      if (!state.composerRefs.some(r => r.id === id)) state.composerRefs.push({ id, label, meta });
+      renderComposerRefs();
+      const inp = document.getElementById("chat-input");
+      if (inp) inp.focus();
+      showToast(`已引用「${label}」到左侧输入框`);
+    }
+
+    function renderComposerRefs() {
+      const box = document.getElementById("composer-refs");
+      box.innerHTML = state.composerRefs.map(r => `
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md tag-chip text-[11px]">
+          <span class="w-1.5 h-1.5 rounded-full bg-zinc-500"></span>
+          <span class="max-w-[140px] truncate txt-main">${escapeHtml(r.label)}</span>
+          <span class="txt-muted mono text-[10px]">${escapeHtml(r.meta)}</span>
+          <button data-rm-ref="${r.id}" class="txt-muted hover:txt-main ml-0.5">&times;</button>
+        </span>
+      `).join("");
+      box.querySelectorAll("button[data-rm-ref]").forEach(b => b.addEventListener("click", () => {
+        state.composerRefs = state.composerRefs.filter(x => x.id !== b.dataset.rmRef); renderComposerRefs();
+      }));
+    }
+
+    function renderRightTopTabs() {
+      const edBtn = document.getElementById("tab-core-editor");
+      const trBtn = document.getElementById("tab-core-trace");
+      edBtn.className = `px-3 py-1 rounded-md text-[12px] font-medium transition ${state.activeRightTab === "editor" ? "surface-canvas txt-main shadow-sm" : "txt-sub btn-hover"}`;
+      trBtn.className = `px-3 py-1 rounded-md text-[12px] font-medium transition ${state.activeRightTab === "trace" ? "surface-canvas txt-main shadow-sm" : "txt-sub btn-hover"}`;
+
+      const dynBar = document.getElementById("dynamic-tabs-bar");
+      dynBar.innerHTML = state.dynamicTabs.map(t => `
+        <div tabindex="0" data-dyn-tab="${t.id}" class="group flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] cursor-pointer shrink-0 transition ${state.activeRightTab === t.id ? "surface-canvas hairline txt-main font-medium" : "txt-sub btn-hover"}">
+          <span>${escapeHtml(t.label)}</span>
+          <button data-close-tab="${t.id}" class="w-4 h-4 rounded flex items-center justify-center txt-muted hover:txt-main hover:bg-black/10 dark:hover:bg-white/10">&times;</button>
+        </div>
+      `).join("");
+      dynBar.querySelectorAll("div[data-dyn-tab]").forEach(el => el.addEventListener("click", (e) => {
+        if (e.target.closest("button[data-close-tab]")) return;
+        state.activeRightTab = el.dataset.dynTab; renderAll();
+      }));
+      dynBar.querySelectorAll("button[data-close-tab]").forEach(b => b.addEventListener("click", () => closeDynamicTab(b.dataset.closeTab)));
+    }
+
+    function renderRightTabContent() {
+      const c = document.getElementById("right-tab-content");
+      const tab = state.activeRightTab;
+      if (tab === "editor") renderEditorCanvas(c);
+      else if (tab === "trace") renderTraceView(c);
+      else if (tab === "library") renderRightLibraryTab(c);
+      else if (tab === "skills_conn") renderRightSkillsTab(c);
+      else if (tab === "launcher") renderLauncherTab(c);
+    }
+
+    function renderEditorCanvas(container) {
+      if (!isExample()) {
+        container.innerHTML = '<div class="m-auto text-center text-sm txt-sub">此对话只演示草稿与资料引用。<br>从顶部「创作工作台」查看 ZX-410 剪辑示例。</div>';
+        return;
+      }
+      const mm = String(Math.floor(state.playheadSec / 60)).padStart(2, "0");
+      const ss = (state.playheadSec % 60).toFixed(2).padStart(5, "0");
+      container.innerHTML = `
+        <div class="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div class="flex-1 min-h-0 p-4 flex flex-col items-center justify-center surface-subtle">
+            <div class="w-full max-w-3xl aspect-video rounded-xl bg-zinc-900 text-zinc-100 relative overflow-hidden shadow-sm border border-black/15 flex flex-col justify-between p-4">
+              <div class="flex items-center justify-between text-[11px] text-zinc-400">
+                <span class="px-2 py-0.5 rounded bg-white/10 text-zinc-200">${escapeHtml(findThread(state.activeThreadId).title)} · 16:9</span>
+                <span class="mono tabular-nums">${mm}:${ss} / 01:30.00</span>
+              </div>
+              <div class="text-center space-y-1.5 my-auto overflow-auto min-h-0">
+                ${stage()}
+
+              </div>
+              <div class="flex items-center justify-center">
+                <button id="preview-subtitle-box" class="px-4 py-1.5 rounded-lg bg-black/70 border border-white/20 text-sm text-white hover:border-white/50 transition">
+                  ${isExample() ? "ZX-410 · 自动封箱演示" : "暂无成片"}
+                </button>
+              </div>
+            </div>
+            <div class="w-full max-w-3xl mt-3 flex items-center justify-between text-xs txt-sub">
+              <div class="flex items-center gap-2">
+                <button id="btn-play-toggle" class="px-2.5 py-1 rounded-md hairline surface-canvas btn-hover txt-main flex items-center gap-1.5">${getIcon(state.playing ? "pause" : "play", 13)}<span>${state.playing ? "暂停" : "播放示意"}</span></button>
+                <button id="btn-point-ask" class="px-2.5 py-1 rounded-md hairline surface-canvas btn-hover txt-sub">引用画面</button>
+                <div class="tools"><button data-act="script">文稿审片</button><button data-act="undo" ${work.history.length ? "" : "disabled"}>撤销</button></div>
+              </div>
+              <button id="btn-export-video" class="px-3 py-1 rounded-md btn-solid text-[11.5px] font-medium">质检与交付</button>
+            </div>
+          </div>
+          <div class="h-52 shrink-0 hairline-t surface-canvas px-4 py-2.5 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between text-[11px] txt-muted mono tabular-nums">
+              <div class="flex items-center gap-10"><span>00:00</span><span>00:20</span><span>00:40</span><span>01:00</span><span>01:20</span><span>01:30</span></div>
+              <span>播放头：${mm}:${ss}</span>
+            </div>
+            <div class="flex-1 flex flex-col justify-center gap-1.5 text-[11px]">
+              <div class="flex items-center gap-2">
+                <span class="w-12 txt-muted shrink-0">V2 画面</span>
+                <div class="flex-1 h-7 rounded-md surface-subtle hairline relative overflow-hidden">
+                  ${state.timelineV2.map(clip => `<button data-act="${clip.id === 'intro' ? 'reuse' : 'compare'}" title="${escapeHtml(clip.label)}" class="absolute top-0.5 bottom-0.5 rounded px-2 flex items-center btn-solid text-[10.5px] truncate" style="left:${clip.leftPct}%; width:${clip.widthPct}%;">${escapeHtml(clip.label)}</button>`).join("")}
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="w-12 txt-muted shrink-0">V1 口播</span>
+                <div class="flex-1 h-7 rounded-md surface-subtle hairline flex gap-1 p-0.5">
+                  <div class="w-[31%] h-full rounded surface-canvas hairline px-2 flex items-center truncate txt-main">${work.intro ? escapeHtml(work.intro) : "开场痛点 00:00–00:28"}</div>
+                  <div class="w-[38%] h-full rounded surface-canvas hairline px-2 flex items-center truncate txt-main">核心参数 00:28–01:02</div>
+                  <div class="flex-1 h-full rounded surface-canvas hairline px-2 flex items-center truncate txt-main">客户案例与引导</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="w-12 txt-muted shrink-0">T1 字幕</span>
+                <div class="flex-1 h-7 rounded-md surface-subtle hairline px-2.5 flex items-center justify-between txt-sub">
+                  <span>双语字幕已绑定文稿 · 44px 人工锁定</span>
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">${work.power ? "功率已核对" : "01:12 功率待核实"}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="w-12 txt-muted shrink-0">A1 声音</span>
+                <div class="flex-1 h-6 rounded-md surface-subtle hairline px-2.5 flex items-center justify-between txt-muted text-[10.5px]">
+                  <span>陈经理原声 + 自动闪避背景音乐 (-18dB)</span><span class="mono tabular-nums">-14 LUFS</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById("preview-subtitle-box").addEventListener("click", () => addComposerRef("sub_lock", "画幅字幕样式（00:12）", "44px"));
+      document.getElementById("btn-point-ask").addEventListener("click", () => addComposerRef("frame_05", "当前画面 00:12", "点画即改"));
+      document.getElementById("btn-export-video").onclick = quality;
+      document.getElementById("btn-play-toggle").onclick = () => showToast("低保真原型只演示镜头选择与版本变化，未嵌入视频。");
+    }
+
+    function renderTraceView(container) {
+      const totalDur = 26.4;
+      const lanes = ["理解", "检索", "剪辑与合成", "核验与导出"];
+      const laneColors = { "理解": "bg-zinc-400 dark:bg-zinc-500", "检索": "bg-zinc-600 dark:bg-zinc-400", "剪辑与合成": "bg-zinc-900 dark:bg-zinc-200", "核验与导出": "bg-zinc-500 dark:bg-zinc-300" };
+      const filtered = TRACE_STEPS.filter(s => (state.traceLaneFilter === "all" || s.lane === state.traceLaneFilter) && (!state.traceSearch || (s.title + s.detail + s.output).toLowerCase().includes(state.traceSearch.toLowerCase())));
+      const sel = TRACE_STEPS.find(s => s.id === state.selectedTraceId) || TRACE_STEPS[0];
+
+      container.innerHTML = `
+        <div class="flex-1 flex flex-col min-h-0 overflow-hidden select-text">
+          <div class="px-4 py-2.5 hairline-b surface-subtle flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="txt-main font-medium tabular-nums">1 轮 · ${TRACE_STEPS.length} 步 · 总用时 26.4 秒</span>
+            <div class="flex items-center gap-2">
+              <input id="trace-search-input" value="${escapeHtml(state.traceSearch)}" placeholder="搜索步骤..." class="px-2.5 py-1 rounded-md hairline surface-canvas text-xs txt-main outline-none w-36" />
+              <select id="trace-lane-select" class="px-2 py-1 rounded-md hairline surface-canvas text-xs txt-main outline-none">
+                <option value="all" ${state.traceLaneFilter === "all" ? "selected" : ""}>全部业务泳道</option>
+                ${lanes.map(l => `<option value="${l}" ${state.traceLaneFilter === l ? "selected" : ""}>${l}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="px-4 py-3 hairline-b surface-canvas space-y-2 shrink-0">
+            <div class="flex items-center justify-between text-[10.5px] txt-muted mono tabular-nums pl-20"><span>0s</span><span>6.6s</span><span>13.2s</span><span>19.8s</span><span>26.4s</span></div>
+            <div class="space-y-1.5">
+              ${lanes.map(lane => `
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] txt-sub shrink-0 w-[72px]">${lane}</span>
+                  <div class="flex-1 h-5 rounded surface-subtle relative">
+                    ${TRACE_STEPS.filter(s => s.lane === lane).map(s => `<button data-trace-bar="${s.id}" title="${s.title}" class="absolute top-1 bottom-1 rounded-full transition ${laneColors[lane]} ${s.id === sel.id ? "ring-2 ring-offset-1 ring-zinc-900 dark:ring-white" : ""} ${filtered.some(f => f.id === s.id) ? "opacity-95" : "opacity-20 pointer-events-none"}" style="left:${(s.start/totalDur)*100}%; width:${Math.max(4,(s.dur/totalDur)*100)}%;"></button>`).join("")}
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+          <div class="flex-1 flex min-h-0 overflow-hidden">
+            <div class="w-[55%] hairline-r overflow-y-auto thin-scroll">
+              <div class="sticky top-0 px-3.5 py-2 hairline-b surface-subtle text-[11px] font-medium txt-sub">第 1 轮 · 90 秒精剪与参数核对 · ${filtered.length} 步</div>
+              <div class="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
+                ${filtered.map(s => `<button data-trace-row="${s.id}" class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-xs transition ${s.id === sel.id ? "btn-active" : "btn-hover"}"><div class="flex items-center gap-2 min-w-0"><span class="w-2 h-2 rounded-full shrink-0 ${laneColors[s.lane]}"></span><span class="text-[10.5px] txt-muted shrink-0 w-14">${s.lane}</span><span class="txt-main truncate">${escapeHtml(s.title)}</span></div><span class="mono text-[11px] txt-muted tabular-nums shrink-0">${s.dur.toFixed(1)}s ›</span></button>`).join("")}
+              </div>
+            </div>
+            <div class="w-[45%] flex flex-col min-h-0 surface-subtle">
+              <div class="px-3.5 py-2 hairline-b flex items-center justify-between text-[11.5px]"><span class="font-medium txt-main tabular-nums">步骤 ${sel.id} / ${TRACE_STEPS.length}</span><div class="flex gap-1"><button id="trace-prev" class="px-2 py-0.5 rounded hairline btn-hover txt-sub">上一步</button><button id="trace-next" class="px-2 py-0.5 rounded hairline btn-hover txt-sub">下一步</button></div></div>
+              <div class="flex-1 overflow-y-auto thin-scroll p-3.5 space-y-3 text-xs">
+                <div class="text-[13px] font-semibold txt-main">${escapeHtml(sel.title)}</div>
+                <div class="p-2 rounded-lg surface-canvas hairline"><div class="text-[10.5px] txt-muted mb-0.5">参考依据</div><div class="txt-main">${escapeHtml(sel.input)}</div></div>
+                <div class="p-2 rounded-lg surface-canvas hairline"><div class="text-[10.5px] txt-muted mb-0.5">核对拆解</div><div class="txt-sub">${escapeHtml(sel.detail)}</div></div>
+                <div class="p-2 rounded-lg surface-canvas hairline"><div class="text-[10.5px] txt-muted mb-0.5">产出结果</div><div class="txt-main">${escapeHtml(sel.output)}</div></div>
+                <button id="trace-back-editor" class="px-2.5 py-1.5 rounded-lg hairline surface-canvas btn-hover text-[11px] txt-main">切回剪辑画面</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById("trace-search-input").addEventListener("input", (e) => { state.traceSearch = e.target.value; renderTraceView(container); });
+      document.getElementById("trace-lane-select").addEventListener("change", (e) => { state.traceLaneFilter = e.target.value; renderTraceView(container); });
+      container.querySelectorAll("[data-trace-bar], [data-trace-row]").forEach(el => el.addEventListener("click", () => { state.selectedTraceId = Number(el.dataset.traceBar || el.dataset.traceRow); renderTraceView(container); }));
+      document.getElementById("trace-prev").addEventListener("click", () => { state.selectedTraceId = Math.max(1, state.selectedTraceId - 1); renderTraceView(container); });
+      document.getElementById("trace-next").addEventListener("click", () => { state.selectedTraceId = Math.min(TRACE_STEPS.length, state.selectedTraceId + 1); renderTraceView(container); });
+      document.getElementById("trace-back-editor").addEventListener("click", () => { state.activeRightTab = "editor"; renderAll(); });
+    }
+
+    function renderRightLibraryTab(container) {
+      const q = state.tabLibQuery.trim().toLowerCase();
+      const videos = VIDEO_ASSETS.filter(v => v.status === "已入库").filter(v => !q || (v.title + v.model + v.scene + v.customTags.join(" ")).toLowerCase().includes(q));
+      container.innerHTML = `
+        <div class="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div class="px-4 py-2 hairline-b surface-subtle flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-1">
+              ${[["video","视频素材"],["knowledge","知识库"],["voices","人物与声音"],["brand","品牌"]].map(([id,lb]) => `
+                <button data-tlib-sub="${id}" class="px-2 py-1 rounded-md transition ${state.tabLibSub === id ? "surface-canvas hairline txt-main font-medium" : "txt-sub btn-hover"}">${lb}</button>
+              `).join("")}
+            </div>
+            <div class="flex items-center gap-2">
+              <input id="right-lib-search" value="${escapeHtml(state.tabLibQuery)}" placeholder="搜型号/标签..." class="px-2.5 py-1 rounded-md hairline surface-canvas text-xs txt-main outline-none w-36" />
+              <button id="open-full-lib-btn" class="px-2 py-1 rounded-md hairline surface-canvas btn-hover text-[11px] txt-sub">独立全屏 ↗</button>
+            </div>
+          </div>
+          <div class="flex-1 overflow-y-auto thin-scroll p-4">
+            ${state.tabLibSub === "video" ? `
+
+              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                ${videos.map(v => `
+                  <div class="rounded-xl hairline surface-canvas overflow-hidden flex flex-col">
+                    <div class="h-24 bg-gradient-to-br ${v.shade} p-2.5 flex flex-col justify-between text-white">
+                      <div class="flex items-center justify-between text-[10px]"><span class="px-1.5 py-0.5 rounded bg-black/50">${v.model}</span><span class="mono px-1.5 py-0.5 rounded bg-black/50">${v.duration}</span></div>
+                      <div class="text-[10px] text-zinc-300 mono truncate">${v.source} · ${v.timecode}</div>
+                    </div>
+                    <div class="p-2.5 space-y-2">
+                      <div class="text-xs font-medium txt-main truncate">${escapeHtml(v.title)}</div>
+                      <div class="flex flex-wrap gap-1">${[v.scene, ...v.customTags].map(t => `<span class="px-1.5 py-0.5 rounded tag-chip text-[10px]">${escapeHtml(t)}</span>`).join("")}</div>
+                      <div class="flex gap-1.5 pt-1 hairline-t">
+                        <button data-insert-v2="${v.id}" class="flex-1 py-1 rounded-md btn-solid text-[11px]">试换此镜</button>
+                        <button data-ref-asset="${v.id}" class="flex-1 py-1 rounded-md hairline btn-hover text-[11px] txt-main">引用对话</button>
+                      </div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `
+              <div class="space-y-2.5">
+                ${(state.tabLibSub === "knowledge" ? KNOWLEDGE_DOCS.map(d => ({ id: d.id, title: d.title, meta: d.loc, desc: d.summary })) :
+                   state.tabLibSub === "voices" ? [{id:"shape",name:"陈经理 · 数字人形象",langs:"仅内训",type:"形象与声音独立授权",sample:"口型能力待核对"},...VOICE_PROFILES].map(s => ({ id: s.id, title: s.name, meta: s.langs, desc: `${s.type} · ${s.sample}` })) :
+                   BRAND_KITS.map(b => ({ id: b.id, title: b.name, meta: b.scope, desc: b.detail }))).map(it => `
+                  <div class="p-3 rounded-xl hairline surface-subtle flex items-center justify-between gap-3">
+                    <div><div class="text-xs font-semibold txt-main">${escapeHtml(it.title)}</div><div class="text-[11px] txt-muted mt-0.5">${escapeHtml(it.desc)}</div></div>
+                    <button data-ref-item="${it.id}" data-ref-title="${escapeHtml(it.title)}" data-ref-meta="${escapeHtml(it.meta)}" class="px-2.5 py-1 rounded-md hairline surface-canvas btn-hover text-[11px] txt-main shrink-0">引用</button>
+                  </div>
+                `).join("")}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+      container.querySelectorAll("button[data-tlib-sub]").forEach(b => b.addEventListener("click", () => { state.tabLibSub = b.dataset.tlibSub; renderRightLibraryTab(container); }));
+      document.getElementById("right-lib-search").addEventListener("input", (e) => { state.tabLibQuery = e.target.value; renderRightLibraryTab(container); });
+      document.getElementById("open-full-lib-btn").addEventListener("click", () => enterStandalone("library"));
+      container.querySelectorAll("button[data-insert-v2]").forEach(b => b.addEventListener("click", () => {
+        const v = VIDEO_ASSETS.find(x => x.id === b.dataset.insertV2);
+        if (!v) return;
+        compare(v);
+
+      }));
+      container.querySelectorAll("button[data-ref-asset]").forEach(b => b.addEventListener("click", () => {
+        const v = VIDEO_ASSETS.find(x => x.id === b.dataset.refAsset); if (v) addComposerRef(v.id, v.title, v.timecode);
+      }));
+      container.querySelectorAll("button[data-ref-item]").forEach(b => b.addEventListener("click", () => addComposerRef(b.dataset.refItem, b.dataset.refTitle, b.dataset.refMeta)));
+    }
+
+    function renderRightSkillsTab(container) {
+      container.innerHTML = `
+        <div class="flex-1 overflow-y-auto thin-scroll p-4 space-y-2.5 text-xs">
+          <div class="flex items-center justify-between"><span class="txt-sub">技能与连接器（在工作台直接调用）</span><button id="open-full-sk" class="px-2 py-1 rounded hairline btn-hover text-[11px] txt-sub">独立全屏 ↗</button></div>
+          ${saved.has("method") ? '<div class="p-4 hairline rounded-xl flex justify-between items-center"><span>先给结果，再拆步骤 · 团队技能</span><button data-sk="先给结果，再拆步骤" class="btn-solid px-2 py-1 rounded">引用</button></div>' : ""}
+          <div class="p-3.5 rounded-xl hairline surface-subtle flex items-center justify-between gap-3">
+            <div><div class="font-semibold txt-main">口播精剪与企业素材混剪</div><div class="text-[11px] txt-muted mt-0.5">去口癖 → 核对手册标口误 → 按型号插 B-roll → 套品牌规范</div></div>
+            <button data-sk="口播精剪混剪" class="px-2.5 py-1 rounded-md btn-solid text-[11px]">调用</button>
+          </div>
+          <div class="p-3.5 rounded-xl hairline surface-subtle flex items-center justify-between gap-3">
+            <div><div class="font-semibold txt-main">零拍摄知识驱动双语成片</div><div class="text-[11px] txt-muted mt-0.5">手册溯源双语稿 → 授权声线配音 → 匹配实拍镜头</div></div>
+            <button data-sk="零拍摄双语成片" class="px-2.5 py-1 rounded-md btn-solid text-[11px]">调用</button>
+          </div>
+        </div>
+      `;
+      document.getElementById("open-full-sk").addEventListener("click", () => enterStandalone("skills_conn"));
+      container.querySelectorAll("button[data-sk]").forEach(b => b.addEventListener("click", () => addComposerRef("sk_" + b.dataset.sk, `/${b.dataset.sk}`, "Skill")));
+    }
+
+    function renderLauncherTab(container) {
+      container.innerHTML = `
+        <div class="flex-1 flex items-center justify-center p-6 surface-subtle">
+          <div class="w-full max-w-md space-y-3">
+            <div class="text-center text-sm font-semibold txt-main">在右侧新增标签页</div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <button data-lt="library" data-ll="企业资料库" class="p-3.5 rounded-xl surface-canvas hairline btn-hover text-left space-y-1"><div class="text-xs font-medium txt-main">企业资料库</div><div class="text-[11px] txt-muted">素材 / 知识 / 声音 / 品牌</div></button>
+              <button data-lt="skills_conn" data-ll="技能与连接器" class="p-3.5 rounded-xl surface-canvas hairline btn-hover text-left space-y-1"><div class="text-xs font-medium txt-main">技能与连接器</div><div class="text-[11px] txt-muted">内置与团队沉淀 Skill</div></button>
+            </div>
+          </div>
+        </div>
+      `;
+      container.querySelectorAll("button[data-lt]").forEach(b => b.addEventListener("click", () => openRightResourceTab(b.dataset.lt, b.dataset.ll)));
+    }
+
+    // ===================== 7. @ 极速召唤 & Cmd+K 全局搜索 =====================
+    function renderAtPopover() {
+      const pop = document.getElementById("at-popover");
+      pop.classList.toggle("hidden", !state.atOpen);
+      if (!state.atOpen) return;
+      const items = [
+        ...VIDEO_ASSETS.filter(v => v.status === "已入库").map(v => ({ id: v.id, cat: "video", typeLabel: "素材", title: v.title, meta: `${v.model} · ${v.timecode}` })),
+        ...KNOWLEDGE_DOCS.map(d => ({ id: d.id, cat: "doc", typeLabel: "知识", title: d.title, meta: d.loc })),
+        ...VOICE_PROFILES.map(s => ({ id: s.id, cat: "voice", typeLabel: "声音", title: s.name, meta: s.langs }))
+      ];
+      const q = state.atQuery.trim().toLowerCase();
+      const filtered = items.filter(it => (state.atCat === "all" || it.cat === state.atCat) && (!q || (it.title + it.meta).toLowerCase().includes(q)));
+      const listEl = document.getElementById("at-list");
+      listEl.innerHTML = filtered.map(it => `
+        <button data-pick-at="${it.id}" data-pick-title="${escapeHtml(it.title)}" data-pick-meta="${escapeHtml(it.meta)}" class="w-full px-2.5 py-1.5 rounded-lg btn-hover flex items-center justify-between gap-2 text-left text-xs">
+          <div class="flex items-center gap-2 min-w-0"><span class="px-1.5 py-0.5 rounded tag-chip text-[10px]">${it.typeLabel}</span><span class="txt-main truncate">${escapeHtml(it.title)}</span></div>
+          <span class="text-[10.5px] txt-muted mono shrink-0">${escapeHtml(it.meta)}</span>
+        </button>
+      `).join("") || `<div class="p-3 text-center text-xs txt-muted">未找到匹配资料</div>`;
+      listEl.querySelectorAll("button[data-pick-at]").forEach(btn => btn.addEventListener("click", () => {
+        addComposerRef(btn.dataset.pickAt, btn.dataset.pickTitle, btn.dataset.pickMeta);
+        state.atOpen = false; renderAtPopover();
+      }));
+    }
+
+    function openCmdk() {
+      state.cmdkOpen = true;
+      document.getElementById("cmdk-modal").classList.remove("hidden");
+      const inp = document.getElementById("cmdk-input");
+      inp.value = ""; inp.focus();
+      renderCmdk("");
+    }
+
+    function renderCmdk(q) {
+      const box = document.getElementById("cmdk-results");
+      const lq = q.trim().toLowerCase();
+      const rows = [
+        ...allThreads().map(t => ({ kind: "对话", label: t.title, meta: t.time, act: () => enterWorkbench(t.id, true) })),
+        ...VIDEO_ASSETS.filter(v=>v.status==="已入库").map(v => ({ kind: "素材", label: v.title, meta: v.model, act: () => { enterStandalone("library"); state.libInspectId = v.id; renderStandalone(); } }))
+      ].filter(r => !lq || (r.label + r.meta).toLowerCase().includes(lq));
+      box.innerHTML = rows.map((r, i) => `
+        <button data-cmdk-i="${i}" class="w-full px-2.5 py-2 rounded-lg btn-hover flex items-center justify-between text-left">
+          <span class="flex items-center gap-2"><span class="px-1.5 py-0.5 rounded tag-chip text-[10px]">${r.kind}</span><span class="txt-main">${escapeHtml(r.label)}</span></span>
+          <span class="txt-muted text-[11px]">${r.meta}</span>
+        </button>
+      `).join("");
+      box.querySelectorAll("button[data-cmdk-i]").forEach(b => b.addEventListener("click", () => {
+        rows[Number(b.dataset.cmdkI)].act();
+        state.cmdkOpen = false;
+        document.getElementById("cmdk-modal").classList.add("hidden");
+      }));
+    }
+
+    // ===================== 8. 统合渲染与事件绑定 =====================
+    function renderAll() {
+      renderSidebar();
+      renderStandalone();
+      renderWorkbench();
+      renderAtPopover();
+      document.getElementById("demo-library").classList.toggle("btn-active", state.mode === "standalone" && state.standalonePage === "library");
+      document.getElementById("demo-workbench").classList.toggle("btn-active", state.mode === "workbench" && !state.atOpen);
+      document.getElementById("demo-at").classList.toggle("btn-active", state.mode === "workbench" && state.atOpen);
+    }
+
+    function bindEvents() {
+      document.getElementById("demo-library").addEventListener("click", () => { state.atOpen = false; enterStandalone("library"); });
+      document.getElementById("demo-workbench").addEventListener("click", () => { state.atOpen = false; state.activeRightTab = "editor"; enterWorkbench("p_zx410", true); });
+      document.getElementById("demo-at").addEventListener("click", () => { enterWorkbench("p_zx410", true); state.atOpen = true; renderAll(); document.getElementById("at-search").focus(); });
+      document.getElementById("theme-toggle").addEventListener("click", () => {
+        state.theme = state.theme === "light" ? "dark" : "light";
+        document.documentElement.classList.toggle("dark", state.theme === "dark");
+        document.getElementById("theme-label").textContent = state.theme === "light" ? "浅色" : "深色";
+      });
+      document.getElementById("toggle-sidebar-btn").addEventListener("click", () => { state.sidebarExpanded = !state.sidebarExpanded; renderSidebar(); });
+      document.getElementById("btn-global-search").addEventListener("click", () => openCmdk());
+      document.getElementById("cmdk-input").addEventListener("input", (e) => renderCmdk(e.target.value));
+      document.getElementById("cmdk-modal").addEventListener("click", (e) => { if (e.target.id === "cmdk-modal") { state.cmdkOpen = false; e.target.classList.add("hidden"); } });
+
+      document.getElementById("tab-core-editor").addEventListener("click", () => { state.activeRightTab = "editor"; renderAll(); });
+      document.getElementById("tab-core-trace").addEventListener("click", () => { state.activeRightTab = "trace"; renderAll(); });
+      document.getElementById("btn-new-tab").addEventListener("click", () => { state.activeRightTab = "launcher"; renderAll(); });
+      document.getElementById("btn-expand-right").addEventListener("click", () => { state.rightFullWidth = !state.rightFullWidth; renderWorkbench(); });
+      document.getElementById("jump-trace-from-chat").addEventListener("click", () => { state.activeRightTab = "trace"; renderAll(); });
+      document.getElementById("confirm-all-clips-btn").onclick = cuts;
+
+      const pillPanel = document.getElementById("status-pill-panel");
+      document.getElementById("status-pill-btn").addEventListener("click", () => pillPanel.classList.toggle("hidden"));
+      document.getElementById("close-pill-btn").addEventListener("click", () => pillPanel.classList.add("hidden"));
+
+      document.getElementById("btn-trigger-at").addEventListener("click", () => { state.atOpen = !state.atOpen; renderAtPopover(); if (state.atOpen) document.getElementById("at-search").focus(); });
+      document.getElementById("btn-open-lib-tab").addEventListener("click", () => openRightResourceTab("library", "企业资料库"));
+      document.getElementById("at-search").addEventListener("input", (e) => { state.atQuery = e.target.value; renderAtPopover(); });
+      document.querySelectorAll(".at-cat-btn").forEach(b => b.addEventListener("click", () => {
+        state.atCat = b.dataset.cat;
+        document.querySelectorAll(".at-cat-btn").forEach(x => x.className = "at-cat-btn px-1.5 py-0.5 rounded text-[10.5px] " + (x.dataset.cat === state.atCat ? "btn-active" : "txt-sub btn-hover"));
+        renderAtPopover();
+      }));
+
+      const chatInput = document.getElementById("chat-input");
+      chatInput.addEventListener("input", (e) => { if (e.target.value.endsWith("@")) { state.atOpen = true; renderAtPopover(); } });
+      document.getElementById("btn-send-chat").onclick = () => submitDraft(false);
+      chatInput.addEventListener("paste", () => setTimeout(() => {
+        if (urlOf(chatInput.value)) openLink(chatInput.value);
+      }));
+
+
+
+
+
+
+
+
+
+
+
+
+      const resizer = document.getElementById("split-resizer");
+      let dragging = false;
+      resizer.addEventListener("mousedown", () => { dragging = true; resizer.classList.add("dragging"); });
+      window.addEventListener("mousemove", (e) => {
+        if (!dragging || state.mode !== "workbench") return;
+        const wb = document.getElementById("mode-workbench").getBoundingClientRect();
+        state.chatWidthPct = Math.round(Math.min(44, Math.max(26, ((e.clientX - wb.left) / wb.width) * 100)));
+        document.getElementById("chat-pane").style.width = state.chatWidthPct + "%";
+      });
+      window.addEventListener("mouseup", () => { if (!dragging) return; dragging = false; resizer.classList.remove("dragging"); if (state.activeRightTab === "editor") renderRightTabContent(); });
+
+      window.addEventListener("keydown", (e) => {
+        if (sheet.open) return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmdk(); }
+        if (e.key === "Escape") {
+          if (state.cmdkOpen) { state.cmdkOpen = false; document.getElementById("cmdk-modal").classList.add("hidden"); }
+          else if (state.atOpen) { state.atOpen = false; renderAtPopover(); }
+          else if (state.mode === "standalone" && state.standaloneRightFull) { state.standaloneRightFull = false; renderStandalone(); }
+          else if (state.mode === "standalone" && (state.libInspectId || state.skillsInspectId || state.autoInspectId)) { state.libInspectId = null; state.skillsInspectId = null; state.autoInspectId = null; renderStandalone(); }
+          else if (state.mode === "workbench" && state.rightFullWidth) { state.rightFullWidth = false; renderWorkbench(); }
+        }
+        if (e.key === "Delete" && state.mode === "workbench" && document.activeElement.matches("[data-dyn-tab]")) {
+          if (state.dynamicTabs.some(t => t.id === state.activeRightTab)) closeDynamicTab(state.activeRightTab);
+        }
+      });
+    }
+
+// 本页只处理示例数据。取消、刷新与切换作品的范围始终可见。
+    const byId = id => document.getElementById(id);
+    const sheet = document.createElement('dialog');
+    sheet.id = 'study';
+    sheet.setAttribute('aria-labelledby','study-title');
+    document.body.append(sheet);
+    const button = (action, label, primary=false) =>
+      `<button data-act="${action}" class="${primary ? 'primary' : ''}">${escapeHtml(label)}</button>`;
+    const row = (...items) => `<div class="tools">${items.join('')}</div>`;
+    const closeSheet = () => sheet.close();
+    function show(title, content) {
+      sheet.innerHTML = `<header><h2 id="study-title">${escapeHtml(title)}</h2>${button('close','关闭')}</header>${content}`;
+      if (!sheet.open) sheet.showModal();
+      sheet.scrollTop = 0;
+    }
+    const isExample = () => state.activeThreadId === 'p_zx410';
+    function emptyWork(){
+      return {history:[], version:3, shot:'v1', candidate:null, intro:'', power:false, reviewed:null, text:'', refs:[], messages:''};
+    }
+    let work = emptyWork();
+    const drafts = new Map([[state.activeThreadId,work]]);
+    function switchDraft(id) {
+      if (!id || id === state.activeThreadId) return;
+      work.text = byId('chat-input').value;
+      work.refs = state.composerRefs;
+      work.messages = byId('chat-dynamic').innerHTML;
+      if (!drafts.has(id)) drafts.set(id,emptyWork());
+      work = drafts.get(id);
+      byId('chat-input').value = work.text;
+      byId('chat-dynamic').innerHTML = work.messages;
+      state.composerRefs = work.refs;
+      state.atOpen = false;
+      state.rightFullWidth = false;
+      state.activeRightTab = 'editor';
+      state.dynamicTabs = [];
+      renderAtPopover();
+    }
+    const currentVersion = () => isExample() ? 'v'+work.version : findThread(state.activeThreadId).ver;
+    const asset = id => VIDEO_ASSETS.find(v => v.id === id);
+    const usable = v => v && v.model === 'ZX-410' && v.status === '已入库' && v.permission === '全员对外' && Number(v.duration.slice(-2))>=8;
+    function syncWork(){
+      byId('chat-project-ver').textContent = currentVersion();
+      for (const el of byId('chat-scroll').children) {
+        if (el.id !== 'chat-dynamic') el.hidden = !isExample();
+      }
+      byId('tab-core-trace').disabled = !isExample();
+      byId('confirm-all-clips-btn').textContent = asset('cut1') ? '查看入库' : '批量确认';
+      byId('batch-status').textContent = `工厂实拍_03.mp4 · ${asset('cut1') ? '2 段已确认' : '2 段可确认'} · ${cutLabel('v3') === '已入库' ? '另 1 段已核对' : '1 段型号存疑'}`;
+      state.timelineV2 = [{id:work.shot,label:asset(work.shot).title,leftPct:13.33,widthPct:8.89}];
+      if(work.intro) state.timelineV2.unshift({id:'intro', label:'片头',leftPct:0,widthPct:8.89});
+    }
+    function message(text){
+      const line = document.createElement('div');
+      line.textContent = text;
+      byId('chat-dynamic').append(line);
+      byId('chat-scroll').scrollTop = byId('chat-scroll').scrollHeight;
+    }
+    let homeText='';
+    function homeDraft(){
+      const text = byId('home-prompt').value;
+      if (urlOf(text)) return openLink(text);
+      const id = 'new'+RECENT_CHATS.length;
+      RECENT_CHATS.unshift({id,title:'新创作 · 草稿 '+(RECENT_CHATS.length-4),ver:'草稿',time:'刚刚'});
+      homeText='';
+      enterWorkbench(id);
+      byId('chat-input').value = text;
+      byId('chat-input').focus();
+    }
+    function commitEdit(patch,receipt){
+      if(!isExample()) return;
+      const {shot,intro,power} = work;
+      if(patch) work.history.push({shot,intro,power});
+      Object.assign(work, patch || work.history.pop());
+      work.version++;
+      work.candidate = null;
+      work.reviewed = null;
+      findThread(state.activeThreadId).ver = currentVersion();
+      state.activeRightTab = 'editor';
+      closeSheet();
+      renderAll();
+      message(currentVersion()+' · '+receipt+'。需重新核对交付版本。');
+    }
+    function compare(v) {
+      if(!isExample()) return show('换镜示例','请从顶部「创作工作台」进入 ZX-410 示例。当前草稿已保留。');
+      if (v && !usable(v)) return show('请换一段素材','当前作品为 ZX-410 对外介绍片。只可使用时长至少八秒、型号一致、已入库并获对外授权的素材。');
+      if(v?.id === work.shot) return showToast('当前已经是这个镜头');
+      const next = v || VIDEO_ASSETS.find(x=>x.id==='v4' && x.id!==work.shot) || asset('v1');
+      work.candidate = next.id;
+      state.activeRightTab = 'editor';
+      closeSheet();
+      renderAll();
+    }
+// 分镜线框只说明构图差异，不表示素材已解码。
+    function sketch(id) {
+      const carton = '<path d="M35 32l31-11 26 9v29L62 71 35 61z M35 32l27 9 30-11 M62 41v30 M48 27l29 9v11"/>';
+      const view = {
+        v1: carton+'<path d="M10 67l42 13 60-23m-100 1 23-9 M22 54V10h84v44M44 10v9h34v-9M59 19v6"/>',
+        v4:'<rect x="10" y="9" width="114" height="66" rx="4"/><path d="M18 21h80 M18 30h36v30H18z M62 30h35v12H62z M62 48h35v12H62z M110 20v20 M84 83V56q3-6 6 0v10q16-3 17 15"/>',
+        top:'<path d="M0 14h144M0 17h144M0 62h144M0 65h144M40 0v80M106 0v80 M6 27h24v26H6zM56 27h32v26H56zM112 27h26v26h-26zM56 40h32M6 40h24M112 40h26"/>',
+        roll:'<circle cx="76" cy="32" r="28"/><circle cx="76" cy="32" r="11"/><path d="M48 32v33H2M104 32v33h39M18 76h109M34 65v11M118 65v11M55 65v11M107 65v11"/>'
+      };
+      return `<svg class="sketch" aria-hidden="true" viewBox="0 0 144 80" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none">${view[id]||carton}</svg>`;
+    }
+    function stage(){
+      const old = asset(work.shot);
+      const next = asset(work.candidate);
+      if(!next) return `<div class="screen"><small>00:12 – 00:20　·　当前镜头　·　分镜示意</small>
+        <div class="boards">${sketch(old.id)}</div><strong>${old.title}</strong>
+        <small>${old.source}　·　${old.timecode}　·　字幕样式已锁定</small>
+        <div class="shots">${button('compare','看看其他镜头')}</div></div>`;
+      const reasons = {
+        v4:'交代操作有多简单，下一句再讲换型参数。',
+        top:'换到正上方，看一排纸箱怎样保持间距。适合强调速度。',
+        roll:'用胶带轮的细节衔接封箱声，给观众一下节奏变化。',
+        v1:'把封箱动作看清楚，适合解释设备如何工作。',
+        linked:'用同型号的换型近景解释操作，授权只覆盖这八秒。'
+      };
+      return `<div class="screen"><small>分镜示意　·　${currentVersion()} 未改动　·　只换 00:12 – 00:20</small>
+        <div class="boards">${sketch(old.id)}<span>→</span>${sketch(next.id)}</div>
+        <strong>${old.title}　→　${next.title}</strong>
+        <small>${next.source}　·　${next.timecode}　·　已获对外授权</small>
+        <div class="shots">${VIDEO_ASSETS.filter(x=>usable(x)&&x.id!==work.shot).map(v=>
+          `<button class="${v.id===next.id?'picked':''}" data-act="pick-${v.id}">${v.title}</button>`).join('')}</div>
+        <small>${reasons[next.id]||'匹配本片型号，可与原镜头对照。'} 保留原声和手调字幕。</small>
+        <div class="shots">${button('discard','保留原镜头')}${button('adopt','采用这个镜头')}</div></div>`;
+    }
+    function submitDraft(preview){
+      const input = byId('chat-input');
+      if(urlOf(input.value)) return openLink(input.value);
+      if(!isExample()) return show('草稿已保留','原型未接入模型。可从顶部进入 ZX-410 示例体验剪辑。');
+      if(preview) {message('示例预览 · 仅演示 00:12–00:20 换镜，未解析输入，草稿保留。');return compare();}
+      show('发送 · 选择要试走的示例',`<p>此处不解析输入。下面模拟三种不同意图，你的草稿与引用都会保留。</p>
+        <section>“为什么用这个镜头？” ${row(button('discuss','只讨论'))}</section>
+        <section>“换个角度试试，先让我挑。” ${row(button('compare','看推荐镜头'))}</section>
+        <section>“只把第 12–20 秒换成${directShot().title}，直接改。” ${row(button('direct','按这句修改',true))}</section>`);
+    }
+    const directShot = () => asset(work.shot==='v4'?'v1':'v4');
+    function applyShot(v){
+      if(!usable(v)||v.id===work.shot) return;
+      commitEdit({shot:v.id},'已将 00:12–00:20 换成「'+v.title+'」，原声、字幕和其他镜头保留');
+    }
+    function reuse(){
+      show('复用上月片头 · 00:00–00:08',`<p>来自《上月设备展》v2。已核对片段许可。只带入选区内的剪辑、字幕样式与动效，不沿用审批。</p>
+        <section>画面　设备全景 → 封箱细节<br>字幕　白字 · 44 px　　动效　淡入 · 0.3 秒</section>
+        <label>可编辑标题<input id="intro" maxlength="26" value="${escapeHtml(work.intro||'八秒看懂自动封箱')}"></label>
+        ${row(button('close','取消'),button('applyIntro',work.intro?'更新片头':'替换开头八秒',true))}`);
+    }
+    function quality(){
+      const ok = work.reviewed === work.version;
+      show('交付核对 · '+currentVersion(),`<section>文件可读 · 示例素材有权对外使用</section>
+        <section>00:23　疑似黑画面<p>可能是转场留黑，需人工核对。${ok?'已记录本版人工确认。':'尚未确认。'}</p>
+        ${ok?'':button('acceptBlack','已核对，保留转场')}</section>
+        <section>01:12　${work.power?'额定功率已按手册核对':'口述与手册不符'} ${button('script','核对文稿')}</section>
+        <small>文件损坏或缺少授权时无法交付。检查不可用时须显示原因。</small>
+        ${ok&&work.power?row(button('deliver','查看本版交付记录',true)):''}`);
+    }
+// 链接演示固定使用同一虚构来源，用户输入绝不发送给网站。
+    const sample = 'https://example.org/zx410';
+    const saved = new Set();
+    const urlOf = text => text.split(/\s+/u).find(part=>{
+      try { return ['http:','https:'].includes(new URL(part).protocol); }
+      catch { return false; }
+    });
+    function openLink(text=''){
+      show('导入链接',`<p>可粘贴分享文字或网址。此原型不访问外部内容，使用示例看一条视频如何拆开保存。</p>
+        <input id="share" placeholder="粘贴链接或分享文字" value="${escapeHtml(text)}">
+        ${row(button('sample','试用示例视频'),button('checkLink','检查链接',true))}
+        <p id="shareHint" role="status"></p>${savedSummary()}`);
+    }
+    const destinations = {ref:'仅收藏参考',copy:'文案库 · 转写摘录',clip:'视频素材 · 授权选段',method:'团队技能 · 制作方法'};
+    function savedSummary(){
+      return saved.size ? button('summary','查看《设备换型》已保存内容 · '+saved.size) : '';
+    }
+    function showSource(){
+      show('设备换型 · 示例视频',`<p>${sample}　·　00:36　·　企业获准使用 00:04–00:12</p>
+        <section>先放换型后的结果，再倒回操作步骤。<p>开头 4 秒提出问题，近景演示操作，最后用前后对照收尾。字幕与切镜同步。</p></section>
+        ${Object.entries(destinations).map(([key,label],i)=>`<label>
+          <input type="checkbox" id="save-${key}" ${saved.has(key)?'disabled checked':''}>${label} ${saved.has(key)?'· 已保存':''}
+          <small>${['只留出处与分析，不使用原文或画面。','“换一个箱型，还需要重新调一遍吗？” 仅供参考，不能当作产品事实。','00:04–00:12 · ZX-410 换型近景。仅此段已获对外使用许可。','提炼为「先给结果，再拆步骤」，团队可复用结构，不含原片或参数。'][i]}</small></label>`).join('')}
+        <div id="shareHint" role="status"></div>${row(button('close','取消'),button('store','确认所选去向',true))}`);
+    }
+    function storeSource(){
+      const selected = Object.keys(destinations).filter(k=>!saved.has(k)&&byId('save-'+k).checked);
+      if(!selected.length){byId('shareHint').textContent='没有新增选择，已保存的内容不会重复入库。';return;}
+      for(const k of selected){
+        if(k==='copy'||k==='ref') KNOWLEDGE_DOCS.unshift({
+          id:'link-'+k,title:k==='copy'?'文案库 · 设备换型开头':'收藏参考 · 设备换型',loc:'设备换型 · 仅参考',model:'非产品事实',owner:'我',updated:'刚刚',
+          summary:(k==='copy'?'转写 · 换一个箱型，还需要重新调一遍吗？':'仅收藏 · 先展示结果，再拆操作步骤。')+'　'+sample});
+        if(k==='clip') VIDEO_ASSETS.unshift({...asset('v4'),id:'linked',title:'换型操作近景',source:sample,timecode:'00:04–00:12',duration:'00:08',scene:'换型',shot:'近景',customTags:['获准选段'],clipCount:1,shared:false,fav:false});
+        if(k==='method') SKILL_CARDS.unshift({...SKILL_CARDS[0],id:'sk_method',name:'先给结果，再拆步骤',scope:'团队技能',uses:'刚刚提炼',duration:'按内容',desc:'借鉴《设备换型》节奏，仅保留结构。来源 '+sample,inputs:['自有实拍','已核对产品资料'],steps:['呈现结果','近景拆解','前后对照']});
+        saved.add(k);
+      }
+      if(state.mode==='workbench'||state.standalonePage!=='home') renderAll();
+      summary();
+    }
+    function summary(){
+      show('已保存 · 设备换型',`<p>${sample}　·　仅本次演示有效。没有改动作品。</p>
+        ${[...saved].map(k=>`<section>${destinations[k]} ${button('visit-'+k,'查看去向')}</section>`).join('')}
+        ${row(button('sample','再选其他内容'),button('close','完成',true))}`);
+    }
+    function visit(k){
+      closeSheet();
+      const skills = k==='method';
+      state.libraryMainTab = state.tabLibSub = k==='clip'?'video':'knowledge';
+      state.librarySubScope = 'all'; state.libFilterModel='全部';
+      state.libSearch=state.tabLibQuery='';
+      state.skillsMainTab='skills'; state.skillsCategory='全部';
+      const page = skills?'skills_conn':'library';
+      if(state.mode==='workbench') openRightResourceTab(page, skills?'技能与连接器':'企业资料库');
+      else enterStandalone(page);
+    }
+    function cutLabel(id){ return asset(id)?.status==='已入库'?'已入库':id==='v3'?'审校':'待确认'; }
+    function cuts(){
+      show('工厂实拍 · 批量确认',`<p>仅管理员可设置可信来源自动入库。存疑项始终单独审校。</p>
+        ${state.vlmClips.map(c=>`<section>${c.tc}　${escapeHtml(c.tags.join(' · '))}　${cutLabel(c.id)}</section>`).join('')}
+        ${row(asset('v3').status==='待审校'?button('doubt','单独审校全景'):'',asset('cut1')?'':button('confirmCuts','确认 2 段入库',true))}`);
+    }
+    function confirmCuts(){
+      if(asset('cut1')) return;
+      for(const c of state.vlmClips.slice(0,2)) VIDEO_ASSETS.push({...asset('v1'),id:c.id, title:c.id==='cut1'?'上料近景':'出料中景',scene:c.id==='cut1'?'上料':'出料',shot:c.id==='cut1'?'近景':'中景',timecode:c.tc,duration:c.id==='cut1'?'00:08':'00:09',customTags:c.tags,shared:false,fav:false});
+      renderAll(); cuts();
+    }
+    function doubt(){
+      if(asset('v3').status==='已入库') return cuts();
+      show('单独审校 · 整机产线全景',`<p>00:02–00:16　铭牌被遮挡，不能根据同批素材推定型号。示例补充来源为拍摄工单，标明 ZX-410。</p>${row(button('close','仍有疑问，暂不入库'),button('verified','已核对工单，确认入库',true))}`);
+    }
+    function person(){
+      show('陈经理 · 数字人出镜',`<section>人物形象　正面半身 · 仅限内训</section><section>声音　中文与英文已授权，需按本次用途独立核对。</section><section>口型同步　制作时匹配配音，本机能力待验证。</section><p>本次对外片不可使用这份形象。更换声线不会扩大形象授权，无需重复登记人物。</p>`);
+    }
+const batches = [
+      ['不同产品',['ZX-410 封箱机','ZX-500 双工位','K800 质检']],
+      ['同主题多版',['销售讲解版','展会静音版','竖屏短版']],
+      ['系列分集',['第一集 · 上料','第二集 · 换型','第三集 · 维护']]
+    ];
+    const resumed = new Set();
+    function batch(n=0){
+      show('批量制作 · 示例委托',row(...batches.map(([name],i)=>button('batch-'+i,name,n===i)))+
+        '<p>同一份品牌规范，每条分别审片、交付。缺少素材只暂停对应作品。</p>'+
+        batches[n][1].map((title,i)=>`<section>${title}　${i===1&&!resumed.has(n)?'缺少获准近景'+row(button('resume-'+n,'补充示例素材，单独继续')):'待审片 · v1'}</section>`).join(''));
+    }
+    let plan, release;
+    function releaseLabel(){ return release ? release.name+' · '+release.status : '待审片通过后，按具体版本与账号另行确认'; }
+    function planReview(item){
+      plan=item;
+      show('试跑计划 · '+item.name,`<section>${item.cron}　·　${item.enabled?'已启用':'已暂停'}</section>
+        <section>来源　${item.source}<br>技能　${item.skill}</section>
+        <p>仅按计划既有授权完成选题、方案、文案和制作。缺少用料、付费或外发授权时暂停相关步骤。不会自动发布。</p>
+        ${release && release.status!=='已确认，未发送' ? button('review','查看上一条待处理成片') : item.enabled?row(button('close','取消'),button('run','模拟运行到待审片',true)):''}`);
+    }
+    function reviewRelease(){
+      if(!release) return show('暂无待发布成片','请在「定时任务」里先试跑一个计划。下方历史记录只用于查看数据。');
+      const {name,status}=release;
+      show(name+' · v1',`<section>${status}　·　仅演示流程，未生成视频</section>
+        ${status==='待审片'?'<p>示例审片单　开头展示结果 → 中段实拍 → 品牌片尾。人工核对画面、声音、字幕与使用权限。</p>'+row(button('close','保留待审片'),button('pass','模拟审片通过',true)) :
+        `<p>视频号 · 曜核企业号 · 公开<br>封面用首帧 · 字幕随片 · 发布版本 v1</p>
+        ${status==='已确认，未发送'?'<p>本次确认已记录在原型中，没有向平台发送，也没有平台回执。</p>':row(button('decline','暂不发布'),button('approve','确认发布此版本（演示）',true))}`}`);
+    }
+    function markRelease(status){
+      release.status=status;
+      renderAll();
+      if(status==='暂不发布'){closeSheet();showToast('已保留成片，未发布');}
+      else reviewRelease();
+    }
+    const actions = {
+      close:closeSheet, link:()=>openLink((byId('home-prompt')||byId('chat-input')).value),
+      sample:showSource, store:storeSource, summary, person, cuts, confirmCuts, doubt,
+      checkLink:()=>{
+        const url=urlOf(byId('share').value);
+        if(url===sample) return showSource();
+        byId('shareHint').textContent = url?'已识别网址。离线原型未读取内容，可改用示例视频。':'请粘贴含完整网址的分享文字。';
+      },
+      verified:()=>{asset('v3').status='已入库';state.vlmClips[2].tags[0]='ZX-410';renderAll();cuts();},
+      idea:()=>compare(),compare:()=>compare(),preview:()=>submitDraft(true),
+      discuss:()=>{closeSheet();message('示例讨论 · 当前用「'+asset(work.shot).title+'」与讲解对应。也可以先给结果，再讲原理。作品未改动。');},
+      direct:()=>applyShot(directShot()),adopt:()=>applyShot(asset(work.candidate)),
+      discard:()=>{work.candidate=null;renderRightTabContent();},
+      undo:()=>{if(work.history.length)commitEdit(null,'已撤销上一次修改');},
+      reuse,applyIntro:()=>{const intro=byId('intro').value.trim(); if(intro&&intro!==work.intro)commitEdit({intro},'带入片头剪辑、字幕与淡入，点片头可再改标题');},
+      script:()=>show('文稿审片 · 01:12',`<section>原口述　额定功率 5.0 kW<br>规格手册 v2.3 · 第 12 页　4.5 kW</section>
+        <p>${work.power?'本版文稿为 4.5 kW，声音需另行复核。':'仅示意修正文稿与字幕，保留锁定样式。'}</p>${work.power?'':button('power','按手册修正',true)}`),
+      power:()=>commitEdit({power:true},'口误已按手册修正文稿与字幕，声音另核'),
+      acceptBlack:()=>{work.reviewed=work.version;quality();},
+      deliver:()=>show('交付记录 · '+currentVersion(),'<p>已记录人工确认　00:23 为转场留黑。配音仍需复核，本原型没有生成、导出或发布视频。</p>'),
+      batch:()=>batch(),run:()=>{release={name:plan.name,status:'待审片'};plan.lastRun='本次试跑 · 待审片';renderAll();reviewRelease();},
+      review:reviewRelease,pass:()=>markRelease('待确认发布'),decline:()=>markRelease('暂不发布'),approve:()=>markRelease('已确认，未发送')
+    };
+    document.addEventListener('click',event=>{
+      const action=event.target.closest('[data-act]')?.dataset.act;
+      if(!action)return;
+      if(action.startsWith('pick-')) return compare(asset(action.slice(5)));
+      if(action.startsWith('visit-')) return visit(action.slice(6));
+      if(action.startsWith('batch-')) return batch(Number(action.slice(6)));
+      if(action.startsWith('resume-')){const n=Number(action.slice(7));resumed.add(n);return batch(n);}
+      actions[action]();
+    });
+
+    bindEvents();
+    renderAll();
+  </script>
+</body>
+</html>

@@ -11,7 +11,19 @@ const [shell, workspace, navigation, host, controls] = await Promise.all([
 const primaryNav = shell.match(/const primaryNav: NavItem\[\] = \[([\s\S]*?)\n\];/)?.[1];
 assert(primaryNav, "the existing primary navigation must remain explicit");
 const entries = [...primaryNav.matchAll(/href: "([^"]+)", label: "([^"]+)"/g)].map(match => [match[1], match[2]]);
-assert.deepEqual(entries, [["/", "首页"], ["/library", "素材库"], ["/knowledge", "知识库"], ["/profiles", "人物与声音"], ["/templates", "视频模板"], ["/history", "发布与数据"]]);
+// Protect the current deep links until the PRD workbench migration. The
+// ordering and number of legacy resource links do not define the target menu.
+for (const [href, label] of [
+  ["/", "首页"], ["/library?mode=manage", "素材库"], ["/knowledge?mode=manage", "知识库"],
+  ["/profiles?mode=manage", "人物与声音"], ["/templates?mode=manage", "视频模板"],
+  ["/history", "发布与数据"], ["/production?view=automations", "定时任务"],
+]) {
+  assert.deepEqual(entries.filter(([, title]) => title === label), [[href, label]], label);
+  // Management links and the corresponding original URLs share a page.
+  const route = href.split("?")[0];
+  await read(`app${route === "/" ? "" : route}/page.tsx`);
+}
+assert.equal(new Set(entries.map(([href]) => href)).size, entries.length, "duplicate primary destination");
 for (const marker of ["desktop-nav-section--creation-tasks", 'aria-label="创作者与设备设置"', 'href="/settings"']) assert(shell.includes(marker), `protected navigation entry missing: ${marker}`);
 assert(!workspace.includes('aria-label="制作阶段"'), "the nine-stage primary rail must be retired");
 assert(navigation.includes('aria-label="作品视图"') && navigation.includes('aria-label="制作进度与恢复"'));

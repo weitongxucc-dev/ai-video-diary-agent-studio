@@ -2,11 +2,11 @@
 
 Electron 负责启动本地 Next.js 和 FastAPI API，并管理窗口、端口、日志和子进程生命周期。
 
-本文件的现有构建命令针对macOS；Windows适配与独立实机验收要求见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)。不能仅增加electron-builder目标就宣称支持：媒体执行与进程回收、平台内存监测及模型后端必须满足[架构§3.12.1](../../docs/system-architecture.md#3121-内存压力任务预算与平台适配)，并取得本平台真实产物和恢复证据。
+本文件的现有构建命令针对macOS；Windows适配与独立实机验收要求见[产品需求§1.3](../../PRD.md#13-交付设备平台与待定选项)。不能仅增加electron-builder目标就宣称支持：媒体执行与进程回收、平台内存监测及模型后端必须满足[架构§3.12.1](../../docs/system-architecture.md#3121-内存压力任务预算与平台适配)，并取得本平台真实产物和恢复证据。
 
 **随包运行时（R3）**：`build:runtime` 在打包前把匹配的 Node.js 22.24.0 与 Pi 1.10.0 物化到 `Contents/Resources/node` 与 `Contents/Resources/pi`（Pi 采用官方 managed-install 布局，`apps/api` 的 SDK 解析路径不变）。打包版把 `AI_VIDEO_DIARY_PI_EXECUTABLE` 固定到随包 `pi` 启动器、把 `AI_VIDEO_DIARY_PI_NODE_EXECUTABLE` 固定到随包 `node/bin/node`，并把随包 `node/bin` 前置到 `PATH`；体检、对话执行、模型目录、上下文容量与发送前读取全部按包内 Node 解析，包内 Node 缺失或不可执行时报 `pi_node=missing` 并停用对话，不回退到用户的全局安装或个人配置。开发模式仍从 PATH、Pi 官方安装器或 nvm 解析 `pi`（也可在私密运行配置中设置 `AI_VIDEO_DIARY_PI_EXECUTABLE`）。缺失时对话入口会明确报错，原有精确编辑入口仍可使用。对话会话写在所配置模型盘的同级 `agent/` 目录。
 
-**正式交付目标**：正式桌面产品须随包携带匹配的 Pi SDK、Node 运行时、生产依赖、工具与资源，启动检查和实际执行使用同一份经核验的包内资源，不回退到用户的全局安装或个人配置；验收须用真正交付的安装包，不得以开发机环境代替。要求见[产品需求§1.3](../../docs/product-requirements.md#13-交付设备平台与待定选项)与[架构§5.1.2](../../docs/system-architecture.md#512-桌面助手独立交付)。R3 已把随包资源接入构建与运行接线；干净机器双击安装包的端到端验收仍待独立测试者用真实安装包完成。
+**正式交付目标**：正式桌面产品须随包携带匹配的 Pi SDK、Node 运行时、生产依赖、工具与资源，启动检查和实际执行使用同一份经核验的包内资源，不回退到用户的全局安装或个人配置；验收须用真正交付的安装包，不得以开发机环境代替。要求见[产品需求§1.3](../../PRD.md#13-交付设备平台与待定选项)与[架构§5.1.2](../../docs/system-architecture.md#512-桌面助手独立交付)。R3 已把随包资源接入构建与运行接线；干净机器双击安装包的端到端验收仍待独立测试者用真实安装包完成。
 
 业务工具入口为`apps/api/agent_tools/diary_tools.ts`，其`diary/`与`materials/`子目录须保持原结构一同打包；工具体检沿实际相对导入链核验文件。Python宿主入口为`apps/api/app/assistant_pi.py`，具体进程、停止、上下文及回执投影由`app/assistant/`拥有，HTTP工具仍消费原业务API。
 
@@ -60,7 +60,7 @@ Electron main
 
 Web通过Electron utilityProcess运行，使用后台Helper身份和管道输出，不使用主GUI binary的ELECTRON_RUN_AS_NODE启动。生命周期按utility pid/exit/kill语义回收它，API仍使用既有进程组管理；后台服务不生成独立Dock图标，主应用正常显示。主进程必须等待 API 和 Web 健康后再加载工作台；退出时关闭其拥有的子进程。打包后健康检查失败应显示可恢复错误，不能留下后台孤儿进程。
 
-正常Quit的保存暂停及自动接续遵循[产品§12.1](../../docs/product-requirements.md#121-同一台主机的任务安排011)，服务停止协议由[架构§2.1](../../docs/system-architecture.md#21-desktop-shell)约束：壳等待API完成执行器通知、进程回收及中断保存后关闭，不能以独立短超时抢先强杀。后台接续的任务授权不是浏览器登录令牌，不改变窗口/媒体的交互式访问权限。
+正常Quit的保存暂停及自动接续遵循[产品§12.1](../../PRD.md#121-同一台主机的任务安排011)，服务停止协议由[架构§2.1](../../docs/system-architecture.md#21-desktop-shell)约束：壳等待API完成执行器通知、进程回收及中断保存后关闭，不能以独立短超时抢先强杀。后台接续的任务授权不是浏览器登录令牌，不改变窗口/媒体的交互式访问权限。
 
 生命周期 JSONL 使用同一路径的单一异步追加写流。首条日志真实写入完成后才请求单实例锁并启动服务；日志写入或关闭失败、超过60秒未响应时显示明确错误并结束当前实例，不自动修改目录权限、身份或用户数据。正常退出等待日志关闭，迟到的写入回调不能重新放行已失败的启动。
 

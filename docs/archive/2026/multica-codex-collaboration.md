@@ -1,3 +1,5 @@
+> 已归档 · 2026-12-31。仅供追溯，默认不读，禁止作为开发依据。原协作方式已被现行分工替代。查根目录 AGENTS.md、docs/README.md 和 .project-control/active-contract.md。
+
 # Multica 与曜核的协作和能力映射
 
 Multica 是项目控制面，负责任务、依赖、评审、验收证据和阻塞可见性。曜核仓库的产品、领域、架构、设计和代码事实不复制到 Multica，也不由 Multica 保存作品、版本、发布或数据库状态。GitHub 的分支、提交、PR、CI 和真实运行回执仍是实现事实源。

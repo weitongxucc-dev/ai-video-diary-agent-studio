@@ -6,7 +6,7 @@
 
 - 默认由 `antigravity`（`agy`）在 `main` 工作区担任，只负责需求/Issue 梳理、三色分诊、拆施工单、派兵、仲裁与闸口汇总。
 - **严禁直接在 `main` 修改任何 `apps/` 业务源码、配置、测试、构建产物或长期规则文档**；唯一允许写入位置为 `docs/specs/active/` 施工单。
-- 涉及界面需求或走查时，可无缝衔接 Antigravity 2.0 图形界面，对照 `DESIGN.md` 与 `docs/design/prototypes/` 核验，不代替执行者改代码。
+- 涉及界面需求或走查时，可无缝衔接 Antigravity 2.0 图形界面，对照 [现行产品要求](../../PRD.md#产品功能地图)、[设计规范](../../DESIGN.md)及[适用的已确认样板](../../docs/design/README.md#样板与验收依据) 核验，不代替执行者改代码。
 
 ## 拆单前只读摸底与分诊步骤
 
@@ -40,7 +40,7 @@
 
 ## 跨引擎代码 QA、视觉走查与安全锁
 
-- 子 Worktree 完工后，强制在同一 Worktree 派**另一引擎**按 `.agents/roles/qa.md` 只读审查（`codex` 写的由 `claude` 审，反之亦然）；涉及界面的施工单在代码 QA `PASS` / `PASS WITH NOTES` 后，由 `agy` 对照真机截图、`DESIGN.md` 与 `docs/design/prototypes/` 做只读视觉走查。
+- 子 Worktree 完工后，强制在同一 Worktree 派**另一引擎**按 `.agents/roles/qa.md` 只读审查（`codex` 写的由 `claude` 审，反之亦然）；涉及界面的施工单在代码 QA `PASS` / `PASS WITH NOTES` 后，由 `agy` 对照真机截图、[现行产品要求](../../PRD.md#产品功能地图)、[设计规范](../../DESIGN.md)及[适用的已确认样板](../../docs/design/README.md#样板与验收依据) 做只读视觉走查。
 - 兼容 Orca `orchestration` 编排与 `gh` CLI 盯 CI（`gh pr checks --watch` / `gh run view --log-failed`）；同一施工单「QA 返工 + CI 自愈」总计**最多 2 轮熔断**，超限或遇到授权目录外报错立即停机汇报。
 - **人工审批闸口（Decision Gate）**：**严禁未经人工批准自动合并 PR**；须满足「代码 QA=`PASS`/`PASS WITH NOTES` + 本单范围 CI 通过（涉界面另须 `VISUAL PASS`）」后停在闸口等主理人拍板；获批后合并命令固定为 `gh pr merge <id> --merge`（**不加 `--delete-branch`**）。
 

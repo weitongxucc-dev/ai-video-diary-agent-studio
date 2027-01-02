@@ -2,14 +2,20 @@
 
 按任务读取直接相关章节。权威文档定义目标和约束，代码、Git、CI、Release 和实际服务证明实现与运行。
 
+**先定用户结果，再查实现。** 最新用户决定优先，产品范围和阶段查[现行 PRD](../PRD.md)与对应模块。设计、历史录屏、样板、旧代码或旧工单若与其冲突，按 PRD 修订。总纲和模块自身有未决分歧时只暂缓对应决定，列出具体场景向负责人确认。已定义的阶段目标不解除[施工冻结](../.project-control/active-contract.md#冻结与变更)。
+
 ## 权威地图
 
 | 主题 | 唯一权威或入口 |
 | --- | --- |
-| 战略定位、模式 A/B、用户结果、交付要求与成片指标 | [产品需求（PRD）](product-requirements.md) |
+| 产品定位、三阶段交付、费用与成片验收 | [产品需求总纲（PRD）](../PRD.md) · [功能地图](../PRD.md#产品功能地图) · [链接导入与复用](product/assets.md#链接导入与内容分析) |
+| 创作操作与业务场景 | [工作台与轨迹](product/workbench.md)、[企业活资产库](product/assets.md)、[制作、精修与动效](product/editing.md) |
+| 管理员、成员和设备决策，自动化边界 | [设置与任务现场](product/controls.md)、[定时生产与发布](product/automation.md) |
 | 业务对象、Video IR、版本、TaskRun、JobRun、Artifact、偏好 | [领域模型](domain-model.md) |
 | 运行责任、Pi 接入与交付、跨平台实现、编排、媒体、观测、模型预算 | [系统架构](system-architecture.md) |
-| 双视图、可见状态组、视觉、交互和用户文案 | [设计规范](../DESIGN.md)、[设计资产索引](design/README.md) |
+| 双视图、可见状态组、视觉、交互和用户文案 | [设计规范](../DESIGN.md)、[体验架构与需求覆盖](design/experience.md)、[桌面原型试走](design/prototypes/README.md)、[设计目录与样板状态](design/README.md) |
+| 作品主对话与组件复用 | [A6 基准与适用范围](design/agent-chat/README.md) · [组件复用](design/agent-chat/components.md) · [交互验收](design/agent-chat/acceptance.md) |
+| 设计系统分项 | [基础尺度](design/foundations.md) · [共享组件](design/components.md) · [布局](design/layouts.md) · [交互](design/interactions.md) · [业务场景](design/patterns.md) |
 | 身份、授权、隔离、安全与外发 | [认证边界](auth-workspace-boundary.md) |
 | 素材、强过滤标签、知识溯源和索引生命周期 | [数据治理](data-governance.md) |
 | 迁移、退役、黑盒黄金用例及证据 | [开发流程](development-workflow.md) |
@@ -32,7 +38,7 @@
 
 ## 文档生命周期
 
-1. 一条规则只由一份文档拥有。其余位置使用链接和一句上下文。
+1. 一条规则只由一份文档拥有。历史评审与已完工施工单分别隔离在 `docs/archive/` 和 `docs/specs/archive/`，`output/` 不存放需求或设计文档。其余位置使用链接和一句上下文。
 2. 产品和规范描述稳定目标和不变量。完成比例、临时缺口与构建状态留在真实来源。
 3. README 提供使用入口，CHANGELOG 记录发布变化。
 4. 新增文档前检查现有权威能否承载。独立职责、读者和生命周期都明确才新增。

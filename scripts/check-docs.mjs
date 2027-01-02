@@ -11,14 +11,20 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ARCHIVE_PREFIX = "docs/archive/";
+const archiveRoots = ["docs/archive", "docs/specs/archive"];
+const under = (rel, dir) => rel === dir || rel.startsWith(dir + "/");
+const archived = (rel) => archiveRoots.some(dir => under(rel, dir));
 const SKIP_DIRS = new Set([
   "node_modules", ".git", ".next", "dist", "build", "__pycache__", ".venv",
   ".pytest_cache", ".ruff_cache", ".playwright-cli", "output", ".pnpm-store",
   ".tmp", ".desktop-bin",
 ]);
 const LIMITS = { "AGENTS.md": 120, "docs/README.md": 80, authority: 400 };
+const productDocs = ["PRD.md", ...["assets", "workbench", "editing", "controls", "automation"]
+  .map((name) => `docs/product/${name}.md`)];
 
+const designDocs = ["foundations", "components", "layouts", "interactions", "patterns"]
+  .map(name => `docs/design/${name}.md`);
 const errors = [];
 const toPosix = (p) => p.split(path.sep).join("/");
 
@@ -104,11 +110,21 @@ const activeFiles = [];
 const archiveFiles = [];
 for (const f of allMarkdown) {
   const rel = toPosix(path.relative(ROOT, f));
-  if (rel.startsWith(ARCHIVE_PREFIX)) archiveFiles.push(rel);
+  if (archived(rel)) archiveFiles.push(rel);
   else activeFiles.push(rel);
 }
 
 // ── 1) 链接、锚点与归档隔离 ─────────────────────────────────────
+// 临时报告可以生成在 output。评审、需求和排期不得在这里形成第二个入口。
+const output = path.join(ROOT, "output");
+if (fs.existsSync(output)) {
+  for (const file of walkMarkdown(output)) {
+    const rel = toPosix(path.relative(ROOT, file));
+    if (/需求|开发安排|清单|设计决策|交互走查|评审|审计|竞品调研|功能范围|(?:^|[\/_.-])(?:prd|roadmap|plan|spec|design|review)(?:[\/_.-]|$)/i.test(rel)) {
+      errors.push(`${rel}: 请将需求或评审材料移出临时产物区`);
+    }
+  }
+}
 let checkedLinks = 0;
 let checkedAnchors = 0;
 const anchorCache = new Map();
@@ -119,8 +135,8 @@ for (const rel of activeFiles) {
     if (!resolved) continue;
     checkedLinks += 1;
     const where = `${rel}:${line}`;
-    if (resolved.rel === "docs/archive" || resolved.rel.startsWith(ARCHIVE_PREFIX)) {
-      errors.push(`${where}: 活动文档不得链接归档区 (${target})`);
+    if (archived(resolved.rel) || under(resolved.rel, "output")) {
+      errors.push(`${where}: 活动文档不得链接归档或临时产物 (${target})`);
       continue;
     }
     if (!fs.existsSync(resolved.abs)) {
@@ -154,7 +170,7 @@ if (!fs.existsSync(readmePath)) {
     const resolved = resolveLocal(readmePath, target);
     if (resolved) registered.add(resolved.rel);
   }
-  const mustRegister = [];
+  const mustRegister = ["DESIGN.md", ...productDocs, ...designDocs];
   for (const entry of fs.readdirSync(path.join(ROOT, "docs"), { withFileTypes: true })) {
     if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "README.md") {
       mustRegister.push(`docs/${entry.name}`);
@@ -190,7 +206,8 @@ for (const [rel, max] of Object.entries(LIMITS)) {
   sizeReport.push(`${rel} ${count}/${max} 行`);
   if (count > max) errors.push(`${rel}: ${count} 行，超过上限 ${max} 行`);
 }
-const authorityDocs = new Set(["DESIGN.md", ".project-control/active-contract.md"]);
+const authorityDocs = new Set([...productDocs, ...designDocs, "docs/design/assistant-composer-scope.md",
+  ...activeFiles.filter(rel => under(rel, "docs/specs/active")), "DESIGN.md", ".project-control/active-contract.md"]);
 for (const entry of fs.readdirSync(path.join(ROOT, "docs"), { withFileTypes: true })) {
   if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "README.md") {
     authorityDocs.add(`docs/${entry.name}`);
@@ -234,7 +251,7 @@ if (errors.length > 0) {
   console.log("[check-docs] 检查通过 ✓");
   console.log(`  活动 Markdown: ${activeFiles.length} 个（归档区 ${archiveFiles.length} 个已排除校验）`);
   console.log(`  相对链接/锚点: ${checkedLinks} 条链接全部存在；${checkedAnchors} 处章节/显式锚点全部可解析`);
-  console.log(`  归档隔离: 通过（无活动文档链接 docs/archive/）`);
+  console.log(`  归档隔离: 通过（活动文档未链接归档或临时产物）`);
   console.log(`  docs/README.md 登记: 通过`);
   console.log(`  体积阈值: 通过（${sizeReport.join("；")}）`);
   console.log(`  .env 入库检查: 通过（${tracked.length} 个已跟踪文件中无真实 .env）`);

@@ -2,7 +2,7 @@
 
 接入目标为电脑上的曜核软件与 Flutter 手机 App 在同一局域网连接；不依赖蓝牙配网或实体机箱屏幕。
 
-本文件提供两端代码入口与联调检查范围，不另定义产品、安全或API协议。产品范围见[产品需求](../../docs/product-requirements.md#11-版本交付边界)，账号和空间约束见[认证边界](../../docs/auth-workspace-boundary.md#9-主账号邀请与共享授权)，正式连接、传输与信任协议由[架构§5.1.1](../../docs/system-architecture.md#511-手机联动的共同接收与回读)拥有，跨端接受点见[手机联动 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138)。
+本文件提供两端代码入口与联调检查范围，不另定义产品、安全或API协议。产品范围见[产品需求](../../PRD.md#11-版本交付边界)，账号和空间约束见[认证边界](../../docs/auth-workspace-boundary.md#9-主账号邀请与共享授权)，正式连接、传输与信任协议由[架构§5.1.1](../../docs/system-architecture.md#511-手机联动的共同接收与回读)拥有，跨端接受点见[手机联动 #138](https://github.com/weitongxucc-dev/ai-video-diary-agent-studio/issues/138)。
 
 ## 代码接线与联调入口
 

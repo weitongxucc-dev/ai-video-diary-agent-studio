@@ -1,0 +1,5 @@
+# Preserve snapshot checksums across platforms.
+* text=auto eol=lf
+*.jpg -text
+*.png -text
+*.webm -text

@@ -71,6 +71,21 @@
   --space-md: var(--space-3);
   --space-lg: var(--space-4);
   --control-height: var(--space-6);
+  /* 密集工具栏仍留出单独的点击区，图标光学尺寸不随文字换行。 */
+  --control-height-compact: 28px;
+  --control-icon-size: 16px;
+  /* 图文比相邻按钮更紧，主操作两侧留白避免文字挤压边缘。 */
+  --control-gap: 6px;
+  --button-inset: 10px;
+  /* 分段选择保留选中底色的内沿，菜单行和提示比浮面更紧。 */
+  --segment-inset: 3px;
+  --radius-inset: 6px;
+  --tooltip-padding: 6px 9px;
+  --shadow-tooltip: 0 3px 10px #0002;
+  /* 状态切换短于一次连续操作，指针移出时提示先消失。 */
+  --motion-control: 140ms;
+  --motion-hint: 100ms;
+  --ease-control: ease;
   /* 过程事件按数字对齐，避免用量更新引起宽度跳动。 */
   --numeric-variant: tabular-nums;
   --font-size-body: 13px;

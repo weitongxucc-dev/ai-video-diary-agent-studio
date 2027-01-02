@@ -11,7 +11,7 @@
 ## 波次与交付
 
 - 重构冲刺（2026-12-22 ～ 2026-12-24）的 Wave 0、Wave 1、Wave 2A 均已验收合并；历史排期、独占写入范围与验收记录已随旧合同归档，不再作为当前依据。
-- 后续迭代以 `docs/specs/active/` 中在途施工单为准；设备与平台交付范围见[产品需求](../docs/product-requirements.md)与[系统架构](../docs/system-architecture.md)。
+- 后续迭代以 `docs/specs/active/` 中在途施工单为准；产品阶段和各端验收顺序由[产品总纲](../PRD.md#10-三阶段交付)定义，平台要求见[系统架构](../docs/system-architecture.md#3121-内存压力任务预算与平台适配)。阶段目标不解除下列冻结，也不自动授权开工。
 
 ## 冻结与变更
 
