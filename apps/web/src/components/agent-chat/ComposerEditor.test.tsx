@@ -1,16 +1,53 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { expect, it, vi } from "vitest";
-import type { EditorView } from "prosemirror-view";
+import { EditorView } from "prosemirror-view";
+import { EditorState, TextSelection } from "prosemirror-state";
 import { undo, redo } from "prosemirror-history";
 import { ComposerEditor, insertObject } from "./ComposerEditor";
 import type { SelectedAssistantReference } from "@/lib/assistant-reference";
-import { serializeDocument } from "./content";
+import { createDocument, serializeDocument } from "./content";
 import { ModeRail } from "./ModeRail";
 
 const first = { kind: "material", label: "远景", selection: { scope: "asset", asset_id: "a" } } as const;
 const second = { kind: "material", label: "近景", selection: { scope: "asset", asset_id: "b" } } as const;
 const noop = () => {};
+
+it.each([
+  { text: "", anchor: 0, head: 0, before: "", after: "" },
+  { text: "开场保留", anchor: 0, head: 0, before: "", after: "开场保留" },
+  { text: "开场保留", anchor: 0, head: 2, before: "", after: "开场保留" },
+  { text: "开场保留", anchor: 2, head: 0, before: "", after: "开场保留" },
+  { text: "@开场保留", anchor: 1, head: 1, before: "", after: "开场保留" },
+  { text: "把换掉", anchor: 1, head: 1, before: "把", after: "换掉" },
+  { text: "把@换掉", anchor: 2, head: 2, before: "把", after: "换掉" },
+])("inserts an atomic object into '$text' at $anchor → $head, consuming only the trigger", ({
+  text, anchor, head, before, after,
+}) => {
+  const doc = createDocument([{ type: "text", text }], []);
+  const state = EditorState.create({ doc, selection: TextSelection.create(doc, anchor, head) });
+  const editor = new EditorView(null, { state });
+  try {
+    insertObject(editor, first);
+    const result = editor.state.doc;
+    expect(result.nodeAt(before.length)?.type.name).toBe("reference");
+    expect(result.nodeAt(before.length)?.attrs.item).toEqual(first);
+    expect(serializeDocument(result, [first])).toMatchObject({
+      message: before + first.label + after,
+      content_parts: [
+        ...(before ? [{ type: "text", text: before }] : []),
+        { type: "reference", ref_index: 0 },
+        ...(after ? [{ type: "text", text: after }] : []),
+      ],
+      invalid: false,
+    });
+    expect(editor.state.selection.empty).toBe(true);
+    expect(editor.state.selection.from).toBe(before.length + 1);
+  } finally {
+    editor.destroy();
+  }
+});
+
 it("undo and redo keep both atomic words, multiline paste and active references together", () => {
   let editor: EditorView;
   const onKey = vi.fn(),

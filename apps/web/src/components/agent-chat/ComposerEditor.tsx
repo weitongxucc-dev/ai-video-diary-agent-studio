@@ -35,11 +35,14 @@ type Props = {
 
 export function insertObject(view: EditorView, item: Reference) {
   const { state } = view;
-  const { from, to } = state.selection;
-  const start = from && state.doc.textBetween(from - 1, from) === "@" ? from - 1 : from;
+  // The document contains inline nodes directly, so position zero is a valid
+  // insertion point. Consume only the trigger, never the selected draft text.
+  const { from } = state.selection;
+  const start = from > 0 && state.doc.textBetween(from - 1, from) === "@" ? from - 1 : from;
+  const reference = schema.node("reference", { item });
   const tr = closeHistory(state.tr).setMeta("picked", true);
-  if (start === 0) tr.delete(start, to);
-  else tr.replaceWith(start, to, schema.node("reference", { item }));
+  tr.replaceWith(start, from, reference);
+  tr.setSelection(TextSelection.create(tr.doc, start + reference.nodeSize));
   view.dispatch(tr);
   view.focus();
 }

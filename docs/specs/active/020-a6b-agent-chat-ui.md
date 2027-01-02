@@ -82,45 +82,46 @@
 - [x] ProseMirror 行内引用、中文 IME 合成保护、撤销重做、顶部 `+N` 折叠、失效项拦截与 `content_parts` 序列化均已通过测试。
 - [x] 317–600px 单行工具栏布局、三档模式滑轨、模型与容量浮层、浅深主题均对照 `DESIGN.md` 与 A6 基准实现。
 - [x] 「仅预览」提交（传 `execution_mode: "preview_only"`）、`final_answer` 自动折叠前置成功过程一次（手动展开保原位）、复制排除过程、排队列表与查找返回均已验证。
-- [ ] `lint:web`（0 error）、`test:design-system`、`test:web-contract`、相关 Vitest 单测与 `build:web` 全部通过。
+- [x] `lint:web`（0 error）、`test:design-system`、`test:web-contract`、相关 Vitest 单测与 `build:web` 全部通过。
 - [x] 未越界修改非授权文件；如实列出未验证项（真实在线模型/真机 IME/桌面打包态/跨引擎视觉走查）。
 
 ## 完工证据栏（按 6 级证据链如实填写）
 
 填写规则：逐级标记，证据不足时留空并说明原因；任何一项通过不能推定下一项通过。
 
-- [x] `STATIC_WIRING_CONFIRMED`　作品面板按工作区、成员、作品和会话恢复编辑器，发送时由会话与请求双标识绑定内容，任务、素材和排队请求复用原有提交路径。流式和历史事件只认显式布尔阶段标记。候选使用原有预览媒体、复核采用及宿主撤销入口。
+- [x] `STATIC_WIRING_CONFIRMED`　作品面板按工作区、成员、作品和会话恢复编辑器，发送时由会话与请求双标识绑定内容，任务、素材和排队请求复用原有提交路径。流式和历史事件只认显式布尔阶段标记。候选使用原有预览媒体、复核采用及宿主撤销入口。收尾修复让句首和句中的插入走同一笔编辑事务，引用占一个文档位置，光标落在引用之后。
 - [ ] `RUNTIME_CALL_CONFIRMED`　未验证真实服务调用。Vitest 覆盖前端请求体、跨请求隔离和模拟流式响应，未联调 019 的接收、回传和预览只读保护。
-- [ ] `REAL_INTERACTION_CONFIRMED`　未验证正式工作台、真机中文输入法、麦克风与读屏。仅在隔离组件中检查几何与键盘，浅深色整屏走查待主控执行。
+- [ ] `REAL_INTERACTION_CONFIRMED`　工作台测试在 jsdom 中运行。正式客户端、真机中文输入法、麦克风与读屏未验证。隔离组件只检查了几何与键盘，跨引擎复审及整屏视觉走查待主控执行。
 - [ ] `PERSISTED_EFFECT_CONFIRMED`　未验证真实草稿跨重启、队列回读、权限变化、旧版回查与采用后撤销。句中位置只在当前浏览器会话缓存，对象须与宿主回读的身份和版本一致，历史行内位置依赖后端回传。
 - [ ] `REAL_OUTPUT_CONFIRMED`　未连接真实媒体生成服务，未核验播放、导出及成片。
-- [ ] `END_TO_END_ACCEPTED`　未验收。在线模型、费用、打包态、跨平台真机与跨引擎视觉走查均待后续核验。
+- [ ] `END_TO_END_ACCEPTED`　未验收。真实在线模型、费用、桌面打包态、跨平台真机与跨引擎视觉走查均待后续核验。
 
 ### 补充放行与交接
 
 - 实际派工基线为 `origin/main@9f64f19c`，分支 `weitongxucc-dev/020-a6b-chat-ui`。黄灯申请 `msg_c958648e40ab` 经 `msg_d752846211a1` 批准，仅在 `apps/web/src/lib/api/creation-transport.ts` 重建两种文本事件时透传布尔 `final_answer`，对应测试为 `apps/web/src/lib/api/__tests__/creation-transport-final.test.ts`。
+- 主理人已于 `7765a569` 补充放行 `apps/web/src/components/__tests__/CreationTaskWorkspace.test.tsx` 对话输入迁移，以及 `apps/web/src/components/agent-chat/ComposerEditor.tsx` 的 `insertObject` 修复与同目录 `ComposerEditor.test.tsx` 回归用例。收尾从本分支 `ae5d7df6` 开始，未合并主分支。
+- 工作台测试等待成员与会话就绪后的可编辑节点，通过粘贴事件录入，替换已有草稿时先全选，按完整文本核对结果。独立入口保留原生输入框及原值断言。未移除业务用例、变更超时或改动宿主。
 - 未修改 `CreationTaskWorkspace.tsx`。面板提供 `productionMode`、`onProductionModeChange` 与 `onOpenTurnTrace`，缺少宿主时由对话栏保留本作品模式、打开本轮轨迹。剪辑视图接管与外部轨迹定位留给下波接线。附件服从原有宿主权限，作品对话仅可选已有资料。追问仅使用可选的 `follow_up_questions`，缺数据时不生成。
 - 以上清单的勾选仅表示前端接线、组件及模拟契约检查。基准原件完整性校验 50 项通过。隔离 Chrome 组件使用正式工具栏、编辑器与测试目录和容量数据，浅深两种主题、空闲和运行两种状态逐像素测量 317–600 px，共 1,136 组，未发现按钮跨行或水平溢出。实测三档键盘选择、换行及撤销重做，未据此判定整屏视觉通过。
 
 ### 验证命令与结果
 
+前一轮冻结安装、原型原件校验（50 项）和相关 11 个测试文件（529 项）通过。以下单列本轮收尾，未使用临时配置、过滤器或内存转换。
+
 ```bash
-corepack pnpm install --frozen-lockfile
-sh docs/design/agent-chat/replay-a6.sh --check
+corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTaskWorkspace.test.tsx
+corepack pnpm --dir apps/web exec vitest run src/components/__tests__/AssistantConversationPanel.test.tsx
+corepack pnpm --dir apps/web exec vitest run src/components/agent-chat
 corepack pnpm run lint:web
 corepack pnpm run test:design-system
 corepack pnpm run test:web-contract
-corepack pnpm --dir apps/web exec vitest run --no-file-parallelism src/components/agent-chat src/lib/api/__tests__/creation-transport-final.test.ts src/components/__tests__/{AssistantConversationPanel,TaskLlmConnectionPicker,HomeCommandComposer,ReferencePicker,useAssistantConversationReadRaces,AssistantSendControl}.test.tsx
-corepack pnpm --dir apps/web exec vitest run src/components/__tests__/CreationTaskWorkspace.test.tsx -t "refreshes task dialogue access|keeps the real shell proposal"
 corepack pnpm run build:web
 corepack pnpm run check:docs
 ```
 
-冻结安装、设计契约及每文件样式预算、Web 契约和生产构建通过。ESLint 为 0 错误、65 警告。
-上列 11 个测试文件串行运行，529 项通过，未调整超时。首次与构建并行运行时一个用例超时并影响同组后续用例。文档校验通过。
-
-### 工作台额外回归与限制
-
-- 无选区服务的嵌入入口不能核验句中对象，沿用普通文本框。作品主对话在成员及选区服务就绪后启用 ProseMirror。初测失败的 3 项对话权限用例复测通过，另 3 项提案弹窗用例通过。
-- 旧工作台测试 `keeps an unconfirmed workbench send separate from a known local edit rejection` 仍失败。它把输入写入加载时保存的旧 textarea，实际编辑器收到的草稿为空。单测文件 `apps/web/src/components/__tests__/CreationTaskWorkspace.test.tsx` 不在原白名单内。范围申请 `msg_ef7dcb11aa13` 和询问 `msg_73490dc87698` 未获明确放行，主控停止后按 `msg_16ee2c98a983` 自行裁定保留原边界，未改动该文件。
-- 仅在临时 Vitest 配置中使用内存转换，将完整工作台用例的输入定位切换到可编辑节点，改用粘贴事件及正文全等读回，保留原业务断言。16 项通过，覆盖本机编辑、校验拒绝、结果未知和持久化失败。此为诊断证据，仓库原脚本仍需迁移后重跑，未宣称全套工作台测试通过。
+- `CreationTaskWorkspace.test.tsx` 最终全量 355/355 通过，0 失败、0 跳过，用时 385.74 秒。此前两次默认环境全量分别为 347 通过、8 失败（6 超时、2 断言失败）和 350 通过、5 失败（3 超时、2 断言失败）。首轮失败的 8 项单独复查均通过。最后一次只在运行工作台测试的子进程设置 `NODE_OPTIONS='--max-semi-space-size=32 --max-old-space-size=1536'`，未调整超时或仓库配置。机器负载也有变化，默认环境稳定性仍待复核。
+- `AssistantConversationPanel.test.tsx` 全量 327/327 通过，0 失败、0 跳过。
+- `agent-chat` 共 4 个文件，15 项通过，0 失败。修复前新增 7 项中 5 项失败，修复后均通过，覆盖空稿、段首、正反向句首选区、句中插入及两处 `@` 替换。逐项核对引用节点、对象身份、正文、序列化顺序与光标位置。
+- 设计系统 2 项通过，含桌面契约和样式预算。Web 契约 2 项通过，含工作流和工作台静态检查。
+- 三组最终全量共 697 项通过，0 失败、0 跳过。jsdom 报告媒体暂停及加载方法未实现，未据此判定真实播放通过。
+- ESLint 0 错误、65 警告。Web 生产构建成功，静态页面生成 15/15。文档校验和差异空白检查通过。
