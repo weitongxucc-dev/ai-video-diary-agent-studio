@@ -213,9 +213,14 @@ def _business_event_lines(output: str, seen: set[str] | None = None):
         except json.JSONDecodeError:
             yield line
             continue
+        if event.get("type") == "message_end" and (event.get("message") or {}).get("role") == "assistant":
+            # Flush the streaming redactor before publishing a separate phase marker.
+            yield '{"type":"diary_text_end"}'
         if event.get("type") == "tool_execution_end":
             call_id = event.get("toolCallId")
-            if isinstance(call_id, str):
+            if isinstance(call_id, str) and call_id:
+                if call_id in seen:
+                    continue
                 seen.add(call_id)
             if event.get("toolName") == "codemode":
                 receipts = (event.get("result") or {}).get("details", {}).get("business_receipts", [])
@@ -375,7 +380,7 @@ def public_tool_event(event: dict, safe_text) -> dict | None:
 
 
 PUBLIC_ACTIVITY_TYPES = frozenset({
-    "agent_start", "agent_end", "text_delta", "assistant_text", "tool_start",
+    "agent_start", "agent_end", "message_end", "text_delta", "assistant_text", "tool_start",
     "tool_progress", "tool_end", "confirmation_wait", "unknown", "error",
 })
 
@@ -384,7 +389,9 @@ def public_activity_event(event: dict, safe_text) -> dict | None:
     kind = event.get("type")
     at = public_event_at(event.get("at"))
     projected = {"type": kind, **({"at": at} if at else {})}
-    if kind in {"agent_start", "agent_end"}:
+    if kind in {"agent_end", "message_end", "assistant_text"} and event.get("final_answer") is True:
+        projected["final_answer"] = True
+    if kind in {"agent_start", "agent_end", "message_end"}:
         return projected
     if kind == "assistant_text" and isinstance(event.get("text"), str):
         text = safe_text(public_assistant_text(event["text"]))
@@ -469,6 +476,11 @@ def public_history_turn(turn: dict, safe_text) -> dict:
     result_turn["assistant_text"] = safe_text(public_assistant_text(turn.get("assistant_text")))
     if isinstance(turn.get("user_message"), str):
         result_turn["user_message"] = safe_text(turn["user_message"])
+    if turn.get("content_parts"):
+        result_turn["content_parts"] = [
+            {**part, "text": safe_text(part["text"])} if part["type"] == "text" else part
+            for part in turn["content_parts"]
+        ]
     events = []
     deltas: list[dict] = []
     reasoning = PublicReasoningFilter()
@@ -541,14 +553,26 @@ class _PiStreamProjector:
     def __init__(self) -> None:
         self._calls: dict[str, tuple[int, str, str | None, str | None]] = {}
         self._next_id = 0
+        self._final_answer = False
+        self._pending: set[str] = set()
         self._saw_text_delta = False
         self._input_id = None
         self._awaiting_source_receipt = False
 
     def consume_input(self, input_id):
         self._input_id = input_id
+        self._final_answer = False
         self._awaiting_source_receipt = False
         self._saw_text_delta = False
+
+    def _is_final(self, message):
+        if (not isinstance(message, dict) or message.get("role") != "assistant"
+                or message.get("stopReason") != "stop" or self._pending):
+            return False
+        content = message.get("content") or []
+        return (not any(item.get("type") == "toolCall" for item in content)
+                and bool(public_assistant_text("".join(item["text"] for item in content
+                         if item.get("type") == "text" and isinstance(item.get("text"), str)))))
 
     def project(self, line: str) -> dict[str, object] | None:
         try:
@@ -560,10 +584,22 @@ class _PiStreamProjector:
         event_type = event.get("type")
         at = _observed_event_at(event)
         timestamp = {"at": at} if at else {}
+        if event_type in {"agent_start", "turn_start", "message_start", "tool_execution_start",
+                          "error", "diary_run_failure", "message_update"}:
+            self._final_answer = False
+        if event_type == "diary_text_end":
+            return {"type": "text_end"} if self._saw_text_delta else None
         if event_type == "agent_start":
             return {"type": "agent_start", **timestamp}
         if event_type == "agent_end":
-            return {"type": "agent_end", **timestamp} if event.get("willRetry") is not True else None
+            if event.get("willRetry") is True:
+                self._final_answer = False
+                return None
+            messages = event.get("messages")
+            if isinstance(messages, list) and messages:
+                self._final_answer = self._is_final(messages[-1])
+            final = self._final_answer and not self._pending and not self._awaiting_source_receipt
+            return {"type": "agent_end", **timestamp, **({"final_answer": True} if final else {})}
         if event_type == "diary_run_failure":
             cause = event.get("cause")
             if isinstance(cause, str) and cause in HOST_FAILURE_MESSAGES:
@@ -608,14 +644,16 @@ class _PiStreamProjector:
                 return None
             saw_delta = self._saw_text_delta
             self._saw_text_delta = False
+            self._final_answer = self._is_final(message)
+            final = {"final_answer": True} if self._final_answer else {}
             if saw_delta:
-                return {"type": "text_end"}
+                return {"type": "message_end", **timestamp, **final} if final else None
             if message.get("stopReason") in {"error", "aborted"}:
                 return None  # The host reports the final failure after retries settle.
             text = "".join(item["text"] for item in message.get("content", [])
                            if item.get("type") == "text" and isinstance(item.get("text"), str))
             if visible := public_assistant_text(text):
-                return {"type": "assistant_text", "text": visible, **timestamp}
+                return {"type": "assistant_text", "text": visible, **timestamp, **final}
             return None
         if event_type == "tool_execution_update":
             raw_id = event.get("toolCallId")
@@ -631,6 +669,10 @@ class _PiStreamProjector:
         if event_type == "tool_execution_start":
             name = event.get("toolName")
             raw_id = event.get("toolCallId")
+            if isinstance(raw_id, str) and raw_id:
+                self._pending.add(raw_id)
+                if raw_id in self._calls:
+                    return None
             if name not in _PI_TOOL_LABELS:
                 return None
             self._next_id += 1
@@ -647,6 +689,7 @@ class _PiStreamProjector:
             raw_id = event.get("toolCallId")
             name = event.get("toolName")
             call_key = raw_id if isinstance(raw_id, str) else ""
+            self._pending.discard(call_key)
             stored = self._calls.pop(call_key, None)
             if stored:
                 tool_id, name, target, command = stored

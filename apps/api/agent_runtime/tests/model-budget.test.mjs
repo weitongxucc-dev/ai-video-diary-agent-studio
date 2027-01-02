@@ -132,6 +132,7 @@ test("Pi waits before initial and rate-limit retry transport and emits raw usage
   assert.deepEqual(run.requests, []);
   assert.deepEqual(attempts(run.events), []);
   assert.equal(first.context_window, 16384);
+  assert.ok(first.estimated_input > 0 && first.estimated_input < first.context_window);
   assert.equal(first.max_output, 730);
   assert.deepEqual(Object.keys(first.attempt).sort(), ["connection", "id", "model", "provider", "retry_of"]);
   run.decide(first, true);

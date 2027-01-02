@@ -2874,7 +2874,35 @@ class AssistantConversationDraftRestoreRequest(BaseModel):
     expected_draft_version: int = Field(ge=0)
 
 
-class AssistantConversationTurnResponse(BaseModel):
+class AssistantTextPart(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    type: Literal["text"]
+    text: str = Field(max_length=4000)
+
+
+class AssistantReferencePart(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    type: Literal["reference"]
+    ref_index: int = Field(ge=0, lt=32)
+
+
+AssistantContentPart = Annotated[AssistantTextPart | AssistantReferencePart, Field(discriminator="type")]
+
+
+class AssistantMessageOptions(BaseModel):
+    execution_mode: Literal["normal", "preview_only"] = "normal"
+    content_parts: list[AssistantContentPart] | None = Field(default=None, max_length=4000)
+
+    @field_validator("content_parts")
+    @classmethod
+    def bounded_text(cls, parts):
+        if parts and sum(len(part.text) for part in parts if part.type == "text") > 4000:
+            raise ValueError("请缩短本次要求后再发送。")
+        return parts
+
+
+class AssistantConversationTurnResponse(AssistantMessageOptions):
+    selected_references: list[AssistantSavedReferenceItem] = Field(default_factory=list)
     id: UUID
     sequence: int
     user_message: str
@@ -2936,7 +2964,7 @@ class AssistantConversationStopRequest(BaseModel):
     turn_id: UUID
 
 
-class AssistantConversationInputRequest(BaseModel):
+class AssistantConversationInputRequest(AssistantMessageOptions):
     model_config = ConfigDict(extra="forbid")
 
     client_request_id: UUID
@@ -2981,7 +3009,7 @@ class TaskLlmConnectionSelection(BaseModel):
         return self
 
 
-class CreationTaskAssistantTurnRequest(BaseModel):
+class CreationTaskAssistantTurnRequest(AssistantMessageOptions):
     model_config = ConfigDict(extra="forbid")
 
     conversation_id: UUID
@@ -3603,7 +3631,7 @@ class AssistantStreamEvent(BaseModel):
     """UI-safe projection of Pi text/tool events and the existing final response."""
 
     type: Literal[
-        "turn_started", "turn_status", "agent_run_attached", "agent_start", "agent_end",
+        "turn_started", "turn_status", "agent_run_attached", "agent_start", "agent_end", "message_end",
         "text_delta", "assistant_text", "tool_start", "tool_progress", "tool_end",
         "confirmation_wait", "unknown", "workspace_saved", "result", "error"
     ]
@@ -3611,6 +3639,7 @@ class AssistantStreamEvent(BaseModel):
     agent_run_id: str | None = Field(default=None, min_length=1, max_length=256)
     turn_state: Literal["running", "completed", "failed", "stopped"] | None = None
     draft_version: int | None = Field(default=None, ge=0)
+    final_answer: Literal[True] | None = None
     delta: str | None = None
     text: str | None = None
     progress: float | None = Field(default=None, ge=0, le=1)

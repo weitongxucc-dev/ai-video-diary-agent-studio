@@ -22,10 +22,12 @@ from fastapi.encoders import jsonable_encoder
 from app.assistant import turn_admission_use_case as admission
 from app.assistant import task_turn_use_case as task
 from app.assistant.turn_control import AssistantProcessReleaseError
+from app.assistant.material_reads import MATERIAL_READ_OPERATIONS
 from app.assistant.task_business_adapter import TaskBusinessAdapter
 from app.creation.native_task_operations import NativeOperationHandler
 from app.assistant.input_delivery import AssistantInputDelivery
-from app.assistant.inputs import AssistantInputConflict, answer_progress, is_progress_question
+from app.assistant.inputs import AssistantInputConflict, answer_progress, is_progress_question, message_options, validate_content_parts
+from app.assistant.model_context import inline_context
 from app.assistant.projection import _safe_compaction_event
 from app.assistant.result_projection import (
     resolve_quality_continuation, resolve_segment_revision, resolve_timeline_restore,
@@ -47,6 +49,64 @@ def task_access_unavailable_detail():
         "error": "llm_device_access_unavailable", "submission_effect": "not_submitted",
         "message": "暂时无法核实访问权限，要求未发送。请稍后再试。",
     }
+
+
+def _runtime_version(version, context):
+    if context.get("execution_mode") == "preview_only":
+        return {**version, "execution_mode": "preview_only"}
+    return version
+
+
+def _verified_input(verified, context):
+    verified["frozen_context"].update(inline_context(context), execution_mode=context.get("execution_mode", "normal"))
+    return verified
+
+
+# Host operation names after transport.ts dispatch, not Pi tool names.
+# New operations require review even when their names begin with "read_".
+_PREVIEW_OPERATIONS = MATERIAL_READ_OPERATIONS | {
+    "read_task_workspace", "read_creator_memory", "read_agent_run_trace", "read_task_command",
+    "read_assistant_script_context", "read_selected_knowledge", "read_script_sections",
+    "read_script_window_request", "search_creation_candidates", "read_creation_candidate",
+    "read_narration_segments", "read_narration_segment_context", "read_narration_segment_sources",
+    "read_narration_revision", "read_narration_voice_request", "build_compact_speech_document",
+    "read_audio_resource_history", "read_audio_resource_request", "read_segment_visual_decision",
+    "read_video_templates", "read_visual_template", "read_media_script_capabilities",
+    "read_media_script_tool_capabilities", "read_task_media_job", "read_task_media_jobs",
+    "read_task_edit_capabilities", "read_task_edit_request", "read_edit_control_context",
+    "read_timeline_history", "read_timeline_restore_request", "preview_task_edit", "preview_edit_selection",
+    "read_execution_capabilities", "read_creation_execution", "read_creation_execution_preview",
+    "read_device_preparation", "read_task_quality_check", "read_task_quality_continuation",
+    "read_task_observations", "read_task_observation_request",
+    # The repository restricts this receipt to query, clarification or candidate.
+    "record_input_understanding",
+}
+
+
+def task_operation_allowed(repository, binding, operation):
+    # Re-read the active receipt, never trust mode or authority supplied by a tool.
+    try:
+        origin = repository.task_turn_source(binding["turn_id"], binding["workspace_id"],
+                                             binding["member_id"], binding["task_id"])
+    except (KeyError, ValueError):
+        return False
+    if (origin["conversation_id"] != binding["conversation_id"]
+            or origin.get("input_id") != binding.get("input_id")):
+        return False
+    if origin["context"].get("execution_mode", "normal") == "normal":
+        return True
+    return operation in _PREVIEW_OPERATIONS
+
+
+def _guard_operations(repository, handler):
+    def checked(operation, arguments, **options):
+        if not task_operation_allowed(repository, options["source_binding"], operation):
+            return {"ok": False, "failure": {"status_code": 403, "submission_effect": "not_submitted",
+                    "reason": "当前输入未授权这项操作，请检查预览模式和当前选择。"}}
+        return handler(operation, arguments, **options)
+    if hasattr(handler, "cancel"):
+        checked.cancel = handler.cancel
+    return checked
 
 
 class TaskTurnHTTPAdapter:
@@ -180,7 +240,8 @@ class TaskTurnHTTPAdapter:
             turn_id, reply = answer_progress(self._conversations_for(), self._read_task_progress, request,
                 conversation=conversation, task_id=task_id, request_id=str(payload.client_request_id),
                 message=message, stage=payload.context_stage, draft_version=payload.expected_draft_version,
-                reference_version=reference_version, reference=conversation['selected_reference'])
+                reference_version=reference_version, reference=conversation['selected_reference'],
+                options=message_options(payload.execution_mode, payload.model_dump()["content_parts"]))
         except AssistantInputConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         except KeyError as exc:
@@ -243,6 +304,7 @@ class TaskTurnHTTPAdapter:
                 except HTTPException as exc:
                     message = exc.detail.get('message') if isinstance(exc.detail, dict) else exc.detail
                     raise ValueError(message) from exc
+                return _verified_input(verified, item["request_context"])
             return verified
 
         return AssistantInputDelivery(self._conversations_for(), conversation_id=conversation_id,
@@ -257,6 +319,16 @@ class TaskTurnHTTPAdapter:
 
     def task_turn(self, task_id: str, request: Request,
                   payload: CreationTaskAssistantTurnRequest) -> CreationTaskAssistantTurnResponse:
+        if payload.content_parts is not None:
+            workspace_id, member_id, chat = self._conversation_owner(request, str(payload.conversation_id))
+            prior = self._conversations_for().request_context(
+                str(payload.client_request_id), str(payload.conversation_id), workspace_id, member_id)
+            reference = (prior or chat).get("selected_reference") if payload.expected_reference_version is not None else None
+            try:
+                validate_content_parts(payload.model_dump()["content_parts"], reference,
+                                       lambda text: self._clean_text(text, workspace_id))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         if "text/event-stream" in request.headers.get("accept", "").lower():
             workspace_id = self._workspace_for(request)
             return self._stream_for().response(
@@ -460,16 +532,28 @@ class TaskTurnHTTPAdapter:
                 if safe is not None:
                     self._conversations_for().append_event(stage.turn_id, safe)
 
+        repository = self._conversations_for()
+        context = repository.consumed_turn_request_context(
+            stage.turn_id, stage.conversation_id, stage.workspace_id, stage.member_id)
+        delivery = self.input_delivery(request, stage.conversation_id, stage.turn_id)
+
+        def checkpoint(phase, input_id=None, mode=None):
+            if phase == "authorize_write":
+                return isinstance(mode, str) and task_operation_allowed(
+                    repository, {**native_binding, "input_id": input_id}, mode)
+            return delivery(phase, input_id, mode)
+
         native_actor = self._request_actor(request, stage.workspace_id)
         native_binding = {'workspace_id':stage.workspace_id, 'member_id':stage.member_id,
             'task_id':stage.task_id, 'conversation_id':stage.conversation_id,
             'turn_id':stage.turn_id, 'input_id':None, 'task_version':stage.task_version}
-        native_handler = self._native_handler(native_actor, native_binding) if native_actor is not None else None
+        native_handler = (_guard_operations(repository, self._native_handler(native_actor, native_binding))
+                          if native_actor is not None else None)
         listening = (request.app.state.workspace_save_notifications.listen(
             stage.workspace_id, stage.member_id, stage.task_id, stage.turn_id, on_event)
             if on_event is not None else nullcontext())
         settings = stage.settings
-        references = self.frozen_references(request, stage.conversation_id, stage.turn_id)
+        references = (context.get("target_snapshot") or {}).get("selected_references", [])
         inline_knowledge = self._read_inline_knowledge(request, settings, references)
         with listening:
             return self._run_task(settings,
@@ -481,11 +565,11 @@ class TaskTurnHTTPAdapter:
                 playhead_ms=stage.playhead_ms,
                 authorization=request.headers.get('authorization'), cookie=request.headers.get('cookie'),
                 on_event=record_event, turn_id=stage.turn_id,
-                native_handler=native_handler, source_binding=native_binding,
+                native_handler=native_handler, source_binding={**native_binding, **inline_context(context)},
                 selected_references=references, inline_knowledge=inline_knowledge,
-                input_handler=self.input_delivery(request, stage.conversation_id, stage.turn_id),
+                input_handler=checkpoint,
                 profile_reference=stage.profile_reference, knowledge_reference=stage.knowledge_reference,
-                task_version=stage.task_version, material_selection=stage.material_selection)
+                task_version=_runtime_version(stage.task_version, context), material_selection=stage.material_selection)
 
     def _answer(self, stage, request, on_event, response_model):
         if isinstance(stage, admission.ReadWorkspace):
@@ -564,16 +648,20 @@ class TaskTurnHTTPAdapter:
                     self._goal_settings(goal)
                 except AssistantUnavailable as exc:
                     raise ValueError(str(exc)) from exc
-                return consume(item, **options)
+                return _verified_input(consume(item, **options), item["request_context"])
 
             delivery.consume = consume_bound_input
+            context = stage.request_context
+            repository = self._conversations_for()
             return self._run_task(settings, workspace_id=goal['workspace_id'],
                 caller_user_id=goal['member_id'], task_id=goal['task_id'], conversation_id=goal['conversation_id'],
                 message=stage.message, stage=stage.stage, selected_refs=stage.selected_refs,
                 playhead_ms=stage.playhead_ms, on_event=stage.on_event, turn_id=stage.turn_id,
-                business_handler=host, native_handler=native, source_binding=stage.binding,
+                business_handler=_guard_operations(repository, host), native_handler=_guard_operations(repository, native),
+                source_binding={**stage.binding, **inline_context(context)},
                 input_handler=delivery, profile_reference=stage.facts.get('profile_reference'),
-                knowledge_reference=stage.facts.get('knowledge_reference'), task_version=stage.task_version,
+                knowledge_reference=stage.facts.get('knowledge_reference'),
+                task_version=_runtime_version(stage.task_version, context),
                 material_selection=None, selected_references=stage.task_version.get('selected_references', []),
                 continuation_context=jsonable_encoder(stage.continuation_context))
         if isinstance(stage, task.ReadSettings):

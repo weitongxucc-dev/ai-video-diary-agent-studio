@@ -357,3 +357,38 @@ def test_cancelled_or_interrupted_input_cannot_be_inherited_by_a_later_claim(rep
     assert repo.project_business_result(claim["turn_id"], "w", "m", event, response_patch={}, message="旧结果保留。")
     candidates = [item for item in repo.goal_event_candidates() if item["root"]["goal"]["task_id"] == "cn"]
     assert not candidates or repo.claim_goal_event(candidates[0], VERSION, max_rounds=6) is None
+
+
+def test_preview_cannot_escalate_or_submit_and_new_normal_input_is_independent(repo):
+    from app.assistant.inputs import AssistantInputConflict
+
+    from app.assistant.task_turn_routes import task_operation_allowed
+
+    chat = repo.create("w", "m", "task", "t")
+    context = dict(kind="task", task_id="t", target_snapshot=VERSION)
+    preview = dict(context, execution_mode="preview_only")
+    turn = human_turn(repo, chat, "直接换掉", preview)
+    scope = (turn["id"], "w", "m", "t")
+    binding = dict(turn_id=turn["id"], task_id="t", conversation_id=chat["id"], workspace_id="w", member_id="m")
+    for operation in ("apply_task_edit", "restore_timeline", "submit_task_command", "save_assistant_script_draft",
+                      "start_creation_execution", "confirm_creation_task_topic", "discard_edit_proposal"):
+        assert not task_operation_allowed(repo, binding, operation)
+    for operation in ("read_task_workspace", "preview_task_edit", "preview_edit_selection"):
+        assert task_operation_allowed(repo, binding, operation)
+    assert repo.task_turn_source(*scope)["context"]["execution_mode"] == "preview_only"
+    with pytest.raises(ValueError):
+        repo.task_execution_source(*scope)
+    with pytest.raises(AssistantInputConflict):
+        repo.record_input_understanding(chat["id"], "w", "m", turn["id"], None,
+            kind="adoption", summary="直接换掉", target_refs=[])
+    normal_id, _ = additional_input(repo, chat, turn["id"], context=context, understood=True)
+    assert repo.task_execution_source(*scope, input_id=normal_id)["input_id"] == normal_id
+    assert not task_operation_allowed(repo, binding, "apply_task_edit")
+    assert task_operation_allowed(repo, dict(binding, input_id=normal_id), "apply_task_edit")
+    parts = [{"type": "text", "text": "直接换掉"}]
+    preview_id, _ = additional_input(repo, chat, turn["id"], context=dict(preview, content_parts=parts), message="直接换掉")
+    with pytest.raises(ValueError):
+        repo.task_execution_source(*scope, input_id=preview_id)
+    reopened = ConversationRepository(repo.database_path)
+    item = reopened.list_inputs(chat["id"], "w", "m")[-1]
+    assert item["content_parts"] == parts and item["execution_mode"] == "preview_only"

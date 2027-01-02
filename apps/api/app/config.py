@@ -55,15 +55,13 @@ def _build_default_llm_goal_budget() -> str:
     rates = pi_model_catalog.default_budget_rates(snapshot=pi_model_catalog.snapshot_from_entries(entries))
     return json.dumps({
         "currency": "USD",
-        "limit_micros": 5_000_000,
-        "limit_tokens": 1_500_000,
         "rates": rates,
     }, separators=(",", ":"))
 
 
 @lru_cache(maxsize=1)
 def default_llm_goal_budget() -> str:
-    """The built-in budget policy, lazily generated from the pinned Pi cost
+    """Rates only, without a product spending cap. Lazily generated from the pinned Pi cost
     snapshot so importing settings never runs the Pi host or triggers the
     runtime-catalog import cycle."""
     return _build_default_llm_goal_budget()

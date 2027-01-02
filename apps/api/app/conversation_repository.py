@@ -338,6 +338,8 @@ class ConversationRepository:
 
     def usage_turns(self, workspace_id, member_id, start=None, end=None, include_without_usage=False, *, conversation_id=None):
         """Read a reporting period or one conversation's lifetime in a single snapshot."""
+        from app.assistant.model_budget import LEDGER_MAX
+
         if conversation_id is not None:
             predicate, params = 'c.id=?', (conversation_id,)
         elif start is not None and end is not None:
@@ -359,7 +361,8 @@ class ConversationRepository:
                            'limit_tokens',b.limit_tokens,'reserved_tokens',b.reserved_tokens,'accounted_tokens',b.accounted_tokens,
                            'soft_warning',json(CASE WHEN b.soft_warning THEN 'true' ELSE 'false' END),
                            'inconsistent',json(CASE WHEN b.inconsistent THEN 'true' ELSE 'false' END)))
-                        FROM assistant_model_reservations b WHERE b.turn_id=t.id) budgets,
+                        FROM assistant_model_reservations b WHERE b.turn_id=t.id
+                          AND (b.limit_micros<>? OR b.limit_tokens<>?)) budgets,
                        t.status turn_status,
                        (c.scope_kind='task' AND t.status='completed'
                          AND json_extract(t.result_json,'$.kind')='task_turn'
@@ -520,7 +523,7 @@ class ConversationRepository:
                   AND (json_type(t.result_json,'$.model_attempts')='array'
                        OR json_type(t.result_json,'$.usage_status')='text' OR ?)
                   AND """ + predicate + " ORDER BY t.created_at DESC, t.id",
-                (workspace_id, member_id, include_without_usage, *params))
+                (LEDGER_MAX, LEDGER_MAX, workspace_id, member_id, include_without_usage, *params))
             turns = [dict(row) for row in rows]
             self._prefer_execution_locators(conn, {row["turn_id"]: row for row in turns if row["reply_only"]})
             return turns
@@ -836,6 +839,9 @@ class ConversationRepository:
             if row is None or row['status']!='running':
                 raise AssistantInputConflict("输入理解不属于当前运行回合")
             events=json.loads(row['events_json'])
+            receipt = conn.execute("SELECT request_context_json FROM assistant_conversation_request_receipts "
+                                   "WHERE turn_id=? AND outcome='consumed'", (turn_id,)).fetchone()
+            context = json.loads(receipt[0]) if receipt else {}
             understanding={'kind':kind,'summary':summary,'target_refs':target_refs}
             if input_id is None:
                 previous=next((e for e in events if e.get('type')=='assistant_input_understanding'),None)
@@ -845,9 +851,7 @@ class ConversationRepository:
                 if previous is None:
                     events.append(event)
             else:
-                origin=self._task_turn_source(conn,turn_id,workspace_id,member_id,
-                    json.loads(conn.execute("SELECT request_context_json FROM assistant_conversation_request_receipts "
-                        "WHERE turn_id=? AND outcome='consumed'",(turn_id,)).fetchone()[0])['task_id'])
+                origin=self._task_turn_source(conn,turn_id,workspace_id,member_id,context['task_id'])
                 if origin.get('input_id')!=input_id:
                     raise AssistantInputConflict('输入理解不能改绑原输入')
                 owner_turn=origin.get('input_turn_id',turn_id)
@@ -859,7 +863,10 @@ class ConversationRepository:
                     raise AssistantInputConflict("只记录当前已消费输入的理解")
                 if item.get('understanding') is not None and item['understanding']!=understanding:
                     raise AssistantInputConflict("此输入已有不同理解，请先核对原回执")
+                context = item["request_context"]
                 item.update(understanding=understanding,updated_at=_now())
+            if context.get("execution_mode") == "preview_only" and kind not in {"query", "clarification", "candidate"}:
+                raise AssistantInputConflict("本次只允许预览，不能直接保存或采用。")
             conn.execute("UPDATE assistant_conversation_turns SET events_json=?,updated_at=? WHERE id=?",
                 (json.dumps(events,ensure_ascii=False),_now(),owner_turn if input_id else turn_id))
             return {'input_id':input_id,**understanding,'business_effect':None}
@@ -1426,6 +1433,8 @@ class ConversationRepository:
         with self._connect() as conn:
             conn.execute("BEGIN")
             origin = self._task_turn_source(conn, turn_id, workspace_id, member_id, task_id)
+            if origin["context"].get("execution_mode") == "preview_only":
+                raise ValueError("本次只允许预览，不能提交制作。")
             if origin.get("input_id") != input_id:
                 raise ValueError("制作提交不属于当前已消费输入，不能沿旧输入执行。")
             context = json.loads(conn.execute("SELECT request_context_json FROM assistant_conversation_request_receipts "
@@ -2722,6 +2731,17 @@ class ConversationRepository:
         turns = [{**dict(row), "events": json.loads(row["events_json"]),
                   "result": json.loads(row["result_json"]) if row["result_json"] else None}
                  for row in rows]
+        if turns:
+            receipts = conn.execute("""
+                SELECT turn_id, json_extract(request_context_json,'$.execution_mode') mode,
+                       json_extract(request_context_json,'$.content_parts') parts
+                FROM assistant_conversation_request_receipts
+                WHERE outcome='consumed' AND turn_id IN (SELECT value FROM json_each(?))
+            """, (json.dumps([turn["id"] for turn in turns]),))
+            options = {row["turn_id"]: {"execution_mode": row["mode"] or "normal",
+                       "content_parts": json.loads(row["parts"]) if row["parts"] else None} for row in receipts}
+            for turn in turns:
+                turn.update(options.get(turn["id"], {}))
         cls._prefer_execution_locators(conn, {turn["id"]: turn["result"] for turn in turns})
         for turn in turns:
             result = turn["result"] or {}

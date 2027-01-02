@@ -295,7 +295,7 @@ def test_packaged_snapshot_resolution_and_lazy_budget(tmp_path, monkeypatch):
 
         assert pi_model_catalog.snapshot_path() == bundled / "pi-model-snapshot-1.10.0.json"
         budget = json.loads(_build_default_llm_goal_budget())
-        assert budget["limit_micros"] == 5_000_000 and budget["limit_tokens"] == 1_500_000
+        assert "limit_micros" not in budget and "limit_tokens" not in budget
         models = {rate["model"] for rate in budget["rates"]}
         assert "deepseek-flash" in models
         assert all(model.startswith("deepseek") for model in models)

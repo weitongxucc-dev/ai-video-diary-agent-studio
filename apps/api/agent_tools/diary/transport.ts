@@ -156,6 +156,7 @@ export class BusinessResultUnknown extends Error {
   constructor(failure: BusinessFailure) {super(failure.reason); this.businessFailure = failure;}
 }
 
+export type AuthorizeWrite = (inputId: string | null, operation: string) => Promise<boolean>;
 export type HostBusinessCall = (operation: string, arguments_: Record<string, any>, options: {
   callId: string; toolCallId?: string; signal: AbortSignal;
 }) => Promise<{ok: boolean; value?: any; failure?: any}>;
@@ -364,13 +365,14 @@ export function needsEditDirection(instruction?: string): boolean {
   return englishFeedback.test(feedback) && (!followUp || /^(?:please )?(?:make it better|fix it up)$/i.test(followUp));
 }
 
-export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, verifyTaskVersion, readCredentials, readActionSource, getSignal, getToolCallId, fetchRequest, businessCall, onFailure}: {
+export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, verifyTaskVersion, readCredentials, readActionSource, getSignal, getToolCallId, fetchRequest, businessCall, authorizeWrite, onFailure}: {
   apiBase?: string; taskId?: string; selectedTaskVersion: TaskVersion | null;
   verifyTaskVersion: (workspace: any) => void;
   readCredentials: () => {authorization?: string; cookie?: string; localMemberToken?: string};
   readActionSource?:()=>ActionSource;
   getSignal: () => AbortSignal | undefined; fetchRequest: typeof fetch;
   businessCall?: HostBusinessCall;
+  authorizeWrite?: AuthorizeWrite;
   getToolCallId?: () => string | undefined;
   onFailure?: (failure: BusinessFailure) => void;
 }) {
@@ -421,7 +423,10 @@ export function createBusinessRequest({apiBase, taskId, selectedTaskVersion, ver
           stage: 'input_understanding', submission_effect: 'not_submitted',
         }));
     }
-    const operation = businessCall ? hostOperation(path, (init?.method || 'GET').toUpperCase(), requestBody) : null;
+    const operation = businessCall || (write && authorizeWrite)
+      ? hostOperation(path, (init?.method || 'GET').toUpperCase(), requestBody) : null;
+    if (write && authorizeWrite && await authorizeWrite(readActionSource?.().inputId ?? null, operation?.operation ?? 'write') !== true)
+      return notSubmitted('input_scope_conflict', '当前输入未授权这项操作，请检查预览模式和当前选择。', 'input_understanding');
     if (operation?.operation === 'read_task_workspace' && selectedTaskVersion)
       operation.arguments.expected_task_version = {...selectedTaskVersion};
     if (businessCall && !operation) return notSubmitted('business_operation_not_supported', '该操作未接入原目标后台执行，请求未提交。', 'capability');

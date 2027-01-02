@@ -6,7 +6,7 @@ import {discoveryToolName, hasRequiredToolBinding, isInputBoundTool, projectTool
 import {createDiaryTools} from './diary/runtime.ts';
 import {readAgentContext} from './diary/trusted-context.ts';
 import type {ToolRegistrar} from './diary/contracts.ts';
-import {needsEditDirection, type HostBusinessCall} from './diary/transport.ts';
+import {needsEditDirection, type AuthorizeWrite, type HostBusinessCall} from './diary/transport.ts';
 
 export {compactTaskCodemodePrompt, createDiaryTools};
 
@@ -21,13 +21,26 @@ export async function readMediaScriptCapabilities() { return runtime().readMedia
 export async function readMediaScriptToolCapabilities() { return runtime().readMediaScriptToolCapabilities(); }
 export async function readCreatorMemoryFacts() { return runtime().readCreatorMemoryFacts(); }
 export async function readCurrentTaskFacts() { return runtime().readCurrentTaskFacts(); }
+// Some historically named previews save a script or create durable media.
+// Allow only candidate-only operations, reads and the host intent receipt.
+const previewTools = new Set([
+  'preview_typed_edit', 'preview_referenced_text_overlay', 'preview_edit_selection',
+  'record_input_understanding', 'codemode', 'tool_search', 'find_knowledge', 'find_materials',
+  'search_creation_candidates', 'search_material_library', 'build_compact_speech_document',
+  'list_media_script_tools', 'describe_media_script_tool',
+]);
+export function previewTool(name: string) {
+  return name.startsWith('read_') || previewTools.has(name);
+}
+
 /** One product tool binding per SDK session; rebind only after a verified input. */
 export function createDiaryExtension(
   environment: Record<string, string | undefined>, businessCall?: HostBusinessCall, toolNames?: ReadonlySet<string>,
-  discovery?: DiscoveryOptions,
+  discovery?: DiscoveryOptions, authorizeWrite?: AuthorizeWrite,
 ) {
   const declarations = readAgentContext(environment);
-  const initialRuntime = createDiaryTools(environment, declarations, businessCall);
+  let previewOnly = declarations.previewOnly;
+  const initialRuntime = createDiaryTools(environment, declarations, businessCall, authorizeWrite);
   const allowed = discovery ? new Set(toolNames) : undefined;
   const registered = new Set<string>();
   const onDemandTools = new Set<string>();
@@ -38,13 +51,14 @@ export function createDiaryExtension(
   const ownsSearch = () => discovery?.mode === 'tool_search' && onDemandTools.size > 0;
   const hasSearch = () => ownsSearch() && [...onDemandTools].some(name => activeTools.has(name));
   function initialActiveToolNames(names: string[]) {
+    if (previewOnly) names = names.filter(previewTool);
     if (!discovery) return names.filter(name => !onDemandTools.has(name));
     const keepNonProduct = names.filter(name => !registered.has(name) && (!ownsSearch() || name !== discoveryToolName));
     // Pi snapshots executable tools and their declarations before input
     // consumption. Keep registered input-bound direct tools in that snapshot;
     // the request projection and dispatch still use the newly verified scope.
     const direct = [...registered].filter(name => !onDemandTools.has(name)
-      && (activeTools.has(name) || inputBoundDirectTools.has(name)));
+      && (activeTools.has(name) || (!previewOnly && inputBoundDirectTools.has(name))));
     return [...keepNonProduct, ...direct, ...(ownsSearch() ? [discoveryToolName] : [])];
   }
   function registry(context: typeof declarations, register: boolean, next: Map<string, any>) {
@@ -59,7 +73,8 @@ export function createDiaryExtension(
       return (tool: any) => {
         const {name} = tool;
         if (register) registered.add(name);
-        if ((!allowed || allowed.has(name)) && (!discovery || hasRequiredToolBinding(name, context))) {
+        if ((!context.previewOnly || previewTool(name)) && (!allowed || allowed.has(name))
+            && (!discovery || hasRequiredToolBinding(name, context))) {
           next.set(name, tool);
         }
         if (!register || (allowed && !allowed.has(name))) return;
@@ -94,7 +109,8 @@ export function createDiaryExtension(
     async rebind(nextEnvironment: Record<string, string | undefined>) {
       const context = readAgentContext(nextEnvironment);
       const next = new Map<string, any>();
-      await createDiaryTools(nextEnvironment, declarations, businessCall).register(registry(context, false, next));
+      await createDiaryTools(nextEnvironment, declarations, businessCall, authorizeWrite).register(registry(context, false, next));
+      previewOnly = context.previewOnly;
       activeTools = next;
       loaded.clear();
     },
@@ -102,6 +118,7 @@ export function createDiaryExtension(
       if (!discovery) return messages;
       return projectToolDeclarations(messages, name => {
         if (name === discoveryToolName && ownsSearch()) return hasSearch();
+        if (previewOnly && !previewTool(name)) return false;
         if (!registered.has(name)) return true;
         return activeTools.has(name) && (!onDemandTools.has(name) || loaded.has(name));
       });

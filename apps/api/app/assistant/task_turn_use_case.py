@@ -13,7 +13,7 @@ from app.assistant.execution_binding import execution_locator_id
 from app.assistant.failures import AssistantUnavailable
 from app.assistant.adopted_source_delivery import adopted_source_delivery_action, continue_adopted_source
 from app.assistant.local_edit import MEDIA_EDIT_REFUSED, is_media_edit_refusal
-from app.assistant.inputs import latest_consumed_input
+from app.assistant.inputs import latest_consumed_input, message_options
 from app.assistant.model_context import final_output_continuation
 from app.assistant.section_revision_evidence import has_referenced_shot
 from app.creation.editing.edit_scope import clip_tail_blocker
@@ -182,6 +182,8 @@ class TaskTurnCommand:
     protect_manual_timeline_draft: bool = False
     use_current_editor_selection: bool = False
     llm_connection: dict | None = None
+    execution_mode: str = "normal"
+    content_parts: list[dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -453,6 +455,7 @@ class RunGoalTask:
     facts: dict
     continuation_context: dict
     on_event: object
+    request_context: dict
 
 
 class TaskAssistantTurnUseCase:
@@ -503,8 +506,10 @@ class TaskAssistantTurnUseCase:
             def on_event(event):
                 # Final media claims are published from the persisted receipt.
                 # Keep tool activity visible while provisional text is withheld.
-                if output_review and event.get('type') in {'text_delta', 'text_end', 'assistant_text'}:
+                if output_review and event.get('type') in {'text_delta', 'text_end', 'assistant_text', 'message_end'}:
                     return
+                if output_review and event.get("final_answer"):
+                    event = {key: value for key, value in event.items() if key != "final_answer"}
                 self.record_window_event(event, workspace_id=workspace_id, member_id=goal['member_id'],
                     task_id=task_id, turn_id=turn_id)
                 safe = (_safe_compaction_event(event) if event.get('type') == 'context_compaction'
@@ -518,7 +523,8 @@ class TaskAssistantTurnUseCase:
                     'input_id': goal.get('source_input_id'), 'input_turn_id': goal.get('source_input_turn_id'),
                     'task_version': fresh['task_version']}
                 delivery_action = None
-                if (goal.get('creation_adoption') or {}).get('kind') == 'source_task':
+                if (context.get('execution_mode') != 'preview_only'
+                        and (goal.get('creation_adoption') or {}).get('kind') == 'source_task'):
                     delivery_action = adopted_source_delivery_action(
                         business.production, self._conversations_for(), goal, claim['event'])
                 if delivery_action == "render_adopted":
@@ -538,7 +544,7 @@ class TaskAssistantTurnUseCase:
                      'goal_checkpoint': {key: goal[key] for key in ('target_snapshot', 'unfinished_steps', 'handled_event_ids')},
                      'completed_source_slots': goal.get('completed_source_slots', []),
                      'completed_output_checkpoint': goal.get('completed_output_checkpoint'),
-                     'unfinished_steps': goal['unfinished_steps'], 'next_checkpoint': goal.get('next_checkpoint')}, on_event))
+                     'unfinished_steps': goal['unfinished_steps'], 'next_checkpoint': goal.get('next_checkpoint')}, on_event, context))
                 on_event({'type': 'text_end'})
                 runtime_receipt = preview if isinstance(preview, dict) and preview.get('kind') == 'runtime_receipt' else None
                 claim['output_review'] = output_review
@@ -579,6 +585,7 @@ class TaskAssistantTurnUseCase:
             raise TurnRejected(status_code=422, detail='请勿在创作要求中粘贴密钥或口令。')
         request_context = {
             'kind': 'task', 'task_id': task_id, 'stage': payload.context_stage,
+            **message_options(payload.execution_mode, payload.content_parts),
             'selected_object_refs': sorted(payload.selected_object_refs), 'playhead_ms': payload.playhead_ms,
             'expected_timeline_version_id': payload.expected_timeline_version_id,
             'expected_timeline_sequence': payload.expected_timeline_sequence,

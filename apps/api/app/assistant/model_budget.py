@@ -6,15 +6,15 @@ import json
 from dataclasses import dataclass
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from app.assistant.failures import BudgetBlockReason
 from app.assistant.model_usage import TOKEN_FIELDS, public_attempts
 from app.assistant.trace import MODEL_ATTEMPT_EVIDENCE_MISSING
-from app.config import DEFAULT_LLM_BUDGET_WARNING_PERCENT, DEFAULT_LLM_GOAL_TOKENS
+from app.config import DEFAULT_LLM_BUDGET_WARNING_PERCENT, DEFAULT_LLM_GOAL_TOKENS, default_llm_goal_budget
 
-_MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
-Price = Annotated[int, Field(gt=0, le=_MAX)]
+LEDGER_MAX = (1 << 53) - 1  # Must also round-trip through the Web usage report.
+Price = Annotated[int, Field(gt=0, le=LEDGER_MAX)]
 
 # Provider-confirmed canonical response_model aliases that remain billed under
 # the requested model's conservative rate ceiling. These are billing facts:
@@ -47,12 +47,18 @@ class Rate(BaseModel):
     input_token_ceiling: Price | None = None
 
 
-class GoalBudget(BaseModel):
+class CatalogRates(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     currency: str = Field(pattern=r"^[A-Z]{3}$")
-    limit_micros: int = Field(ge=0, le=_MAX)
-    limit_tokens: Price = DEFAULT_LLM_GOAL_TOKENS
     rates: list[Rate]
+
+
+class GoalBudget(CatalogRates):
+    limit_micros: int = Field(ge=0, le=LEDGER_MAX)
+    limit_tokens: Price = DEFAULT_LLM_GOAL_TOKENS
+
+
+_POLICY = TypeAdapter(GoalBudget | CatalogRates)
 
 
 def _cost(count, rate):
@@ -160,7 +166,7 @@ class ModelAdmission:
     provider: str
     model: str
     connection: str
-    policy: GoalBudget | None
+    policy: CatalogRates | None
     rate: Rate | None
 
     @classmethod
@@ -172,7 +178,10 @@ class ModelAdmission:
         policy = rate = None
         if settings.llm_goal_budget is not None:
             try:
-                policy = GoalBudget.model_validate_json(settings.llm_goal_budget)
+                policy = _POLICY.validate_json(settings.llm_goal_budget)
+                # Only the exact shipped price directory can omit a cap.
+                if not isinstance(policy, GoalBudget) and settings.llm_goal_budget != default_llm_goal_budget():
+                    return None
             except ValidationError:
                 # A malformed hard limit must not silently turn into unlimited use.
                 return None
@@ -205,7 +214,7 @@ class ModelAdmission:
                                           THEN 1 END) AS unknown_limits,
                    MAX(inconsistent) AS blocked FROM assistant_model_reservations
             WHERE goal_id=? GROUP BY currency
-        """, (_MAX, _MAX, root)).fetchall()
+        """, (LEDGER_MAX, LEDGER_MAX, root)).fetchall()
         if not self.policy:
             # Removing local configuration must not erase a previously sealed cap.
             return ModelReservationDecision(not prior)
@@ -213,8 +222,10 @@ class ModelAdmission:
             return denied
         used = 0
         tokens_used = 0
-        money_cap = self.policy.limit_micros
-        token_cap = self.policy.limit_tokens
+        # The existing ledger has non-null integer columns. Its largest
+        # representable value is neutral when taking min with sealed caps.
+        money_cap = self.policy.limit_micros if isinstance(self.policy, GoalBudget) else LEDGER_MAX
+        token_cap = self.policy.limit_tokens if isinstance(self.policy, GoalBudget) else LEDGER_MAX
         if prior:
             ledger = prior[0]
             if (ledger["currency"] != self.policy.currency or ledger["blocked"]
@@ -239,12 +250,18 @@ class ModelAdmission:
         window, output = event.get("context_window"), event.get("max_output")
         if window is None:
             window = self.rate.input_token_ceiling
-        if any(type(v) is not int or not 0 < v <= _MAX for v in (window, output)):
+        if any(type(v) is not int or not 0 < v <= LEDGER_MAX for v in (window, output)):
             return denied
-        window = max(window, self.rate.input_token_ceiling or 0)
+        # Older non-Pi callers (semantic trim) already send their payload
+        # estimate in context_window. A missing/invalid new estimate fails closed.
+        inputs = event.get("estimated_input", max(window, self.rate.input_token_ceiling or 0))
+        if type(inputs) is not int or not 0 < inputs <= LEDGER_MAX:
+            return denied
+        # Reserve the actual transmitted output allowance, including reasoning.
+        # A lower guessed buffer could overspend an explicit administrator cap.
         rate_in, rate_out = self.rate.input_micros_per_million, self.rate.output_micros_per_million
-        ceiling = _cost(window, rate_in) + _cost(output, rate_out)
-        token_ceiling = window + output
+        ceiling = _cost(inputs, rate_in) + _cost(output, rate_out)
+        token_ceiling = inputs + output
         if used + ceiling > money_cap or tokens_used + token_ceiling > token_cap:
             return ModelReservationDecision(False, "limit_exceeded")
         soft_warning = (100 * (used + ceiling) >= DEFAULT_LLM_BUDGET_WARNING_PERCENT * money_cap
