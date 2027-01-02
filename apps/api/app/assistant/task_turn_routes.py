@@ -22,6 +22,7 @@ from fastapi.encoders import jsonable_encoder
 from app.assistant import turn_admission_use_case as admission
 from app.assistant import task_turn_use_case as task
 from app.assistant.turn_control import AssistantProcessReleaseError
+from app.assistant.material_reads import MATERIAL_READ_OPERATIONS
 from app.assistant.task_business_adapter import TaskBusinessAdapter
 from app.creation.native_task_operations import NativeOperationHandler
 from app.assistant.input_delivery import AssistantInputDelivery
@@ -61,6 +62,27 @@ def _verified_input(verified, context):
     return verified
 
 
+# Host operation names after transport.ts dispatch, not Pi tool names.
+# New operations require review even when their names begin with "read_".
+_PREVIEW_OPERATIONS = MATERIAL_READ_OPERATIONS | {
+    "read_task_workspace", "read_creator_memory", "read_agent_run_trace", "read_task_command",
+    "read_assistant_script_context", "read_selected_knowledge", "read_script_sections",
+    "read_script_window_request", "search_creation_candidates", "read_creation_candidate",
+    "read_narration_segments", "read_narration_segment_context", "read_narration_segment_sources",
+    "read_narration_revision", "read_narration_voice_request", "build_compact_speech_document",
+    "read_audio_resource_history", "read_audio_resource_request", "read_segment_visual_decision",
+    "read_video_templates", "read_visual_template", "read_media_script_capabilities",
+    "read_media_script_tool_capabilities", "read_task_media_job", "read_task_media_jobs",
+    "read_task_edit_capabilities", "read_task_edit_request", "read_edit_control_context",
+    "read_timeline_history", "read_timeline_restore_request", "preview_task_edit", "preview_edit_selection",
+    "read_execution_capabilities", "read_creation_execution", "read_creation_execution_preview",
+    "read_device_preparation", "read_task_quality_check", "read_task_quality_continuation",
+    "read_task_observations", "read_task_observation_request",
+    # The repository restricts this receipt to query, clarification or candidate.
+    "record_input_understanding",
+}
+
+
 def task_operation_allowed(repository, binding, operation):
     # Re-read the active receipt, never trust mode or authority supplied by a tool.
     try:
@@ -73,11 +95,7 @@ def task_operation_allowed(repository, binding, operation):
         return False
     if origin["context"].get("execution_mode", "normal") == "normal":
         return True
-    return operation.startswith("read_") or operation in {
-        "preview_task_edit", "preview_edit_selection", "record_input_understanding",
-        "find_knowledge", "find_materials", "search_creation_candidates",
-        "build_compact_speech_document", "list_media_script_tools", "describe_media_script_tool",
-    }
+    return operation in _PREVIEW_OPERATIONS
 
 
 def _guard_operations(repository, handler):

@@ -115,3 +115,13 @@ uv --directory apps/api tool run ruff==0.15.7 check .
 ```
 
 仓库根目录执行 `corepack pnpm run check:docs` 通过（0.45 秒，77 份活动文档），`git diff --check` 通过。
+
+### 第 1 轮返工 · 仅预览的后台素材检索
+
+- 按 QA 回执 `msg_1097ff8e6922` 在 `83a0d0f4` 复现。新增回归先在真实后台接续轮次调用 `search_task_materials`，收到 403 和 `not_submitted`（6.86 秒）。修复后同一用例通过（9.95 秒）。
+- 逐项比对 `agent_tools/diary/transport.ts` 与 `app/assistant/task_business.py` 及其委托分支，69 个业务操作均有对应分发。预览模式明确放行 44 个业务操作，包含查询、候选预览和仅能记录查询、澄清、候选的意图回执。其余 25 个操作不放行。原生管道仅保留 `read_task_command`，未知名称即使以 `read_` 开头也不放行。
+- 素材检索复用 `MATERIAL_READ_OPERATIONS`。旧名单中实际无宿主分发的 4 项为 `find_materials`、`find_knowledge`、`list_media_script_tools`、`describe_media_script_tool`。保留有真实只读分发的 `build_compact_speech_document` 和 `search_creation_candidates`。普通模式和原任务、成员、输入、版本校验不变。
+- 运行与持久化证据限隔离 SQLite 及离线工具桥。用现有测试夹具签发授权、封存范围、领取接续轮次，查询命中已存素材片段并读取原偏好和制作预览。切换任务仍被拒绝，写入、采用、删除、撤销、执行提交均返回 403 和 `not_submitted`。另用临时进程连接 Node 工具与 Python 宿主，实测 `find_materials` → `search_task_materials` → `asset:workshop` / `segment:shot`（5.96 秒）。测试素材仅用于元数据检索，未验证桌面交互、真实模型、媒体输出和端到端结果。
+- 重跑上方三条指定命令，Node 126 项通过（26.57 秒），pytest 189 项通过（26.36 秒），Ruff 通过（0.34 秒）。
+- 在 `apps/api` 执行 `.venv/bin/python -m pytest -q tests/test_creation_execution.py tests/test_assistant_execution_input_source.py`，含新增回归共 276 项通过（363.30 秒）。另用同一后台夹具逐项核验 25 个禁止操作均返回 403 和 `not_submitted`，以及工作区、成员、会话、输入四种错误绑定均被拒绝（4.46 秒）。
+- 仓库根目录 `corepack pnpm run check:docs` 通过（0.66 秒），`git diff --check` 通过。仅改宿主白名单、对应后端测试与本施工单，待第 2 轮只读复审。

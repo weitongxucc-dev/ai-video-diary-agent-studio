@@ -2872,7 +2872,7 @@ def test_creation_job_and_original_goal_source_share_the_guarded_owner_transacti
     assert binding.payload['business_input_digest']==digest
 
 
-def _seed_background_business(tmp_path):
+def _seed_background_business(tmp_path, *, execution_mode=None, material=None):
     from uuid import uuid4
     from app.assistant.task_business import TaskBusiness
     from app.creation.execution_control import CreationExecutionControl
@@ -2881,6 +2881,8 @@ def _seed_background_business(tmp_path):
     repo,task_id,script_id,digest=_seed(tmp_path,workspace_id='local',voice=False)
     conversations=ConversationRepository(repo.database_path)
     member=_local_task_actor(repo,task_id).member_id
+    if material is not None:
+        repo._save_asset(replace(material, owner_user_id=member))
     with repo._connect() as conn:
         plan = json.loads(conn.execute("SELECT payload FROM creation_plans WHERE workspace_id='local' AND id='plan_local'").fetchone()[0])
         plan['creation_intent'] = {'kind': 'goal_delegation', 'source': {'kind': 'user_action',
@@ -2891,6 +2893,8 @@ def _seed_background_business(tmp_path):
     chat=conversations.save_draft(chat['id'],'local',member,'完成原视频并检查输出',chat['draft_version'])
     context={'kind':'task','task_id':task_id,'stage':'narration','selected_object_refs':[],
         'target_snapshot':{'timeline_version_id':None,'timeline_sequence':0}}
+    if execution_mode is not None:
+        context['execution_mode'] = execution_mode
     turn,_=conversations.create_turn_idempotent(chat['id'],'local',member,chat['draft_text'],str(uuid4()),chat['draft_version'],request_context=context)
     conversations.finish_turn(turn['id'],'completed','已安排',result={'kind':'task_turn',
         'response':{'media_job':{'job_id':'declared-source','status':'queued'}}})
@@ -2912,6 +2916,44 @@ def _seed_background_business(tmp_path):
         'turn_id':claim['turn_id'],'goal_revision':str(goal.get('revision',0)),'input_id':goal.get('source_input_id'),
         'input_turn_id':goal.get('source_input_turn_id'),'task_version':{'timeline_version_id':None,'timeline_sequence':0}}
     return business,TaskBusinessAdapter(business),binding,claim,script_id,digest
+
+
+def test_preview_only_background_host_searches_authorized_materials_but_refuses_writes(tmp_path):
+    from threading import Event
+    from app.assistant.task_turn_routes import _guard_operations
+
+    source = tmp_path / "library" / "workshop.mp4"
+    source.parent.mkdir()
+    source.write_bytes(b"metadata-only search fixture")
+    material = MaterialAsset(id="workshop", workspace_id="local", file_name=source.name, path=str(source),
+        size_bytes=source.stat().st_size, modified_at=datetime.fromtimestamp(source.stat().st_mtime, timezone.utc),
+        duration_seconds=5, analysis_status="ready", usage_role="b_roll", review_status="approved",
+        segments=[MaterialSegment("shot", "workshop", 1, 4, description="车间", review_status="approved")])
+    business, adapter, binding, _, script, _ = _seed_background_business(
+        tmp_path, execution_mode="preview_only", material=material)
+    host = _guard_operations(business.conversations, adapter)
+
+    def call(operation, **arguments):
+        return host(operation, arguments, call_id=operation, tool_call_id=operation,
+                    source_binding=binding, cancel_event=Event(), deadline_monotonic=time.monotonic() + 10)
+
+    search = call("search_task_materials", query="车间", limit=8, purpose="automatic", include_eligibility=True)
+    assert search["ok"], search
+    [match] = search["value"]["matches"]
+    assert (match["asset_ref"], match["segment_ref"]) == ("asset:workshop", "segment:shot")
+    assert call("search_task_materials", task_id="other", query="车间")["failure"]["status_code"] == 403
+    assert call("read_creator_memory") == {"ok": True, "value": {"revision": 3}}
+    preview = call("read_creation_execution_preview")
+    assert preview["ok"] and preview["value"]["script_id"] == script
+    for operation in ("apply_task_edit", "save_assistant_script_draft", "confirm_saved_script",
+                      "discard_edit_proposal", "restore_timeline", "start_creation_execution",
+                      "resume_creation_execution", "submit_task_command", "register_task_artifacts",
+                      "find_materials", "find_knowledge", "list_media_script_tools",
+                      "describe_media_script_tool", "read_current_task"):
+        rejected = call(operation, payload={})
+        assert not rejected["ok"]
+        assert rejected["failure"]["status_code"] == 403
+        assert rejected["failure"]["submission_effect"] == "not_submitted"
 
 
 def test_public_background_turn_forwards_trusted_preflight_binding(tmp_path,monkeypatch):
